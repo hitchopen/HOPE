@@ -43,3 +43,13 @@ def projected_range_excess(q, qd, lo, hi, lookahead, margin, positive):
     """Signed intrusion into a joint's reserve at q + lookahead * qd, in radians."""
     ahead = q + lookahead * qd
     return positive(ahead - (hi - margin), 0.0) - positive((lo + margin) - ahead, 0.0)
+
+
+# Deploy joint order within STROKE_JOINTS. These are strike-speed scales (rad/s).
+STROKE_SPEED = (2.2, 1.5, 1.5, 8.0, 8.0, 8.0, 7.0, 6.0, 2.0, 2.0)
+
+
+def recovery_phase(elapsed):
+    """Smoothly load the recovery objective from +40 to +200 ms."""
+    u = ((elapsed - 0.04) / 0.16).clip(0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)

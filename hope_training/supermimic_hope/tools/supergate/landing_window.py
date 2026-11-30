@@ -36,6 +36,7 @@ class BallWindow:
     aim_m: float = 0.30
     radius: float = 0.02
     blade_radius: float = 0.085
+    mesh_bias: np.ndarray | None = None  # calibrated horizontal drift per delay
 
     def __post_init__(self):
         if (
@@ -49,17 +50,17 @@ class BallWindow:
             raise ValueError("landing cost scales must be finite and positive")
 
     @classmethod
-    def from_command(cls, point, velocity, normal, incoming, spin, aim=None, drift_m=0.10, aim_m=0.30):
+    def from_command(cls, point, velocity, normal, incoming, spin, aim=None, drift_m=0.10, aim_m=0.30, mesh_bias=None):
         point, velocity, normal, incoming, spin = map(np.asarray, (point, velocity, normal, incoming, spin))
         if aim is None:
             aim = landing(point[None], incoming, spin, velocity, normal)[0]
-        return cls(point, incoming, spin, np.asarray(aim), drift_m=drift_m, aim_m=aim_m)
+        return cls(point, incoming, spin, np.asarray(aim), drift_m=drift_m, aim_m=aim_m, mesh_bias=mesh_bias)
 
     def _contacts(self, t, p, n):
         def tensor(x):
             return torch.as_tensor(np.array(x, copy=True), dtype=torch.float64)
 
-        return contact_landings(
+        xy, radial, gap, hit = contact_landings(
             tensor(t),
             tensor(p),
             tensor(n),
@@ -70,6 +71,12 @@ class BallWindow:
             self.radius,
             self.blade_radius,
         )
+
+        if self.mesh_bias is not None:
+            if self.offsets != ARRIVAL_OFFSETS:
+                raise ValueError("calibrated IK requires the fitted arrival offsets")
+            xy = xy + tensor(self.mesh_bias)
+        return xy, radial, gap, hit
 
     def evaluate(self, t, p, n):
         return tuple(x.numpy() for x in self._contacts(t, p, n))

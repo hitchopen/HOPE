@@ -531,6 +531,8 @@ class TaskCfg:
     # scales again: the wide one pulls a ball that would leave the table back, the narrow one centres it.
     landing: float = 2.0
     landing_timing_weight: float = 0.0  # event cost on the executed early/nominal/late trajectory
+    mesh_drift_calibration: str = ""
+    recovery_weight: float = 0.0  # sustained braking and waist return after the contact window
     landing_timing_drift_m: float = 0.10
     landing_timing_aim_m: float = 0.30
     landing_timing_direct_aim_xy: tuple = ()  # optional station-relative landing for extra banks
@@ -772,6 +774,15 @@ class FourStrokeTask:
         self.q_dq = torch.tensor(adapter["delta_q"][keep], **f32)
         self.q_ddq = torch.tensor(adapter["delta_dq"][keep], **f32)
         self.q_family = torch.tensor(family, device=dev)
+        from .landing_timing import load_drift_calibration
+        from .stroke_window import STROKE_SPEED
+
+        self.mesh_drift = None
+        if cfg.mesh_drift_calibration:
+            self.mesh_drift = torch.tensor(load_drift_calibration(cfg.mesh_drift_calibration), **f32)
+        if not math.isfinite(cfg.recovery_weight) or cfg.recovery_weight < 0:
+            raise ValueError("recovery_weight must be finite and nonnegative")
+        self.stroke_speed = torch.tensor(STROKE_SPEED, **f32)
         self.timing_aim = None
         if not math.isfinite(cfg.range_keepout_lookahead_s) or cfg.range_keepout_lookahead_s < 0:
             raise ValueError("range_keepout_lookahead_s must be finite and nonnegative")
@@ -1674,6 +1685,21 @@ class FourStrokeTask:
         waist_qd = (s[:, 13 + NJ + waist] - ref[:, 13 + NJ + waist]).square().mean(-1)
         terms["waist_rest"] = cfg.waist_rest * rest * 0.5 * (
             torch.exp(-waist_q / cfg.waist_rest_std ** 2) + torch.exp(-waist_qd / cfg.waist_rest_speed_std ** 2))
+        if cfg.recovery_weight:
+            from .stroke_window import recovery_phase
+
+            phase = recovery_phase(-tts) * (1.0 - tape["in_hold"])
+            rate = s[:, 13 + NJ + self.stroke_joints]
+            # Allowed residual speed decreases smoothly; no pressure to brake at impact.
+            over = (rate.abs() / self.stroke_speed - (1.0 - 0.85 * phase[:, None])).clamp_min(0)
+            # A waist moving towards the ready pose already earns credit for recovery.
+            pitch_roll = self.stroke_joints[1:3]
+            projected = q[:, pitch_roll] + 0.08 * rate[:, 1:3] - tape["q0"][:, pitch_roll]
+            err = (projected.abs() - 0.04).clamp_min(0) / 0.12
+            # Pseudo-Huber keeps a restoring gradient even outside the joint range.
+            terms["follow_through"] = -cfg.recovery_weight * phase * (
+                (torch.sqrt(1 + over.square()) - 1).mean(-1)
+                + (torch.sqrt(1 + err.square()) - 1).mean(-1))
         feet = self.track[self.feet]
         slip = (bodies[3][:, feet, :2] - ref_bodies[3][:, feet, :2]).square().sum(-1).mean(-1)
         terms["feet_slip"] = cfg.feet_slip * tape["settled"] * torch.exp(-slip / cfg.feet_slip_std ** 2)

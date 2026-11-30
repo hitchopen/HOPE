@@ -8,9 +8,9 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from build_questions import ASSETS, Racket
-from window_ik import WindowIK
+from window_ik import Cost, WindowIK
 from landing_window import BallWindow
-from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS
+from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS, load_drift_calibration
 from supermimic_hope.core.task import TaskCfg, FourStrokeTask, STRIKE_FRAME, LAST_FRAME
 from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS, basis, direct_clock
 
@@ -113,7 +113,12 @@ def main():
         nargs=2,
         help="landing aim in station coordinates; default is the commissioned shot",
     )
+    p.add_argument("--mesh-drift-calibration", type=Path)
+    p.add_argument("--recovery-weight", type=float, default=0.0)
     args = p.parse_args()
+    if not np.isfinite(args.recovery_weight) or args.recovery_weight < 0:
+        p.error("recovery weight must be finite and nonnegative")
+    bias = load_drift_calibration(args.mesh_drift_calibration) if args.mesh_drift_calibration else None
     if not all(np.isfinite(v) and v > 0 for v in (args.drift_m, args.aim_m)):
         p.error("landing cost scales must be finite and positive")
     if args.aim_xy and not np.isfinite(args.aim_xy).all():
@@ -142,7 +147,7 @@ def main():
     if not len(selected):
         p.error("empty question pool")
     t = np.arange(-14, 15)
-    ik = WindowIK()
+    ik = WindowIK(cost=Cost(recovery=args.recovery_weight))
     out = np.empty((len(selected), len(ticks), 5, 10), "f")
     accepted = np.zeros(out.shape[:2], dtype=bool)
     racket = Racket()
@@ -172,6 +177,7 @@ def main():
                         args.aim_xy if args.aim_xy is not None or aims is None else aims[rows[seg[i]]],
                         args.drift_m,
                         args.aim_m,
+                        mesh_bias=None if bias is None else bias[int(task.family[i])],
                     )
                     balls.append(ball)
                 out[start + i, j] = ik.solve(
@@ -207,6 +213,8 @@ def main():
         accepted=accepted,
         objective=args.objective,
         arrival_offsets_s=np.asarray(ARRIVAL_OFFSETS) if args.objective == "landing" else np.empty(0),
+        recovery_weight=args.recovery_weight,
+        mesh_calibration_sha256=hashlib.sha256(args.mesh_drift_calibration.read_bytes()).hexdigest() if bias is not None else "",
         drift_m=args.drift_m,
         aim_m=args.aim_m,
         aim_xy=np.asarray(args.aim_xy if args.aim_xy is not None else [], dtype=float),

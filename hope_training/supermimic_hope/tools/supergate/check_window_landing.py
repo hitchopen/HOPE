@@ -16,6 +16,8 @@ from supermimic_hope import a3
 from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS
 from supermimic_hope.core.task import paddle_contact
 from window_ik import WindowIK
+from build_questions import Racket
+from supermimic_hope.core.landing_timing import contact_landings
 
 
 def acceleration(v, spin):
@@ -50,7 +52,7 @@ def fly(points, velocities, spins, net_x):
     return xy, legal
 
 
-def score(t, states, family, centers, incoming, spins, shifts, net_x):
+def score(t, states, family, centers, incoming, spins, shifts, net_x, *, paired=None):
     model = mujoco.MjModel.from_xml_path(str(a3.GATE3_XML))
     data = mujoco.MjData(model)
     site = model.site(a3.RACKET_SITE).id
@@ -107,6 +109,17 @@ def score(t, states, family, centers, incoming, spins, shifts, net_x):
         xy[tuple(zip(*indices))], legal[tuple(zip(*indices))] = fly(
             point.numpy(), vo.numpy(), wo.numpy(), net_x
         )
+    if paired is not None:
+        use = abs(t) <= 0.06001
+        st = torch.as_tensor(states[:, use])
+        b, k = st.shape[:2]
+        sign = torch.as_tensor(np.where(family % 2 == 0, 1, -1)).repeat_interleave(k)
+        p, n, _ = Racket()(st.flatten(0, 1), sign)
+        analytic, _, _, hit = contact_landings(
+            torch.as_tensor(t[use]), p.reshape(b, k, 3).double(), n.reshape(b, k, 3).double(),
+            *(torch.as_tensor(v, dtype=torch.double) for v in (centers, incoming, spins, shifts)))
+        paired.update(analytic=analytic.numpy(), hit=hit.numpy(), xy=xy, legal=legal,
+                      family=family, offsets_s=shifts)
     mid = len(shifts) // 2
     out = {}
     for offset in range(1, mid + 1):
@@ -136,6 +149,7 @@ def main():
     parser.add_argument("--notice", type=float, default=0.40)
     parser.add_argument("--net-x", type=float, required=True, help="net plane in the same frame as the bank")
     parser.add_argument("--offset-ms", type=int, nargs="+", default=[10, 20, 30, 40])
+    parser.add_argument("--pairs-out", type=Path, help="write analytic and finite-mesh landings for calibration")
     args = parser.parse_args()
     if args.per_family < 1 or not np.isfinite(args.net_x):
         parser.error("provide a positive sample size and a finite net position")
@@ -189,6 +203,7 @@ def main():
             task.window_centers = torch.tensor(CENTERS)
             task.window_joints = torch.tensor(STROKE_JOINTS)
             states = get_states()
+        paired = {"ids": ids} if args.pairs_out else None
         report = score(
             t,
             states,
@@ -198,7 +213,10 @@ def main():
             bank["incoming_spin"][ids],
             shifts,
             args.net_x,
+            paired=paired,
         )
+        if paired is not None:
+            np.savez_compressed(args.pairs_out, **paired)
     print(json.dumps(report, indent=2, allow_nan=False))
 
 

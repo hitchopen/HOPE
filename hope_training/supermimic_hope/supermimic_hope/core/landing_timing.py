@@ -1,6 +1,10 @@
 """First contact and horizontal landing sensitivity of a continuous stroke."""
 
+import json
 import math
+from pathlib import Path
+
+import numpy as np
 
 import torch
 from torch.nn import functional as F
@@ -64,6 +68,15 @@ def contact_landings(t, p, n, center, incoming, spin, shifts, radius=0.02, blade
 ARRIVAL_TICK_S = 0.02
 ARRIVAL_OFFSETS = tuple(i * ARRIVAL_TICK_S for i in range(-2, 3))
 TIMING_WINDOW_FRAMES = len(ARRIVAL_OFFSETS) + 2  # one velocity neighbour outside each tail
+
+
+def load_drift_calibration(path):
+    data = json.loads(Path(path).read_text())
+    bias = np.asarray(data["bias_m"], dtype=float)
+    if (data.get("version") != 1 or tuple(data["offsets_s"]) != ARRIVAL_OFFSETS
+            or bias.shape != (4, 5, 2) or not np.isfinite(bias).all() or np.any(bias[:, 2] != 0)):
+        raise ValueError("invalid mesh drift calibration")
+    return bias
 
 
 def landing_residual(
@@ -139,6 +152,9 @@ def trajectory_penalties(task, states, tape, compact=False):
         torch.arange(len(ARRIVAL_OFFSETS), device=states.device, dtype=states.dtype) - mid
     ) * ARRIVAL_TICK_S
     xy, radial, gap, _ = contact_landings(time, p, n, pos, vin, spin, shifts, dt=task.dt)
+    bias = getattr(task, "mesh_drift", None)
+    if bias is not None:
+        xy = xy + bias[tape["family"][row, nominal].long()]
     cost = (
         landing_residual(
             xy,

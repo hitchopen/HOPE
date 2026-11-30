@@ -46,3 +46,5 @@ python tools/supergate/check_window_landing.py --net-x 1.95 --direct-bank "$BANK
 ```
 
 The two sample adapters cover 256 fitted rows each. Run the builders without `--per-family` to generate full-bank supervision. The sample teacher files contain spline coefficients. Gate results for the separately trained policy are in [the validation report](landing_window_validation.md).
+
+The optional mesh drift calibration and post-strike recovery cost were compared using the frozen FT89 recordings. The paired scores and reproduction commands are in the [fixed FT89 comparison](fixed_ft89_recovery.md).

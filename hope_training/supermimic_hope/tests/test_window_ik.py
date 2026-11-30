@@ -115,3 +115,29 @@ def test_range_cost_reserves_the_next_control_tick_in_either_direction():
     torch.testing.assert_close(result, torch.tensor([0.01, -0.01, 0.0, 0.0], dtype=q.dtype))
     (g,) = torch.autograd.grad(result.square().sum(), qd)
     assert g[0] > 0 and g[1] < 0 and not g[2:].any()
+
+
+def test_follow_through_envelope_preserves_contact_and_has_smooth_endpoints():
+    from supermimic_hope.core.stroke_window import recovery_phase
+
+    t = torch.tensor([-0.02, 0.0, 0.04, 0.12, 0.20, 0.50], dtype=torch.float64, requires_grad=True)
+    w = recovery_phase(t)
+    torch.testing.assert_close(w, torch.tensor([0, 0, 0, .5, 1, 1], dtype=t.dtype))
+    grad = torch.autograd.grad(w.sum(), t)[0]
+    assert grad[3] > 0 and torch.all(grad[[0, 1, 2, 4, 5]].abs() < 1e-10)
+
+
+def test_mesh_bias_moves_each_shift_independently_and_preserves_nominal():
+    t = np.arange(-0.075, 0.076, 0.005)
+    p = np.array([0.0, 0.0, 1.1])
+    vel = np.array([2.0, 0.0, 0.0])
+    n = np.array([1.0, 0.0, 0.0])
+    vin = np.array([-3.0, 0.2, 1.0])
+    args = (p, vel, n, vin, np.zeros(3))
+    bias = np.array([[.05, -.02], [.02, -.01], [0., 0.], [-.06, .01], [-.09, .04]])
+    trace = (t, (p + t[:, None] * vel)[None], np.broadcast_to(n, (1, len(t), 3)))
+    old = BallWindow.from_command(*args).evaluate(*trace)
+    new = BallWindow.from_command(*args, mesh_bias=bias).evaluate(*trace)
+    np.testing.assert_allclose(new[0] - old[0], bias[None], atol=1e-12)
+    for i in (1, 2, 3):
+        np.testing.assert_array_equal(new[i], old[i])

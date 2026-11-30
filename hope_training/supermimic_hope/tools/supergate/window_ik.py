@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 import mujoco
 from supermimic_hope import a3
-from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS, basis, projected_range_excess
+from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS, STROKE_SPEED, basis, projected_range_excess, recovery_phase
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class Cost:
     effort: float = 0.18
     peak: float = 1.0
     jerk: float = 0.015
+    recovery: float = 0.0
 
 
 class WindowIK:
@@ -34,7 +35,7 @@ class WindowIK:
         self.dof = self.ix["dof"][self.cols]
         self.site = self.ix["racket_site"]
         self.effort = np.array([self.m.actuator(a3.JOINTS[j] + "_pd").forcerange[1] for j in self.cols])
-        self.speed = np.array([2.2, 1.5, 1.5, 8.0, 8.0, 8.0, 7.0, 6.0, 2.0, 2.0])
+        self.speed = np.array(STROKE_SPEED)
         self.excursion = 0.5 * (a3.QDES_HI - a3.QDES_LO)[self.cols]
         self.hard_lo, self.hard_hi = self.m.jnt_range[self.m.dof_jntid[self.dof]].T
         self.cfg = cost
@@ -188,6 +189,23 @@ class WindowIK:
                 add(reserve / 0.02, (Q + 0.02 * V) * (reserve != 0)[:, :, None] / 0.02)
             v = rate / self.speed
             vJ = V / self.speed[:, None]
+            if cfg.recovery:
+                # Same elapsed-time envelope, speed budgets and waist return as the learner.
+                phase = recovery_phase(t)[:, None]
+                weight = np.sqrt(phase)
+                excess = np.maximum(abs(v) - (1.0 - 0.85 * phase), 0.0)
+                home = (q[:, self.cols[1:3]] + 0.08 * rate[:, 1:3] - a3.DEFAULT_Q[self.cols[1:3]]) / 0.12
+                home_excess = np.maximum(abs(home) - 0.04 / 0.12, 0.0)
+                for value, direction, J in (
+                    (excess, np.sign(v), vJ),
+                    (home_excess, np.sign(home), (Q[:, 1:3] + 0.08 * V[:, 1:3]) / 0.12),
+                ):
+                    # Squared residual equals the pseudo-Huber cost without cancellation near zero.
+                    root = np.sqrt(1.0 + value**2)
+                    residual = value / np.sqrt(root + 1.0)
+                    deriv = np.sqrt(root + 1.0) / (2.0 * root)
+                    add(weight * residual, (weight * deriv * direction * (value > 0))[:, :, None] * J,
+                        cfg.recovery / value.shape[1])
             add(v, vJ, cfg.speed)
             u = tau + tauJ @ x
             add(u, tauJ, cfg.effort)

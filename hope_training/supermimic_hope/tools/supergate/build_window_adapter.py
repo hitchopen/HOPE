@@ -11,7 +11,7 @@ from supermimic_hope.core.task import FourStrokeTask, TaskCfg, FAMILIES, RIGHT_A
 from supermimic_hope.core.rotations import quat_to_matrix
 from window_ik import WindowIK, Cost
 from landing_window import BallWindow
-from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS
+from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS, load_drift_calibration
 
 
 def clip_states(assets, family, q, dq):
@@ -83,7 +83,12 @@ def main():
     p.add_argument("--objective", choices=["landing", "kinematic"], default="landing")
     p.add_argument("--drift-m", type=float, default=0.10)
     p.add_argument("--aim-m", type=float, default=0.30)
+    p.add_argument("--mesh-drift-calibration", type=Path)
+    p.add_argument("--recovery-weight", type=float, default=0.0)
     args = p.parse_args()
+    if not np.isfinite(args.recovery_weight) or args.recovery_weight < 0:
+        p.error("recovery weight must be finite and nonnegative")
+    bias = load_drift_calibration(args.mesh_drift_calibration) if args.mesh_drift_calibration else None
     if not (
         np.isfinite([args.peak, args.drift_m, args.aim_m]).all()
         and args.peak >= 0
@@ -103,7 +108,7 @@ def main():
         ids = np.sort(
             np.concatenate([rng.choice(ids[fam[ids] == f], args.per_family, replace=False) for f in range(4)])
         )
-    solver = WindowIK(cost=Cost(peak=args.peak))
+    solver = WindowIK(cost=Cost(peak=args.peak, recovery=args.recovery_weight))
     coeff = []
     for start in range(0, len(ids), 256):
         chunk = ids[start : start + 256]
@@ -122,7 +127,8 @@ def main():
                     1 if fam[i] % 2 == 0 else -1,
                     ball=(
                         BallWindow.from_command(
-                            pos[i], vel[i], n, vin[i], spin[i], aims[i], args.drift_m, args.aim_m
+                            pos[i], vel[i], n, vin[i], spin[i], aims[i], args.drift_m, args.aim_m,
+                            mesh_bias=None if bias is None else bias[fam[i]],
                         )
                         if args.objective == "landing"
                         else None
@@ -140,6 +146,8 @@ def main():
         objective=args.objective,
         arrival_offsets_s=np.asarray(ARRIVAL_OFFSETS) if args.objective == "landing" else np.empty(0),
         peak=args.peak,
+        recovery_weight=args.recovery_weight,
+        mesh_calibration_sha256=hashlib.sha256(args.mesh_drift_calibration.read_bytes()).hexdigest() if bias is not None else "",
         drift_m=args.drift_m,
         aim_m=args.aim_m,
         seed=args.seed,
