@@ -2,6 +2,7 @@
 #include "a3_pingpong/pp_serve_controller.hpp"
 #include "a3_pingpong/pp_sha256.hpp"
 #include "a3_pingpong/pp_humanlike_policy.hpp"
+#include "a3_pingpong/pp_dock_controller.hpp"
 #include "a3_pingpong/pp_teleop_entry.hpp"
 #include "a3_pingpong/pp_policy.hpp"
 #include "a3_pingpong/pp_hybrid_lower_policy.hpp"
@@ -200,6 +201,11 @@ int probe_teleop_begin(void* p, const double* source, const double* stand) {
   try { static_cast<Probe*>(p)->teleop_entry.Begin(Read(source), Read(stand)); return 0; }
   catch (...) { return -1; }
 }
+int probe_teleop_begin_custom(void* p, const double* source, const double* stand,
+                              double support_s, double arms_s) {
+  try { static_cast<Probe*>(p)->teleop_entry.Begin(Read(source), Read(stand), support_s, arms_s); return 0; }
+  catch (...) { return -1; }
+}
 int probe_teleop_step(void* p, void* actor, double elapsed, const double* state,
                       const double* velocity, double* out) {
   try {
@@ -221,6 +227,44 @@ int humanlike_step(void* p, const double* state, const double* velocity, double*
   }
 }
 
+void* dock_create(const char* config) {
+  try { return new a3_pingpong::PpDockController(a3_pingpong::LoadDockConfig(config)); }
+  catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return nullptr; }
+}
+void dock_destroy(void* dock) { delete static_cast<a3_pingpong::PpDockController*>(dock); }
+void dock_begin(void* dock, double now) { static_cast<a3_pingpong::PpDockController*>(dock)->Begin(now); }
+
+// Same tick order as DOCK: observe phase and pose, choose velocity, then step
+// HumanLike. Each probe owns its own controller, handoff and actor.
+int dock_control_step(void* dock, void* probe, void* actor, double now, double elapsed,
+                      const double* packet, const double* state, double* cmd, double* out) {
+  try {
+    auto& control = *static_cast<a3_pingpong::PpDockController*>(dock);
+    auto& entry = static_cast<Probe*>(probe)->teleop_entry;
+    auto& walk = *static_cast<a3_pingpong::PpHumanLikePolicy*>(actor);
+    const auto robot = State(state);
+    const a3_pingpong::DockPose pose{packet[0], packet[1], packet[2], packet[3], packet[4] != 0, packet[5] != 0};
+    const bool quiet = robot.dq.cwiseAbs().maxCoeff() < 0.5 && robot.imu_gyro.norm() < 0.15;
+    const auto step = control.Update(now, pose, entry.active(), walk.settled(), quiet, walk.gait_phase());
+    Write(entry.Step(elapsed, robot, walk, step.velocity, step.distance <= control.config().reopen_position_m), cmd);
+    Eigen::Map<Eigen::Vector3d> velocity(out);
+    velocity = step.velocity;
+    out[3] = static_cast<int>(step.phase);
+    out[4] = step.attempt;
+    out[5] = step.error_x;
+    out[6] = step.error_y;
+    out[7] = step.error_yaw;
+    out[8] = step.distance;
+    out[9] = step.elapsed_s;
+    out[10] = static_cast<int>(step.result);
+    out[11] = static_cast<int>(step.reason);
+    return entry.active() ? 1 : 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return -1;
+  }
+}
+
 void* probe_create(const char* csv, const double* stand) {
   try {
     a3_pingpong::PpServe025FullbodyTimeline timeline;
@@ -231,6 +275,11 @@ void* probe_create(const char* csv, const double* stand) {
     p->serve = std::make_unique<a3_pingpong::PpServeController>(std::move(timeline), c.q_des, c.kp, c.kd, nullptr);
     return p.release();
   } catch (const std::exception& e) { std::fprintf(stderr,"%s\n",e.what()); return nullptr; }
+}
+
+// Transitions only (Stand / receive / HumanLike handoffs); no Serve controller.
+void* probe_create_transitions() {
+  try { return new Probe(); } catch (...) { return nullptr; }
 }
 
 int probe_select_segments(void* v, int policy, const char* actor, const char* deploy) {

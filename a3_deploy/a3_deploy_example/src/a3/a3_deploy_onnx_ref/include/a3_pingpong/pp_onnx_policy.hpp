@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "a3_pingpong/pp_obs_builder.hpp"
+#include "a3_pingpong/pp_explicit_gru.hpp"
 #include "a3_pingpong/pp_deploy_config.hpp"
 #include "a3_pingpong/pp_deploy_contract.hpp"
 #include "a3_pingpong/pp_qdes_contract.hpp"
@@ -40,12 +41,25 @@ class PpOnnxPolicy {
     so.SetIntraOpNumThreads(1);
     session_ = std::make_unique<Ort::Session>(env_, model_path.c_str(), so);
 
+    if (PpExplicitGru::IsRecurrent(*session_)) {
+      recurrent_ = std::make_unique<PpExplicitGru>(*session_);
+      if (!recurrent_->has_references())
+        throw std::runtime_error("Native GRU requires genuine motion reference outputs");
+    }
     // detect obs input dim: 180 (full), 175 (deploy_parity), 177 (hitter_footwork),
     // 110 (legacy hitter_pure), 112 (legacy Schema27 reach permissions),
     // 127 (Schema28 append-only frozen-core shadow feedback),
     // 113 (legacy V15 position-mocap hitter_pure), or
     // 118 (rewritten V15 position-mocap + finite HUGWBC gait command).
     auto in0 = session_->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+    // A hitter_pure policy may take N consecutive 110-D frames (oldest first) as one
+    // [1, 110*N] input; Run() then keeps the frame history. All other layouts are one frame.
+    // 110*N never collides with the single-frame widths (N >= 5 is unambiguous; N < 5 gives
+    // 220, 330, 440, none of which is a declared layout).
+    if (in0.size() == 2 && in0[1] > kObsDim110 && in0[1] % kObsDim110 == 0) {
+      obs_frames_ = static_cast<int>(in0[1] / kObsDim110);
+      in0[1] = kObsDim110;
+    }
     if (in0.size() != 2 ||
         (in0[1] != kObsDim && in0[1] != kObsDim175 && in0[1] != kObsDim177 &&
          in0[1] != kObsDim110 && in0[1] != kObsDim112 &&
@@ -73,6 +87,12 @@ class PpOnnxPolicy {
       }
     }
     auto md = session_->GetModelMetadata();
+    if (obs_frames_ > 1) {
+      const std::string declared = LookupMetaOptional(md, alloc, "obs_frame_history");
+      if (declared.empty() || std::stoi(declared) != obs_frames_)
+        throw std::runtime_error(
+            "ONNX obs input is [1,110*N] but metadata obs_frame_history does not declare N");
+    }
     joint_names_ = SplitCsv(LookupMeta(md, alloc, "joint_names"));
     body_names_ = SplitCsv(LookupMeta(md, alloc, "body_names"));
     default_q_ = ToVec(LookupMeta(md, alloc, "default_joint_pos"));
@@ -1682,6 +1702,29 @@ class PpOnnxPolicy {
       }
     };
     if (!hp_pos_s.empty()) parse_boxes(hp_pos_s, hp_pos_boxes_);
+    // Four-stroke exports: the qualified stroke-pool envelope is the admission box (the declared
+    // box stays the HOLD/idle geometry), and the old ball's tail stays visible until the next ball.
+    const std::string support_contract = LookupMetaOptional(md, alloc, "hitter_pure_position_support_contract");
+    const std::string support_boxes = LookupMetaOptional(md, alloc, "hitter_pure_pos_support_per_clip");
+    if (!support_contract.empty() || !support_boxes.empty()) {
+      if (support_contract != "qualified_stroke_pool_envelope_v1" || !is_fixed_home_contract())
+        throw std::runtime_error("unsupported qualified position envelope contract");
+      parse_boxes(support_boxes, hp_pos_support_boxes_);
+      if (hp_pos_support_boxes_.size() != 2)
+        throw std::runtime_error("qualified support requires two FH/BH boxes");
+      for (const auto& box : hp_pos_support_boxes_) {
+        for (double value : box)
+          if (!std::isfinite(value)) throw std::runtime_error("non-finite qualified support");
+        for (int axis = 0; axis < 6; axis += 2)
+          if (box[axis] > box[axis + 1]) throw std::runtime_error("reversed qualified support");
+      }
+    }
+    const auto recovery_contract = LookupMetaOptional(md, alloc, "hitter_pingpong_recovery_reference_contract");
+    if (!recovery_contract.empty() && recovery_contract != "old_ball_tail_until_arrival_v1")
+      throw std::runtime_error("Unknown natural recovery reference contract");
+    continue_recovery_reference_ = recovery_contract == "old_ball_tail_until_arrival_v1";
+    if (continue_recovery_reference_ && !is_fixed_home_contract())
+      throw std::runtime_error("Natural recovery requires fixed home");
     if (!hp_vel_s.empty()) parse_boxes(hp_vel_s, hp_vel_boxes_);
     if (!hp_vel_core_s.empty()) parse_boxes(hp_vel_core_s, hp_vel_core_boxes_);
     if (!hp_vel_planner_s.empty()) parse_boxes(hp_vel_planner_s, hp_vel_planner_boxes_);
@@ -1802,7 +1845,11 @@ class PpOnnxPolicy {
           LookupMetaOptional(md, alloc, "hitter_pure_passive_head") != "head_yaw_joint,head_pitch_joint" ||
           last_action_head_mode_ != "zero" || !uses_authoritative_mocap_pose() ||
           LookupMetaOptional(md, alloc, "hitter_pingpong_rally_end_contract") != "ball_clock_followthrough_v1" ||
-          LookupMetaOptional(md, alloc, "hitter_pure_hold_pose_contract") != "actual_full_body_B32_5_K20_complete_v2" ||
+          // Two-clip fixed HOME uses the B32 HOLD; the four-stroke task holds the first frame of
+          // its stand-backhand clip and must also carry the natural recovery tail it was trained with.
+          (LookupMetaOptional(md, alloc, "hitter_pure_hold_pose_contract") != "actual_full_body_B32_5_K20_complete_v2" &&
+           (LookupMetaOptional(md, alloc, "hitter_pure_hold_pose_contract") != "stand_backhand_first_frame_v15" ||
+            !continue_recovery_reference_)) ||
           LookupMetaOptional(md, alloc, "hitter_pure_hold_reference_sha256").size() != 64)
         throw std::runtime_error("fixed session HOME requires continuous v3/rally_final_v2, "
             "zero XY station range, original HOLD and direct ball-clock contracts");
@@ -2728,6 +2775,13 @@ class PpOnnxPolicy {
   // {x_lo, x_hi, y_lo, y_hi, z_lo, z_hi} — pos boxes station-relative x/y + absolute z.
   bool has_hitter_pure_boxes() const { return !hp_pos_boxes_.empty(); }
   const std::vector<std::array<double, 6>>& hp_pos_boxes() const { return hp_pos_boxes_; }
+  // Admission box of a planner target: the qualified envelope when the export carries one.
+  const std::vector<std::array<double, 6>>& hp_pos_support_boxes() const {
+    return hp_pos_support_boxes_.empty() ? hp_pos_boxes_ : hp_pos_support_boxes_;
+  }
+  bool has_qualified_position_support() const { return !hp_pos_support_boxes_.empty(); }
+  // After the follow-through the old ball's target and clock stay visible until the next ball.
+  bool continue_recovery_reference() const { return continue_recovery_reference_; }
   const std::vector<std::array<double, 6>>& hp_vel_boxes() const { return hp_vel_boxes_; }
   const std::vector<std::array<double, 6>>& hp_vel_core_boxes() const {
     return hp_vel_core_boxes_;
@@ -3354,11 +3408,24 @@ class PpOnnxPolicy {
     return r;
   }
 
+  bool is_recurrent() const { return static_cast<bool>(recurrent_); }
+  void BeginPolicyTick(std::uint64_t tick) { if (recurrent_) recurrent_->BeginTick(tick); }
+  void ResetRecurrentSession() { if (recurrent_) recurrent_->ResetSession(); }
+  const std::array<float,110>& recurrent_state() const {
+    if (!recurrent_) throw std::runtime_error("Feed-forward policy has no GRU state");
+    return recurrent_->hidden();
+  }
+  std::uint64_t recurrent_advances() const { return recurrent_ ? recurrent_->advances() : 0; }
   // Deterministic mean action (31), Isaac order.
   Eigen::VectorXd mean_action(const Eigen::VectorXd& obs, int time_step) {
-    auto out = Run(obs, time_step, {"actions"});
+    auto out = Run(obs, time_step, {"actions"}, true);
     return Map(out[0], kNumJoints);
   }
+
+  // Frames per ONNX input (1 unless the model declares obs_frame_history).
+  int obs_frames() const { return obs_frames_; }
+  // Forget the frame history: the next policy tick seeds every slot with its own frame.
+  void reset_obs_history() { obs_history_seeded_ = false; }
 
   // Schema28's second named output is not another actuator command. It is the
   // frozen core's 15 policy-owned action columns for the *next* observation's
@@ -3481,14 +3548,32 @@ class PpOnnxPolicy {
   bool compact_execution_ = false;
   bool small_station_ = false;
   std::vector<Ort::Value> Run(const Eigen::VectorXd& obs, int time_step,
-                              const std::vector<const char*>& out_names) {
-    obs_f_.resize(obs_dim_);
-    for (int i = 0; i < obs_dim_; ++i) obs_f_[i] = static_cast<float>(obs[i]);
+                              const std::vector<const char*>& out_names,
+                              bool push_frame = false) {
+    const int width = obs_dim_ * obs_frames_;
+    obs_f_.assign(width, 0.f);
+    if (obs_frames_ == 1) {
+      for (int i = 0; i < obs_dim_; ++i) obs_f_[i] = static_cast<float>(obs[i]);
+    } else if (push_frame) {
+      if (!obs_history_seeded_) {
+        obs_history_.assign(width, 0.f);
+        for (int k = 0; k < obs_frames_; ++k)
+          for (int i = 0; i < obs_dim_; ++i)
+            obs_history_[k * obs_dim_ + i] = static_cast<float>(obs[i]);
+        obs_history_seeded_ = true;
+      } else {
+        for (int i = 0; i + obs_dim_ < width; ++i) obs_history_[i] = obs_history_[i + obs_dim_];
+        for (int i = 0; i < obs_dim_; ++i)
+          obs_history_[width - obs_dim_ + i] = static_cast<float>(obs[i]);
+      }
+      obs_f_ = obs_history_;
+    }
+    if (recurrent_) return recurrent_->Run(obs_f_, time_step, out_names);
     float ts = static_cast<float>(time_step);
-    std::array<int64_t, 2> obs_shape{1, obs_dim_};
+    std::array<int64_t, 2> obs_shape{1, width};
     std::array<int64_t, 2> ts_shape{1, 1};
     std::array<Ort::Value, 2> ins{
-        Ort::Value::CreateTensor<float>(mem_, obs_f_.data(), obs_dim_, obs_shape.data(), 2),
+        Ort::Value::CreateTensor<float>(mem_, obs_f_.data(), width, obs_shape.data(), 2),
         Ort::Value::CreateTensor<float>(mem_, &ts, 1, ts_shape.data(), 2)};
     static const char* in_names[2] = {"obs", "time_step"};
     return session_->Run(Ort::RunOptions{nullptr}, in_names, ins.data(), 2,
@@ -3509,7 +3594,7 @@ class PpOnnxPolicy {
       throw std::runtime_error(
           "deploy.yaml task_plugin is not a3_pingpong_hitter_pure");
     }
-    if (deploy.observation_dim != obs_dim_ ||
+    if (deploy.observation_dim != obs_dim_ * obs_frames_ ||
         deploy.action_dim != kNumJoints) {
       throw std::runtime_error(
           "deploy.yaml observation/action dimensions do not match the ONNX");
@@ -3613,6 +3698,7 @@ class PpOnnxPolicy {
   Ort::Env env_;
   Ort::MemoryInfo mem_;
   std::unique_ptr<Ort::Session> session_;
+  std::unique_ptr<PpExplicitGru> recurrent_;  // destroyed before its referenced session
   PpOnnxLoadProfile load_profile_ = PpOnnxLoadProfile::kProductionStrict;
   bool v17_r1_stationary_replay_ = false;
   bool v17_r6_p0_contract_audit_ = false;
@@ -3626,6 +3712,8 @@ class PpOnnxPolicy {
   std::vector<double> clip_seg_lengths_, clip_strike_phases_;  // empty on legacy exports
   std::vector<Vec2> reach_offsets_;  // per-clip ref base->racket reach; empty on old exports
   std::vector<std::array<double, 6>> hp_pos_boxes_, hp_vel_boxes_;  // hitter_pure geometry
+  std::vector<std::array<double, 6>> hp_pos_support_boxes_;  // admission only; never HOLD geometry
+  bool continue_recovery_reference_ = false;
   std::vector<std::array<double, 6>> hp_vel_core_boxes_, hp_vel_planner_boxes_;
   double hp_vel_planner_mix_prob_ = 0.0;
   int hp_vel_range_ramp_steps_ = 0;
@@ -3717,6 +3805,9 @@ class PpOnnxPolicy {
   int gait_max_cycles_ = 0;
   double gait_velocity_max_ = 0.0;
   std::vector<float> obs_f_;
+  int obs_frames_ = 1;                 // consecutive frames per ONNX input
+  std::vector<float> obs_history_;     // obs_frames_ frames, oldest first
+  bool obs_history_seeded_ = false;
   int obs_dim_ = kObsDim;  // detected from the model input at load (180 full / 175 deploy_parity)
 };
 

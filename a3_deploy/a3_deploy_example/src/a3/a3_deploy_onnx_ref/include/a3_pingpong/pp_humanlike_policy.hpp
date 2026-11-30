@@ -11,7 +11,10 @@ class PpHumanLikePolicy {
     explicit PpHumanLikePolicy(const std::string& directory);
     ~PpHumanLikePolicy();
     void Reset(const robot_io::RobotState&, const robot_io::RobotCommand& entry);
-    robot_io::RobotCommand Step(const robot_io::RobotState&, const Eigen::Vector3d& target);
+    robot_io::RobotCommand Step(const robot_io::RobotState&, const Eigen::Vector3d& target, bool navigation = false);
+    void SetArmGuidance(bool enabled, bool automatic_stand = false);
+    void GuideStandArms(const robot_io::RobotState&, robot_io::RobotCommand&, double dt);
+    double gait_phase() const;
     bool settled() const;
     Eigen::Vector3d filtered_velocity() const;
   private:
