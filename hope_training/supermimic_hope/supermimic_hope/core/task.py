@@ -586,6 +586,8 @@ class TaskCfg:
     trunk_upright: float = 0.5
     trunk_upright_std: float = 0.12
     termination_softness: float = 0.05
+    direct_window_adapter: str = ""  # direct-bank corrections at specific notice ticks
+    window_adapter: str = ""  # optional clip-bank trajectory corrections from build_window_adapter.py
 
 
 # Official ground-stand PD gains by joint (a3_policy_parameters.hpp, a3_pd_stand_kps / a3_pd_stand_kds; neck 40 / 2).
@@ -776,6 +778,28 @@ class FourStrokeTask:
             y = pos[rows, 1]
             lo, hi = np.quantile(y, [0.1, 0.9])
             self.edges.append((torch.tensor(rows[y <= lo], device=dev), torch.tensor(rows[y >= hi], device=dev)))
+        self.window_coeff = None
+        if cfg.window_adapter:
+            from .stroke_window import CENTERS, STROKE_JOINTS
+            import hashlib
+            with np.load(cfg.window_adapter, allow_pickle=False) as window:
+                for key, filename in (("bank_hash", "physical_tuple_bank.npz"), ("adapter_hash", "reference_adapter.npz")):
+                    if str(window[key]) != hashlib.sha256((assets / filename).read_bytes()).hexdigest():
+                        raise ValueError(f"window adapter does not match {filename}")
+                if not (np.allclose(window["minimum_lead"], cfg.minimum_lead) and
+                        np.allclose(window["complete_lead"], cfg.complete_lead)):
+                    raise ValueError("window adapter was fitted to a different clip clock")
+                ids, coeff = window["ids"], window["coeff"]
+                if (ids.ndim != 1 or ids.dtype.kind not in "iu" or len(np.unique(ids)) != len(ids) or
+                        np.any(ids < 0) or np.any(ids >= len(adapter["qualified"])) or
+                        coeff.shape != (len(ids), len(CENTERS), len(STROKE_JOINTS)) or not np.isfinite(coeff).all()):
+                    raise ValueError("invalid window adapter rows")
+                index = np.zeros(len(adapter["qualified"]), dtype=np.int64)
+                index[ids] = 1 + np.arange(len(ids))
+                self.window_index = torch.tensor(index[keep], device=dev)
+                self.window_coeff = torch.tensor(np.concatenate([np.zeros((1, *coeff.shape[1:]), dtype=coeff.dtype), coeff]), **f32)
+            self.window_centers = torch.tensor(CENTERS, **f32)
+            self.window_joints = torch.tensor(STROKE_JOINTS, device=dev)
         self.bank_rows = int(len(keep))
         self.extra, self.extra_steps = None, False
         if cfg.extra_bank and cfg.extra_probability > 0:
@@ -809,6 +833,34 @@ class FourStrokeTask:
                 self.extra_q, self.extra_dq = torch.zeros(1, NJ, **f32), torch.zeros(1, NJ, **f32)
                 self.extra_load = self.hold_load[None].clone()
             self.extra_front = self._front_load(self.extra_q)
+            self.direct_window = None
+            if cfg.direct_window_adapter:
+                from .stroke_window import CENTERS, direct_clock
+                import hashlib
+                with np.load(cfg.direct_window_adapter, allow_pickle=False) as fit:
+                    hashes = [hashlib.sha256(Path(f.zip.filename).read_bytes()).hexdigest() for f in files]
+                    if hashes != fit["bank_hashes"].tolist() or str(fit["clock"]) != direct_clock(cfg):
+                        raise ValueError("direct window adapter does not match the source bank or clock")
+                    ids, ticks, coeff = fit["ids"], fit["ticks"], fit["coeff"]
+                    if (ids.ndim != 1 or ids.dtype.kind not in "iu" or not len(ids) or len(np.unique(ids)) != len(ids)
+                            or np.any(ids < 0) or np.any(ids >= len(x["qualified"]))
+                            or ticks.ndim != 1 or ticks.dtype.kind not in "iu" or not len(ticks)
+                            or ticks.min() < 1 or ticks.max() > LAST_FRAME or len(np.unique(ticks)) != len(ticks)
+                            or coeff.shape != (len(ids),len(ticks),len(CENTERS),len(self.stroke_joints)) or not np.isfinite(coeff).all()):
+                        raise ValueError("invalid direct window adapter rows or timing")
+                    lookup = np.zeros(len(x["qualified"]), dtype=np.int64)
+                    lookup[ids] = np.arange(len(ids)) + 1
+                    self.direct_window_rows = torch.tensor(lookup[rows], device=dev)
+                    accepted = fit["accepted"]
+                    if accepted.dtype != np.bool_ or accepted.shape != coeff.shape[:2]:
+                        raise ValueError("invalid direct window acceptance table")
+                    self.direct_window_accepted = torch.tensor(np.pad(accepted, ((1, 0), (0, 0))), device=dev)
+                    self.direct_window_max_tick = int(ticks.max())
+                    phases = np.full(self.direct_window_max_tick + 1, -1, dtype=np.int64)
+                    phases[ticks] = np.arange(len(ticks))
+                    self.direct_window_phases = torch.tensor(phases, device=dev)
+                    self.direct_window_centers = torch.tensor(CENTERS, **f32)
+                    self.direct_window = torch.tensor(np.concatenate([np.zeros((1,*coeff.shape[1:]), dtype=coeff.dtype),coeff]), **f32)
             # The Planner's lead is taken when it commits; the policy sees the target on its next 50 Hz tick.
             self.q_lead = torch.cat((self.q_lead, torch.tensor(
                 np.maximum(np.floor(x["time_to_strike"][rows] / self.dt), 5) * self.dt, **f32)))
@@ -1095,6 +1147,31 @@ class FourStrokeTask:
         startup = self.hold > 0
         in_hold = startup | (k >= LAST_FRAME)
         ref = self.clip[f, frame].clone()
+        clip_window = getattr(self, "window_coeff", None) is not None
+        direct_window = getattr(self, "direct_window", None) is not None
+        fit_clip = getattr(self, "_fit_window", False)
+        fit_direct = getattr(self, "_fit_direct_window", False)
+        if clip_window or direct_window or fit_clip or fit_direct:
+            # Time-warping rounded frames causes duplicated/skipped poses, especially on steps.
+            # Interpolate the source sample before superposing the C2 correction.
+            phase = (STRIKE_FRAME - src / self.dt).clamp(0, LAST_FRAME)
+            left = phase.long()
+            w = (phase - left)[:, None]
+            first = self.clip[f, left]
+            last = self.clip[f, (left + 1).clamp_max(LAST_FRAME)]
+            interp = torch.lerp(first, last, w)
+            quat = last[:, 3:7]
+            quat = torch.where((quat * first[:, 3:7]).sum(-1, keepdim=True) < 0, -quat, quat)
+            interp[:, 3:7] = torch.nn.functional.normalize(torch.lerp(first[:, 3:7], quat, w), dim=-1)
+            use = torch.full_like(r, fit_clip, dtype=torch.bool)
+            if clip_window:
+                use |= (self.row < self.bank_rows) & (self.window_index[self.row.clamp_max(self.bank_rows - 1)] != 0)
+            if direct_window:
+                ix, _, fitted = self._direct_window_rows(self._extra_row(self.row))
+                use |= self.direct & fitted & (ix != 0) & ~self.free
+            if fit_direct:
+                use |= self.direct
+            ref = torch.where((use & (r > 0))[:, None], interp, ref)
         ref[:, 7:13] *= rate[:, None]
         ref[:, 13 + NJ:] *= rate[:, None]
         tts = torch.where(startup, torch.full_like(r, IDLE_TTS), true)
@@ -1104,6 +1181,13 @@ class FourStrokeTask:
         arm_qd = 13 + NJ + self.arm
         ref[:, arm_q] += a[:, None] * self.q_dq[row] + b[:, None] * self.q_ddq[row]
         ref[:, arm_qd] += da[:, None] * self.q_dq[row] + db[:, None] * self.q_ddq[row]
+        if getattr(self, "window_coeff", None) is not None:
+            from .stroke_window import basis
+            coeff = self.window_coeff[self.window_index[row.clamp_max(self.bank_rows - 1)]]
+            bq, bv, _ = basis(-r, self.window_centers, torch.clamp_min)
+            joints = self.window_joints
+            ref[:, 13 + joints] += (bq[:, None] @ coeff).squeeze(1)
+            ref[:, 13 + NJ + joints] += (bv[:, None] @ coeff).squeeze(1)
         if self.extra is not None:
             direct = self._direct(row, r)
             if step is not None:  # root, legs and left arm of the step clip under the direct waist and right arm
@@ -1179,6 +1263,14 @@ class FourStrokeTask:
         far, near = cfg.extra_front_margin
         c[:, arm] = cfg.extra_front_load * ((far - left) / (far - near)).clamp(0.0, 1.0) * ((travel.abs() - 0.4) / 0.4).clamp(0.0, 1.0)
         return c
+
+    def _direct_window_rows(self, i):
+        tick = torch.round(self.notice / self.dt).long()
+        phase = self.direct_window_phases[tick.clamp(0, self.direct_window_max_tick)]
+        fitted = (phase >= 0) & (tick <= self.direct_window_max_tick) & ((self.notice - tick*self.dt).abs() < 1e-4)
+        row = self.direct_window_rows[i]
+        phase = phase.clamp_min(0)
+        return row, phase, fitted & self.direct_window_accepted[row, phase]
 
     def _direct(self, row, r):
         """Direct-stroke reference ``r`` seconds before (after, if negative) the strike of extra row ``row``:
@@ -1269,8 +1361,23 @@ class FourStrokeTask:
         rate = da * dq + db * v
         if straight is not None:
             q, rate = q + straight[0], rate + straight[1]
+        if getattr(self, "direct_window", None) is not None:
+            from .stroke_window import basis
+            bank_row, phase, fitted = self._direct_window_rows(i)
+            if free is not None and len(free) == len(row):
+                fitted = fitted & ~free
+            coeff = self.direct_window[bank_row, phase] * fitted[:, None, None]
+            offset, speed, _ = basis(-r, self.direct_window_centers, torch.clamp_min)
+            # The fit starts from the feasible, limited source teacher.
+            in_box = ((q > self.soft_lo) & (q < self.soft_hi)) | ((q == self.soft_lo) & (rate > 0)) | ((q == self.soft_hi) & (rate < 0))
+            rate = torch.where(in_box, rate, 0.)
+            q = q.clamp(self.soft_lo, self.soft_hi)
+            q[:, self.stroke_joints] += (offset[:,None] @ coeff).squeeze(1)
+            rate[:, self.stroke_joints] += (speed[:,None] @ coeff).squeeze(1)
         out[:, 13:13 + NJ] = torch.minimum(torch.maximum(q, self.soft_lo), self.soft_hi)
-        out[:, 13 + NJ:] = torch.where(moving, rate, torch.zeros_like(v))
+        interior = (q > self.soft_lo) & (q < self.soft_hi)
+        inward = ((q == self.soft_lo) & (rate > 0)) | ((q == self.soft_hi) & (rate < 0))
+        out[:, 13 + NJ:] = torch.where(moving & (interior | inward), rate, torch.zeros_like(v))
         return out
 
     def tape(self):
