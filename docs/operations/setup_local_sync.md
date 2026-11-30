@@ -6,7 +6,7 @@ adapter in `NatNet2ROS2/`. See the [asset inventory](../../A3_ASSETS.md).
 
 | Runtime input | Restore or prepare |
 | --- | --- |
-| Published receiving policy | The tracked `a3_deploy/a3_deploy_example/models/model_21800/policy` contains its ONNX and matching deploy YAML. |
+| Published receiving policy | The tracked `a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/policy` contains its ONNX and matching deploy YAML. |
 | Supplied test policy | Keep `exported/policy.onnx` and `params/deploy.yaml` from the same export; select the directory explicitly when packaging. |
 | Xbox HumanLike assets | The public builder includes `assets/a3_runtime/teleop_humanlike` by default; use an explicit override or `--without-teleop` as appropriate. |
 | Rockchip/Thor sysroot | Export the target vendor sysroot with the corresponding script under `a3_deploy/a3_deploy_example/scripts`; these archives are machine-specific and ignored. |

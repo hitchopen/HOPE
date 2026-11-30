@@ -1,17 +1,15 @@
-# Policy models
+# Receive policies
 
-The published build_1 policy is complete and selected by the default runtime:
+The field catalog contains FT48-137000 and FT89-159000. Each bundle under
+`foxglove_policies/` includes the ONNX actor, deploy and Planner parameters,
+a receive-only marker and its launcher. Both policies use PPQ004 and OptiTrack.
+Each model's `manifest.json` gives its asset paths and SHA-256 digests.
 
-```text
-models/model_21800/policy/
-├── exported/policy.onnx       # obs[1,110] + time_step[1,1] -> actions[1,31]
-└── params/deploy.yaml         # joint/action/PD/timing contract
-```
+The native package and the reference simulator default to FT48-137000.
+For native packaging of FT89, pass
+`--policy-dir a3_deploy/a3_deploy_example/models/foxglove_policies/model159000/ft89_159000/policy`
+as an absolute path when invoking the example packager.
 
-Run it with `../scripts/run_pingpong_sim.sh`, or pass
-`--policy-dir models/model_21800/policy` to the native runner. See
-[`../../../docs/MODEL_21800.md`](../../../docs/MODEL_21800.md).
-
-To exercise another compatible actor in the Python harness, pass
-`--onnx /path/to/policy.onnx`. New native-runner exports should keep the same
-`policy/{exported,params}` directory layout.
+For reproducing experiments with retired actors, use the repository tree at
+`27dedcd580f0b84043b8d617949e5be5424018f6`. This revision also contains the
+21800 Gate3 bundle and the 14600 training baseline.

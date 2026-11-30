@@ -153,7 +153,8 @@ class PolicyModelsTest(unittest.TestCase):
  def test_inventory_disables_missing_corrupt_and_mismatched_models(self):
   self.install_serving('model17400')
   first=self.field.refresh_policy_models(self.config)
-  self.assertFalse(first['policy_models']['model12000']['available'])
+  self.assertNotIn('model12000',first['policy_models'])
+  self.assertEqual(first['policy_catalog'], sorted(first['policy_models']))
   self.assertTrue(first['policy_models']['model17400']['available'])
   (self.roots['mdu']/'v23-17400.csv').write_bytes(b'corrupt')
   self.assertFalse(self.field.refresh_policy_models(self.config)['policy_models']['model17400']['available'])

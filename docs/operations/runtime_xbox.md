@@ -1,5 +1,7 @@
 # Runner, Xbox and field operation
 
+The 21800 examples and recorded results on this page use [the archived model tree](https://github.com/hitchopen/HOPE/tree/27dedcd580f0b84043b8d617949e5be5424018f6/a3_deploy/a3_deploy_example/models/model_21800). Current field bundles are FT48-137000 and FT89-159000.
+
 The public runtime uses **model_21800**, including its original ONNX, deployment
 parameters and 110-input/31-action contract. The training and checkpoint workflow
 remains described in [MODEL_21800](../MODEL_21800.md). Runtime features do not

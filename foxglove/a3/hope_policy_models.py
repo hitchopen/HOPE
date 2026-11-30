@@ -46,19 +46,23 @@ def catalog_installed(root):
         return False
     return True
 
-def inspect(root, model=None):
+def catalog_models(root):
     catalog = json.loads((root / 'catalog.json').read_text())
     # Fresh robots may install one reviewed bundle; never fabricate legacy entries.
     if (catalog.get('version') != 1 or not isinstance(catalog.get('models'), dict)
             or not catalog['models'] or not set(catalog['models']) <= MODELS):
         raise ValueError('invalid policy catalog')
+    return catalog['models']
+
+def inspect(root, model=None):
+    models = catalog_models(root)
     selected = json.loads((root / 'selected.json').read_text())['model'] if (root / 'selected.json').exists() else 'model14600'
     if selected not in MODELS or (model is not None and model not in MODELS):
         raise ValueError('unknown policy model')
     name = selected if model is None else model
-    if name not in catalog['models']:
+    if name not in models:
         raise ValueError(f'policy bundle not installed: {name}')
-    entry = catalog['models'][name]
+    entry = models[name]
     if name == 'model17400' and entry.get('required_ball_model') != 'ppq004':
         raise ValueError('model17400 requires PPQ004')
     if name in RECEIVE_ONLY_MODELS and (entry.get('receive_only') is not True or entry.get('serve_csv') is not None
@@ -93,7 +97,7 @@ def handle(root, request):
     op = request.get('op')
     if op == 'list_policy_models':
         models = {}
-        for name in sorted(MODELS):
+        for name in sorted(catalog_models(root)):
             try:
                 models[name] = {**inspect(root, name), 'available': True, 'reason': ''}
             except (OSError, ValueError, KeyError, TypeError) as exc:

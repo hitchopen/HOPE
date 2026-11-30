@@ -4,7 +4,7 @@ This checkout retains one task, `HOPEPingPong`, and its algorithm
 `ppo` (named `ppo_quiet` in the source branch), from `origin/main_improve@2b14b76d184643320c158ad938ab3cf6ba8a1624`.
 The task YAML is the flattened `HOPEPingPong -> HOPEPingPongQuiet ->
 HOPEPingPongTaskReference` inheritance chain, with all values unchanged.
-It exactly matches the resolved task embedded in the supplied model_14600 ONNX.
+It exactly matches the resolved task embedded in the archived model_14600 ONNX.
 
 - Gym ID: `HOPE-HitterPingPong-AgibotA3-v0`.
 - Recipe: `continuous_rally_sim2real_v3`, revision 3.
@@ -13,13 +13,12 @@ It exactly matches the resolved task embedded in the supplied model_14600 ONNX.
 - Recipe source: [task YAML](cfg/task/HOPEPingPong.yaml).
 - Algorithm: [PPO YAML](cfg/algo/ppo.yaml).
 - Identity evidence: [policy provenance](docs/model_14600_training_provenance.json).
-- Baseline export: [model_14600 policy](checkpoints/policy.onnx),
+- Baseline export: [archived model_14600 policy](https://github.com/hitchopen/HOPE/blob/27dedcd580f0b84043b8d617949e5be5424018f6/hope_training/whole_body_tracking/checkpoints/policy.onnx),
   [deploy.yaml](checkpoints/deploy.yaml) and
   [actor parity samples](checkpoints/actor_parity.txt).
 
-The `checkpoints/` directory holds **model_14600** as the
-baseline. These three files are byte-identical
-to the supplied model_14600 download. Their hashes are recorded in the provenance
+The `checkpoints/` directory holds the baseline metadata and parity samples.
+The linked historical revision contains the original actor. Their hashes are recorded in the provenance
 receipt above.
 
 Both `cfg/train.yaml` and `cfg/play.yaml` select this task and algorithm by

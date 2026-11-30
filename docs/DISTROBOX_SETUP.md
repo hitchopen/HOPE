@@ -154,7 +154,7 @@ cd "$HOME/workspace/HOPE"
 
 git lfs install
 git lfs pull
-test -s hope_training/whole_body_tracking/checkpoints/policy.onnx
+test -s a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/policy/exported/policy.onnx
 ```
 
 The current model_14600 baseline uses ordinary Git files for its ONNX/deploy
