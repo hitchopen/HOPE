@@ -116,6 +116,8 @@ class IncomingTrajectory {
   IncomingTrajectoryUpdate observe(const BallSample& sample) noexcept;
   IncomingTrajectoryUpdate poll(double wall_time_s) noexcept;
   void set_prediction_x_hit(double x_hit) noexcept;
+  void queue_features(IncomingTrajectoryConfig config, CommitPredictionConfig prediction);
+  unsigned feature_mask() const noexcept;
   void reset_phase(bool keep_epoch = true) noexcept;
 
   IncomingPhase phase() const noexcept { return phase_; }
@@ -142,6 +144,8 @@ class IncomingTrajectory {
   void finish_snapshot(TrajectorySnapshot snapshot, IncomingTrajectoryUpdate& update) noexcept;
   void leave_flight() noexcept;
 
+  void adopt_features() noexcept;
+  std::unique_ptr<IncomingTrajectory> pending_features_;
   IncomingTrajectoryConfig config_;
   std::unique_ptr<AdaptiveFlightCommit> adaptive_commit_;
   std::unique_ptr<FirstBounceSpin> first_bounce_;

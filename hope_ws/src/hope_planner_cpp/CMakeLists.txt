@@ -94,7 +94,7 @@ target_link_libraries(hope_ball_flight_packetizer PRIVATE
   rclcpp::rclcpp
   ${geometry_msgs_TARGETS}
   ${hope_msgs_TARGETS}
-  ${std_msgs_TARGETS}
+  ${std_msgs_TARGETS} ${std_srvs_TARGETS}
 )
 
 install(TARGETS
@@ -129,7 +129,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_laptop_state_gate test/test_laptop_state_gate.cpp
     src/flight_packetizer_node.cpp src/laptop_play_state.cpp TIMEOUT 120)
   target_link_libraries(test_laptop_state_gate hope_planner_core Eigen3::Eigen rclcpp::rclcpp
-    ${geometry_msgs_TARGETS} ${hope_msgs_TARGETS} ${std_msgs_TARGETS})
+    ${geometry_msgs_TARGETS} ${hope_msgs_TARGETS} ${std_msgs_TARGETS} ${std_srvs_TARGETS})
   ament_add_gtest(test_ball_y_filter_controls test/test_ball_y_filter_controls.cpp src/planner_node.cpp)
   target_include_directories(test_ball_y_filter_controls PRIVATE include)
   target_link_libraries(test_ball_y_filter_controls hope_planner_core Eigen3::Eigen rclcpp::rclcpp

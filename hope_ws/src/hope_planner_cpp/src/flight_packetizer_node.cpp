@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "hope_planner_cpp/flight_packetizer_node.hpp"
 #include "hope_planner_cpp/local_control_key.hpp"
 #include "hope_planner_cpp/future_contact_parameters.hpp"
@@ -165,6 +166,7 @@ FlightPacketizerNode::FlightPacketizerNode(const rclcpp::NodeOptions& options)
   state_estimator_ = std::make_unique<BatchPhysicsEstimator>(
       prediction_config_.observed_physics, estimator, prediction_config_.spin_estimator);
   last_hit_plane_x_ = prediction_config_.planner.x_hit;
+  configure_feature_controls();
   const auto startup_wall_ns = wall_now_ns();
   session_id_ = declare_parameter<std::string>("session_id", "");
   if (session_id_.empty()) {
@@ -419,6 +421,58 @@ void FlightPacketizerNode::pose_callback(
   }
 }
 
+void FlightPacketizerNode::apply_features(unsigned mask) {
+  auto config = trajectory_config_;
+  config.commit_gate_x = (mask & 1U) ? 2.2 : config.net_x;
+  config.adaptive.stream_period_s = (mask & 2U) ? 0.02 : 0.0;
+  config.carried_spin.enabled = (mask & 4U) != 0;
+  config.flight_spin.enabled = (mask & 8U) != 0;
+  auto prediction = prediction_config_;
+  prediction.planner.x_hit = last_hit_plane_x_;
+  trajectory_.queue_features(config, prediction);
+  requested_features_ = mask;
+}
+
+void FlightPacketizerNode::publish_features() {
+  std_msgs::msg::UInt8MultiArray msg;
+  msg.data = {static_cast<uint8_t>(trajectory_.feature_mask()), static_cast<uint8_t>(requested_features_)};
+  feature_status_->publish(msg);
+}
+
+void FlightPacketizerNode::configure_feature_controls() {
+  feature_state_file_ = declare_parameter<std::string>("ft89_feature_state_file", "");
+  if (feature_state_file_.empty()) return;
+  requested_features_ = trajectory_.feature_mask();
+  if (std::filesystem::exists(feature_state_file_)) {
+    std::ifstream in(feature_state_file_);
+    unsigned stored; std::string extra;
+    if (!(in >> stored) || stored > 15 || in >> extra) throw std::runtime_error("Invalid FT89 feature state");
+    apply_features(stored);
+  }
+  feature_status_ = create_publisher<std_msgs::msg::UInt8MultiArray>("/hope/planner/ft89_features", 1);
+  const std::array<const char*, 4> names{"pre_net", "stream", "serve_spin", "flight_spin"};
+  for (unsigned i = 0; i < names.size(); ++i) {
+    auto cb = [this, i](const std_srvs::srv::SetBool::Request::SharedPtr request,
+                        std_srvs::srv::SetBool::Response::SharedPtr response) {
+      unsigned mask = request->data ? requested_features_ | (1U << i) : requested_features_ & ~(1U << i);
+      try {
+        if (mask != requested_features_) {
+          std::string tmp = feature_state_file_ + ".tmp";
+          std::ofstream file(tmp, std::ios::trunc); file.exceptions(std::ios::failbit | std::ios::badbit);
+          file << mask << '\n'; file.close();
+          std::filesystem::rename(tmp, feature_state_file_);
+          apply_features(mask);
+        }
+        response->success = true;
+        response->message = trajectory_.feature_mask() == mask ? "applied" : "queued_for_next_ball";
+        publish_features();
+      } catch (const std::exception& err) { response->success = false; response->message = err.what(); }
+    };
+    feature_services_.push_back(create_service<std_srvs::srv::SetBool>(
+        std::string("/hope/planner/ft89_features/") + names[i], cb));
+  }
+  feature_timer_ = create_wall_timer(std::chrono::milliseconds(400), [this]() { publish_features(); });
+}
 void FlightPacketizerNode::publish_gated_pose(
     const geometry_msgs::msg::PoseArray& message, std::int64_t source_ns) {
   if (!play_state_.may_forward() || !gated_pose_publisher_ ||

@@ -12,6 +12,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 
+#include <std_srvs/srv/set_bool.hpp>
+#include <std_msgs/msg/u_int8_multi_array.hpp>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -59,6 +61,14 @@ class FlightPacketizerNode final : public rclcpp::Node {
   static std::int64_t steady_now_ns() noexcept;
   static std::int64_t wall_now_ns() noexcept;
 
+  void configure_feature_controls();
+  void apply_features(unsigned mask);
+  void publish_features();
+  std::string feature_state_file_;
+  unsigned requested_features_ = 0;
+  std::vector<rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr> feature_services_;
+  rclcpp::Publisher<std_msgs::msg::UInt8MultiArray>::SharedPtr feature_status_;
+  rclcpp::TimerBase::SharedPtr feature_timer_;
   IncomingTrajectoryConfig trajectory_config_;
   CommitPredictionConfig prediction_config_;
   IncomingTrajectory trajectory_;

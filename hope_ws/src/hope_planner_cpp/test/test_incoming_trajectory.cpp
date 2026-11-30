@@ -30,6 +30,27 @@ IncomingTrajectoryConfig test_config() {
   return config;
 }
 
+TEST(IncomingTrajectory, FeatureTogglePreservesActiveFlight) {
+  auto config = test_config();
+  IncomingTrajectory trajectory(config);
+  for (int i = 0; i < 12; ++i) {
+    trajectory.observe(sample(10.0 + i / 360.0, 1.7 - 3.0 * i / 360.0));
+  }
+  ASSERT_EQ(trajectory.phase(), IncomingPhase::kCollectIncoming);
+  const auto epoch = trajectory.trajectory_epoch();
+  const auto samples = trajectory.retained_samples();
+  const auto mask = trajectory.feature_mask();
+  config.commit_gate_x = 2.2;
+  trajectory.queue_features(config, CommitPredictionConfig{});
+  EXPECT_EQ(trajectory.phase(), IncomingPhase::kCollectIncoming);
+  EXPECT_EQ(trajectory.trajectory_epoch(), epoch);
+  EXPECT_EQ(trajectory.retained_samples(), samples);
+  EXPECT_EQ(trajectory.feature_mask(), mask);
+  trajectory.reset_phase();
+  EXPECT_EQ(trajectory.feature_mask(), mask | 1U);
+  EXPECT_EQ(trajectory.trajectory_epoch(), epoch);
+}
+
 TEST(IncomingTrajectory, QuickIncomingSnapshotContainsOnlyCurrentEpoch) {
   IncomingTrajectory trajectory(test_config());
   IncomingTrajectoryUpdate result;

@@ -82,7 +82,30 @@ IncomingTrajectory::IncomingTrajectory(IncomingTrajectoryConfig config,
 
 IncomingTrajectory::~IncomingTrajectory() = default;
 
+unsigned IncomingTrajectory::feature_mask() const noexcept {
+  return (config_.commit_gate_x > config_.net_x ? 1U : 0U)
+      | (config_.adaptive.stream_period_s > 0.0 ? 2U : 0U)
+      | (config_.carried_spin.enabled ? 4U : 0U) | (config_.flight_spin.enabled ? 8U : 0U);
+}
+
+void IncomingTrajectory::queue_features(IncomingTrajectoryConfig config, CommitPredictionConfig prediction) {
+  pending_features_ = std::make_unique<IncomingTrajectory>(std::move(config), std::move(prediction));
+  if (phase_ != IncomingPhase::kCollectIncoming && phase_ != IncomingPhase::kWaitCommit)
+    adopt_features();
+}
+
+void IncomingTrajectory::adopt_features() noexcept {
+  if (!pending_features_) return;
+  config_ = pending_features_->config_;
+  adaptive_commit_.swap(pending_features_->adaptive_commit_);
+  first_bounce_.swap(pending_features_->first_bounce_);
+  flight_spin_.swap(pending_features_->flight_spin_);
+  own_bounce_.swap(pending_features_->own_bounce_);
+  pending_features_.reset();
+}
+
 void IncomingTrajectory::set_prediction_x_hit(double x_hit) noexcept {
+  if (pending_features_) pending_features_->set_prediction_x_hit(x_hit);
   if (adaptive_commit_) adaptive_commit_->set_x_hit(x_hit);
 }
 
@@ -101,6 +124,7 @@ IncomingTrajectoryUpdate IncomingTrajectory::poll(double wall_time_s) noexcept {
 }
 
 void IncomingTrajectory::reset_phase(bool keep_epoch) noexcept {
+  adopt_features();
   if (adaptive_commit_) adaptive_commit_->reset();
   if (first_bounce_) first_bounce_->reset();
   if (flight_spin_) flight_spin_->reset();
@@ -221,6 +245,7 @@ std::size_t IncomingTrajectory::incoming_boundary_index() const noexcept {
 void IncomingTrajectory::start_incoming(
     const char* reason,
     IncomingTrajectoryUpdate& update) noexcept {
+  adopt_features();
   if (adaptive_commit_) adaptive_commit_->reset();
   if (first_bounce_) first_bounce_->reset();
   if (flight_spin_) flight_spin_->reset();
