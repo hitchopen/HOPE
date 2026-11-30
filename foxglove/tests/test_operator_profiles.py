@@ -99,8 +99,9 @@ class OperatorProfileTests(unittest.TestCase):
                 if command[:1] == ["/usr/bin/env"]:
                     with_identity.assert_called_once()
                     args = with_identity.call_args.args
-                    self.assertEqual(args[:2], (local, [local, *command[3:]]))
-                    self.assertEqual(args[2]["HOPE_LIFECYCLE_MACHINE_ID"], command[1].split("=", 1)[1])
+                    self.assertEqual(args[:2], (local, [local, *command[4:]]))
+                    self.assertEqual(args[2]["HOPE_PACKETIZER_PROFILE"], command[1].split("=", 1)[1])
+                    self.assertEqual(args[2]["HOPE_LIFECYCLE_MACHINE_ID"], command[2].split("=", 1)[1])
                     execute.assert_not_called()
                 else:
                     execute.assert_called_once_with(local, [local, *command[1:]])
@@ -144,7 +145,11 @@ class OperatorProfileTests(unittest.TestCase):
                     for argv in laptop_calls:
                         self.assertEqual(argv[host_index], target)
                         command = argv[host_index + 1:]
-                        offset = 2 if command[0] == "/usr/bin/env" else 0
+                        offset = 0
+                        if command[0] == "/usr/bin/env":
+                            self.assertRegex(command[1], r"^HOPE_PACKETIZER_PROFILE=(default|model23700|model54000|model137000|model159000)$")
+                            self.assertRegex(command[2], r"^HOPE_LIFECYCLE_MACHINE_ID=[0-9a-f]{32}$")
+                            offset = 3
                         self.assertEqual(command[offset], helper)
                         actions.append(command[offset + 1])
                         if profile == "mac":

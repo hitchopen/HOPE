@@ -253,6 +253,17 @@ class LifecycleModeTest(unittest.TestCase):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         return namespace["LifecycleBackend"](run=run)
 
+    def test_packetizer_profile_tracks_selected_model(self):
+        backend = self.backend([], self.root)
+        selected = self.root / "var/lib/hope-lifecycle/policy-models/selected.json"
+        selected.parent.mkdir(parents=True)
+        self.assertEqual(backend._packetizer_profile_env(), "HOPE_PACKETIZER_PROFILE=default")
+        for model in ("model23700", "model54000", "model137000", "model159000", "model14200best"):
+            with self.subTest(model=model):
+                selected.write_text(json.dumps({"model": model}))
+                profile = "default" if model == "model14200best" else model
+                self.assertEqual(backend._packetizer_profile_env(), "HOPE_PACKETIZER_PROFILE=" + profile)
+
     def test_pure_start_and_stop_need_no_laptop_base_planner_or_mocap(self):
         config = LifecycleConfig(laptop_wifi_ip="10.0.0.2", hdu_wifi_ip="10.0.0.3",
             mdu_internal_ip="10.42.10.12", motive_ip="", table_side="P1", revision=1)

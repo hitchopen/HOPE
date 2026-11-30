@@ -77,6 +77,26 @@ class MacOperatorDispatchTests(unittest.TestCase):
                     dispatcher.dispatch(shlex.join(["/usr/bin/env", *replacement]), contract)
             self.assertEqual(execute.call_count, 1)
 
+    def test_reconnect_forwards_recognized_packetizer_profiles(self):
+        helper = "/home/operator/.local/libexec/hope-lifecycle"
+        contract = {"laptop_user": "operator", "laptop_helper": helper}
+        machine = "HOPE_LIFECYCLE_MACHINE_ID=" + "a" * 32
+        account = SimpleNamespace(pw_name="operator", pw_uid=1001)
+        with patch.object(dispatcher.pwd, "getpwuid", return_value=account), patch.object(
+                dispatcher.os, "execve", side_effect=Dispatched) as execute:
+            for profile in ("default", "model23700", "model54000", "model137000", "model159000"):
+                setting = "HOPE_PACKETIZER_PROFILE=" + profile
+                with self.subTest(profile=profile), self.assertRaises(Dispatched):
+                    dispatcher.dispatch(shlex.join(["/usr/bin/env", setting, machine, helper, "reconnect-laptop"]), contract)
+                self.assertEqual(execute.call_args.args[2]["HOPE_PACKETIZER_PROFILE"], profile)
+                self.assertEqual(execute.call_args.args[2]["HOPE_LIFECYCLE_MACHINE_ID"], "a" * 32)
+            execute.reset_mock()
+            for fields in ([setting, machine, "PATH=/tmp"], [machine, setting], [setting],
+                           ["HOPE_PACKETIZER_PROFILE=unknown", machine], [setting, setting, machine]):
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    dispatcher.dispatch(shlex.join(["/usr/bin/env", *fields, helper, "reconnect-laptop"]), contract)
+            execute.assert_not_called()
+
     def test_original_dongc1_contract_still_works(self):
         helper = "/home/dongc1/.local/libexec/hope-lifecycle"
         self.dispatch("dongc1", helper, [helper, "record-control"])
