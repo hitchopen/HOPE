@@ -4,11 +4,11 @@ import { defaultTranslator, Translator } from "./i18n";
 // 15 doubles: schema, boot, phase, attempt, error x/y/yaw, distance, elapsed,
 // result, reason, target x/y/yaw, pose age. Published only when the Runner
 // loaded --auto-dock, so fresh telemetry also means Reposition is available.
-const PHASES = ["IDLE", "ENTRY", "ALIGN", "SETTLE", "VERIFY", "DONE", "FAILED"] as const;
+const PHASES = ["IDLE", "ENTRY", "ALIGN", "SETTLE", "VERIFY", "DONE", "FAILED", "RECEIVE_VERIFY", "RECEIVE_READY"] as const;
 const RESULTS = ["NONE", "RUNNING", "DONE", "FAILED"] as const;
 const REASONS = [
   "NONE", "TIMEOUT", "MOCAP_STALE", "MOCAP_INVALID", "WRONG_FRAME",
-  "START_TOO_FAR", "ATTEMPTS_EXHAUSTED", "STOPPED",
+  "START_TOO_FAR", "ATTEMPTS_EXHAUSTED", "STOPPED", "RECEIVE_OFF_TARGET", "RECEIVE_UNSETTLED",
 ] as const;
 
 // Foxglove's CDR decoder delivers Float64MultiArray.data as a typed array;
@@ -59,6 +59,15 @@ export function formatDockStatus(state: number[] | undefined, t: Translator = de
   const phase = PHASES[state[2] ?? -1] ?? "UNKNOWN";
   const result = RESULTS[state[9] ?? -1] ?? "UNKNOWN";
   const reason = REASONS[state[10] ?? -1] ?? "UNKNOWN";
+  const receiveStatus = phase === "RECEIVE_VERIFY" ? t("dockStatus.verifyReceive")
+    : phase === "RECEIVE_READY" ? t("dockStatus.readyReceive")
+    : reason === "RECEIVE_OFF_TARGET" ? t("dockStatus.offTarget")
+    : reason === "RECEIVE_UNSETTLED" ? t("dockStatus.unsettled") : undefined;
+  if (receiveStatus != undefined) {
+    if (state[14] == undefined || state[14] > .06) { return receiveStatus; }
+    return t("dockStatus.receiveError", { status: receiveStatus, dx: state[4]!.toFixed(3),
+      dy: state[5]!.toFixed(3), distance: state[7]!.toFixed(3) });
+  }
   const yawDeg = ((state[6] ?? 0) * 180) / Math.PI;
   return t("dockStatus.line", {
     phase, dx: (state[4] ?? 0).toFixed(3), dy: (state[5] ?? 0).toFixed(3),

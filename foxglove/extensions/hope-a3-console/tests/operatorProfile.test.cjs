@@ -928,6 +928,11 @@ test('D while receiving waits for the new walk and Stand, then sends Ready exact
     }
     assert.equal(services(h).at(-1),'/hope/runner/enter_motion');
     dockFrame(h,5,2); serveFrame(h,{mode:'MOTION',role:'RECEIVER'}); await flush();
+    dockFrame(h,7,1); await flush();
+    const receive = () => elements(h.render()).find(n => n.props?.shortcut === 'ready');
+    assert.equal(receive().props.current, false);
+    dockFrame(h,8,2); await flush();
+    assert.equal(receive().props.current, true);
     assert.deepEqual(h.localRequests,['STOP','READY']);
     assert.equal(services(h).filter(s=>s==='/hope/runner/enter_motion').length,1);
   }

@@ -37,5 +37,9 @@ test('status line shows phase, error and result', () => {
   assert.match(line, /^ALIGN · Δx 0\.100 m · Δy -0\.200 m · Δyaw 2\.9° · 0\.224 m · try 1 · 3\.5 s · RUNNING$/);
   const failed = [...sample]; failed[2] = 6; failed[9] = 3; failed[10] = 5;
   assert.match(formatDockStatus(failed, english), /FAILED · START_TOO_FAR$/);
+  failed[10] = 8; failed[14] = .01;
+  assert.match(formatDockStatus(failed, english), /pelvis outside target · Δx 0.100 m/);
+  failed[2] = 7; failed[9] = 1; failed[10] = 0; failed[14] = 1e9;
+  assert.equal(formatDockStatus(failed, english), 'Checking receive stance');
   assert.match(formatDockStatus(undefined, english), /Waiting/);
 });
