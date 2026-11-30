@@ -4,6 +4,12 @@ Auto-dock walks the A3 to the serve pelvis pose with the Runner's existing Human
 
 The target, gains, and limits live in `a3_deploy/a3_deploy_example/assets/a3_runtime/dock/dock.yaml`. The shipped target is pelvis `(x, y, yaw) = (-0.50, -0.7625, 0)` in the `table_p1_to_p2_v1` frame: 0.50 m behind the near end line, on the table centerline, facing +x toward P2. The command is cut inside the capture band. Done is the wider tolerance in that file, because HumanLike keeps stepping for about a second after the command returns to zero. A larger error reopens the walk.
 
+## P2 field calibration, 1 December 2026
+
+The [saved P2 dock settings](field_profiles/20261201-p2/dock.yaml.tuned) were read back from both deployed receive slots, FT48-137000 and FT89-159000. Both files have SHA-256 `e22ad7fa86278d2d804821e523e03f3ca78b3d48b7671f22f2993368b4ca0925`. The saved target was x = −0.58 m, y = −0.7625 m and yaw = 0 in the canonical table frame. The position tolerance was 0.02 m.
+
+For a recovery check, compare the selected slot’s `dock/dock.yaml.tuned` with this file. When the Runner starts with auto-dock enabled, it loads `dock/dock.yaml` and then applies the saved tuning through `LoadTunedDockConfig`. Later operator adjustments can produce a newer calibration.
+
 ## Operating envelope
 
 A start is accepted from any heading when the horizontal distance to the target is at most 3.0 m. The MuJoCo acceptance box is ±2 m around the target with a full turn: x in [-2.50, 1.50], y in [-2.7625, 1.2375], yaw in [-180, 180] deg. Draws with pelvis x ≥ 0, or a stand pose that intersects the table, are discarded so a trial starts on the floor. The far corner of that box is about 2.83 m from the target, inside the 3.0 m cap.
