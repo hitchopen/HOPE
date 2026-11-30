@@ -1,5 +1,7 @@
 # Runner, Xbox and field operation
 
+The 21800 examples and recorded results on this page use [the archived model tree](https://github.com/hitchopen/HOPE/tree/27dedcd580f0b84043b8d617949e5be5424018f6/a3_deploy/a3_deploy_example/models/model_21800). Current field bundles are FT48-137000 and FT89-159000.
+
 The public runtime uses **model_21800**, including its original ONNX, deployment
 parameters and 110-input/31-action contract. The training and checkpoint workflow
 remains described in [MODEL_21800](../MODEL_21800.md). Runtime features do not
@@ -179,8 +181,6 @@ Normal Play retains the receive-policy handoff. Repeated A requests prepare the 
 serve. Y never queues a Stand-to-Teleop sequence during a serve or another mode.
 Reconnecting a controller reopens the device; held face buttons require release
 and a new press. Neither reconnecting nor finishing a serve selects locomotion.
-
-**Reposition** is separate from Teleop. It is hidden unless lifecycle Auto-dock is on. From fresh Stand, with a fresh base pose and no serve in progress, it runs `ENTER_DOCK`: the same HumanLike walker, with velocity from motion capture instead of the Xbox sticks. Y still enters Teleop and does not start a dock. Stand aborts either walk and waits for the feet. Dock details are in [auto_dock.md](auto_dock.md).
 
 The Console enables **Enter Teleop** from fresh Stand and connected, neutral Xbox
 input with LT released. Its separate Teleop phase/input-age display can reconnect

@@ -1,4 +1,4 @@
-"""Static integrity checks for the public model_21800 Gate3 bundle."""
+"""Integrity checks for the published receivers and Gate3 tooling."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 
 import yaml
 
@@ -15,8 +14,7 @@ REPO = Path(__file__).resolve().parents[3]
 EXAMPLE = REPO / "a3_deploy/a3_deploy_example"
 SCRIPTS = EXAMPLE / "scripts"
 TRAINING_BASELINE = REPO / "hope_training/whole_body_tracking/checkpoints"
-POLICY = EXAMPLE / "models/model_21800/policy/exported/policy.onnx"
-DEPLOY = EXAMPLE / "models/model_21800/policy/params/deploy.yaml"
+MODELS = EXAMPLE / "models/foxglove_policies"
 RUNNER = EXAMPLE / "src/a3/a3_deploy_onnx_ref"
 SIM = REPO / "a3_deploy/A3_MuJoCo_Sim/aimrt_mujoco_sim"
 PACKAGER = REPO / "agibot/code_deployment/a3_deploy_example/scripts/build_a3_deploy_pkg.sh"
@@ -49,31 +47,29 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def test_model21800_deploy_actor_matches_exported_provenance():
-    metadata = yaml.safe_load(DEPLOY.read_text())
-    assert metadata["task_plugin"] == "a3_pingpong_hitter_pure"
-    assert metadata["contracts"]["actor_observation"]["total_dim"] == 110
-    assert len(metadata["joint_sdk_names"]) == 31
-    assert metadata["contracts"]["runtime"] == "rally_final_v2"
-    assert metadata["contracts"]["training_recipe"] == {
-        "name": "rally_v14",
-        "version": "1",
-    }
-    assert _sha256(POLICY) == metadata["provenance"]["policy_sha256"]
-    assert re.fullmatch(
-        r"[0-9a-f]{64}", metadata["provenance"]["checkpoint_sha256"]
-    )
+def test_field_bundles_match_their_manifests_and_receive_only_markers():
+    assert {p.name for p in MODELS.iterdir() if p.is_dir()} == {"model137000", "model159000"}
+    for base in MODELS.iterdir():
+        if not base.is_dir():
+            continue
+        package, = json.loads((base / "manifest.json").read_text())["packages"]
+        assert package["model"] == base.name and package["receive_only"]
+        assets = package["assets"]
+        for asset in assets.values():
+            assert _sha256(base / asset["path"]) == asset["sha256"]
+        deploy = yaml.safe_load((base / assets["deploy"]["path"]).read_text())
+        assert deploy["contracts"]["actor_observation"]["frame_history"] == 10
+        assert deploy["provenance"]["policy_sha256"] == assets["policy"]["sha256"]
+        marker = base / package["variant"] / "receive_only.policy_sha256"
+        assert marker.read_text().strip() == assets["policy"]["sha256"]
 
 
-def test_model14600_training_baseline_matches_its_recorded_export():
+def test_retired_training_baseline_metadata_matches_provenance():
     receipt = json.loads((TRAINING_BASELINE.parent / "docs/model_14600_training_provenance.json").read_text())
-    assert receipt["baseline_model"] == "model_14600"
-    for name, expected_sha in receipt["baseline_files_sha256"].items():
-        assert _sha256(TRAINING_BASELINE / name) == expected_sha
     metadata = yaml.safe_load((TRAINING_BASELINE / "deploy.yaml").read_text())
-    assert _sha256(TRAINING_BASELINE / "policy.onnx") == metadata["provenance"]["policy_sha256"]
-    assert metadata["contracts"]["actor_observation"]["total_dim"] == 110
-    assert len(metadata["joint_sdk_names"]) == 31
+    assert metadata["provenance"]["policy_sha256"] == receipt["baseline_files_sha256"]["policy.onnx"]
+    for name in ("deploy.yaml", "actor_parity.txt"):
+        assert _sha256(TRAINING_BASELINE / name) == receipt["baseline_files_sha256"][name]
 
 
 def test_formal_gate3_script_dependency_closure_is_complete_and_executable():

@@ -331,7 +331,18 @@ test('shared scalar decoder preserves finite signed floats and rejects invalid v
   }
 });
 
- test('field picker offers fourteen models and gates 23700 on fresh installation and normal play', async () => {
+test('a pruned robot catalog exposes exactly its two receive policies', () => {
+  const catalog = ['model137000', 'model159000'];
+  const field = {mode:'OPTITRACK', policy_model:catalog[0], policy_catalog:catalog,
+    policy_models_age_s:0, policy_models_config_revision:1,
+    policy_models:Object.fromEntries(catalog.map(name => [name, {available:true, reason:''}]))};
+  const harness = panelHarness('linux','STOPPED',false,field,0,[],{lifecycleConfigRevision:1},{language:'en'});
+  const rows = elements(harness.render()).filter(n => n.props?.role === 'option' && n.props?.className === 'c-pol');
+  assert.deepEqual(rows.map(row => row.key).sort(), catalog);
+  assert.ok(rows.every(row => !row.props.disabled));
+});
+
+ test('legacy field picker offers fourteen models and gates 23700 on fresh installation and normal play', async () => {
   const best='14200 Best · Serve + receive';
   const harness=panelHarness('linux','STOPPED',false,{mode:'OPTITRACK', policy_model:'model14200best', policy_models_age_s:0, policy_models_config_revision:1, policy_models:{model14200best:{available:true,reason:''}}},0,[],{lifecycleConfigRevision:1},{language:'en'});
   const tree=harness.render();

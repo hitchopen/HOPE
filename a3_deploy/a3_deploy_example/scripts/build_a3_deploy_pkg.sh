@@ -54,7 +54,7 @@ GEAR_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="${GEAR_ROOT}"
 
 ARCH=""
-RUNTIME_CFG="${GEAR_ROOT}/src/a3/a3_deploy_onnx_ref/config/a3_runtime_config.yaml"
+RUNTIME_CFG=""
 POLICY_DIR_OVERRIDE=""
 TELEOP_POLICY_DIR=""
 SMPL_ZMQ_HOST_OVERRIDE=""
@@ -116,6 +116,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -z "${RUNTIME_CFG}" ]]; then
+  RUNTIME_CFG="${GEAR_ROOT}/src/a3/a3_deploy_onnx_ref/config/a3_runtime_config.pingpong.hitter_pingpong.yaml"
+  POLICY_DIR_OVERRIDE="${POLICY_DIR_OVERRIDE:-${GEAR_ROOT}/models/foxglove_policies/model137000/ft48_137000/policy}"
+fi
 
 if [[ -z "${ARCH}" ]]; then
   echo "--arch is required" >&2
@@ -642,6 +647,7 @@ host_path_from_docker_work_mount() {
 
 stage_runtime_config_and_assets() {
   python3 - "${REPO_ROOT}" "${GEAR_ROOT}" "${RUNTIME_CFG}" "${PKG_DIR}" "${ARCH}" "${SMPL_ZMQ_HOST_OVERRIDE}" "${POLICY_DIR_OVERRIDE}" "${TELEOP_POLICY_DIR}" <<'PY'
+import hashlib
 import shutil
 import sys
 import os
@@ -831,9 +837,10 @@ pkg_dir.mkdir(parents=True, exist_ok=True)
 policy_dir_src = resolve_path(
     nested(cfg, ["policy_dir"]),
     "policy_dir",
-    required=False,
+    required=bool(cfg.get("policy_dir")),
 )
 unitree_policy_mode = policy_dir_src is not None
+marker_path = pkg_dir / "receive_only.policy_sha256"
 if unitree_policy_mode:
     if not policy_dir_src.is_dir():
         raise SystemExit(f"policy_dir is not a directory: {policy_dir_src}")
@@ -844,11 +851,21 @@ if unitree_policy_mode:
             "policy_dir must contain params/deploy.yaml and exported/policy.onnx: "
             f"{policy_dir_src}"
         )
+    marker = policy_dir_src.parent / "receive_only.policy_sha256"
+    if marker.is_file():
+        if marker.read_text().strip() != hashlib.sha256(policy_onnx_src.read_bytes()).hexdigest():
+            raise SystemExit("receive-only marker does not match the packaged policy")
     copy_into(policy_deploy_src, "policy/params", "deploy.yaml")
     copy_into(policy_onnx_src, "policy/exported", "policy.onnx")
+    if marker.is_file():
+        shutil.copy2(marker, marker_path)
+    else:
+        marker_path.unlink(missing_ok=True)
     # Runtime path resolution walks from config/ to the package root, matching
     # the existing packaged models/ convention.
     cfg["policy_dir"] = "policy"
+else:
+    marker_path.unlink(missing_ok=True)
 
 # The selected serve025 timeline is a required package unit: one named SDK31
 # q/qd/qdd table, plus the local bridge and canonical grip.py preset. The

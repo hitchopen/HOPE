@@ -111,8 +111,7 @@ class FieldOperations:
         self._ball_checked_at = None
         self._policy_checked_at = None
         self._policy_config_revision = None
-        self.policy_models = {name: {"available": False, "reason": "Waiting for installed model verification"}
-                              for name in sorted(MODELS)}
+        self.policy_models = {}
         self.calibration_sync = "NOT_CHECKED"
         self.error = ""
         try:
@@ -140,6 +139,7 @@ class FieldOperations:
                            None if self._ball_checked_at is None else time.monotonic() - self._ball_checked_at}
             return {**self._data, "ball_model_status": ball_status, "calibration_sync": self.calibration_sync,
                     "policy_models": self.policy_models,
+                    "policy_catalog": sorted(self.policy_models),
                     "policy_models_config_revision": self._policy_config_revision,
                     "policy_models_age_s": None if self._policy_checked_at is None else time.monotonic() - self._policy_checked_at,
                     "error": self.error, "recording": self.recorder.status()}
@@ -147,15 +147,21 @@ class FieldOperations:
     def refresh_policy_models(self, config) -> dict:
         """Verify both installed catalogs off the ROS publication path."""
         endpoints = {}
+        failures = {}
         for host in ("hdu", "mdu"):
             try:
                 endpoints[host] = self.exchange(host, config, {"op": "list_policy_models"})["models"]
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-                endpoints[host] = {name: {"available": False, "reason": str(exc)[-400:]} for name in MODELS}
+                endpoints[host] = {}
+                failures[host] = str(exc)[-400:]
         models = {}
-        for name in sorted(MODELS):
+        names = endpoints["hdu"].keys() | endpoints["mdu"].keys()
+        if failures:
+            with self._lock:
+                names.update(self.policy_models)
+        for name in sorted(names & MODELS):
             pair = [endpoints[host].get(name, {}) for host in ("hdu", "mdu")]
-            errors = [f"{host}: {entry.get('reason') or 'model not installed'}"
+            errors = [f"{host}: {failures.get(host) or entry.get('reason') or 'model not installed'}"
                       for host, entry in zip(("hdu", "mdu"), pair) if entry.get("available") is not True]
             if not errors:
                 keys = ("policy_sha256", "deploy_sha256", "receive_only", "required_ball_model")
@@ -229,7 +235,9 @@ class FieldOperations:
                 raise ValueError("choose an installed policy model")
             if model in MOCAP_MODELS and self._data["mode"] == "KERNEL":
                 raise ValueError("this policy requires OptiTrack receive mode")
-            availability = self.refresh_policy_models(config)["policy_models"][model]
+            availability = self.refresh_policy_models(config)["policy_models"].get(model)
+            if availability is None:
+                raise ValueError(f"policy bundle not installed: {model}")
             if not availability["available"]:
                 raise ValueError(availability["reason"])
             previous = {host: self.exchange(host, config, {"op":"read_policy_model"})["model"]

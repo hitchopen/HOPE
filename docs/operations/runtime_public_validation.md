@@ -1,5 +1,7 @@
 # Public runtime port validation
 
+The 21800 examples and recorded results on this page use [the archived model tree](https://github.com/hitchopen/HOPE/tree/27dedcd580f0b84043b8d617949e5be5424018f6/a3_deploy/a3_deploy_example/models/model_21800). Current field bundles are FT48-137000 and FT89-159000.
+
 This report covers the public runtime branch based on `origin/main` at
 `a1472d3af`, evaluated on 2026-09-20. It is a source/package and local simulation
 review, not a robot deployment or physical rally qualification.

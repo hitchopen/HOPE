@@ -170,6 +170,7 @@ type FieldStatus = {
   policy_model?: PolicyModel | null;
   policy_models?: Partial<Record<PolicyModel, { available: boolean; reason: string; receive_only?: boolean;
     serve_csv?: { name: string; sha256: string } | null }>>;
+  policy_catalog?: PolicyModel[];
   policy_models_age_s?: number | null;
   policy_models_config_revision?: number | null;
   ball_model?: "berkeley" | "ppq002" | "ppq004" | null;
@@ -2039,8 +2040,10 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     field.policy_models_config_revision === snapshot.configRuntime?.revision &&
     snapshot.configRuntime?.policyDigests?.model23700 === "1b4adc3494d67d48cb548d0b5fc3b118df9079082f2135d49e5bc815480b821c";
   const speed104Name = "23700 Best · speed104";
-  const displayPolicyRows = speed104 ? VISIBLE_POLICY_ROWS.map(row => row.model === "model23700"
-    ? { ...row, name: speed104Name, label: msg("hopeA3Console.model23700Best") } : row) : VISIBLE_POLICY_ROWS;
+  const catalogRows = field?.policy_catalog == undefined ? VISIBLE_POLICY_ROWS :
+    VISIBLE_POLICY_ROWS.filter(row => field.policy_catalog!.includes(row.model));
+  const displayPolicyRows = speed104 ? catalogRows.map(row => row.model === "model23700"
+    ? { ...row, name: speed104Name, label: msg("hopeA3Console.model23700Best") } : row) : catalogRows;
   const policyName = field?.policy_model === "model23700" && speed104 ? speed104Name : field?.policy_model ? POLICY_NAMES[field.policy_model] ?? field.policy_model : "—";
   const roleLabel = snapshot.localRole === "SERVER" ? t("console2.roleServer")
     : snapshot.localRole === "RECEIVER" ? t("console2.roleReceiver") : snapshot.localRole ?? t("hopeA3Console.unassigned");
@@ -2584,10 +2587,10 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       </button>
       <div className="c-pick-list" role="listbox" aria-label={t("hopeA3Console.receivePolicy")} hidden={!policyOpen}
         onKeyDown={(event) => { if (event.key === "Escape") { setPolicyOpen(false); } }}>
-        {VISIBLE_POLICY_ROWS.length > 6 && (
+        {displayPolicyRows.length > 6 && (
           <input className="c-inp c-pick-filter" type="search" value={policyFilter} spellCheck={false}
-            placeholder={t("console2.policyFilter", { count: VISIBLE_POLICY_ROWS.length })}
-            aria-label={t("console2.policyFilter", { count: VISIBLE_POLICY_ROWS.length })}
+            placeholder={t("console2.policyFilter", { count: displayPolicyRows.length })}
+            aria-label={t("console2.policyFilter", { count: displayPolicyRows.length })}
             onChange={(event) => { setPolicyFilter(event.target.value); }} />
         )}
         {policyRows.map(({ row, view }) => (
