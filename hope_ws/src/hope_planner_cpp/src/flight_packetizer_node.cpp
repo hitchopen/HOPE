@@ -457,6 +457,8 @@ void FlightPacketizerNode::configure_feature_controls() {
       unsigned mask = request->data ? requested_features_ | (1U << i) : requested_features_ & ~(1U << i);
       try {
         if (mask != requested_features_) {
+          const auto parent = std::filesystem::path(feature_state_file_).parent_path();
+          if (!parent.empty()) std::filesystem::create_directories(parent);
           std::string tmp = feature_state_file_ + ".tmp";
           std::ofstream file(tmp, std::ios::trunc); file.exceptions(std::ios::failbit | std::ios::badbit);
           file << mask << '\n'; file.close();
