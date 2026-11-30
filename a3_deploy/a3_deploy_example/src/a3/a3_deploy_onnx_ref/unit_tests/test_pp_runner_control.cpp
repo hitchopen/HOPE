@@ -500,8 +500,8 @@ TEST(PpRunnerDock, AdmissionFromStandWalkStandOrTeleop) {
     EXPECT_EQ(control.mode(), RunnerMode::kDock);
   }
   for (auto mode : {RunnerMode::kMotion, RunnerMode::kServe, RunnerMode::kPassive}) {
-    control.SetRuntimeMode(mode);
-    EXPECT_EQ(Dock(control)[0].reason, RunnerActionReason::kPdStandRequired);
+    PpRunnerControl idle(mode, 42, "dock-admission");
+    EXPECT_EQ(Dock(idle)[0].reason, RunnerActionReason::kPdStandRequired);
   }
   // A Teleop that is already settling cannot start a walk.
   control.SetRuntimeMode(RunnerMode::kTeleop);
@@ -561,4 +561,34 @@ TEST(PpRunnerControl, RestoreArmsPersistsInGuidedModesAndEndsOnDeparture) {
     EXPECT_EQ(restore(id++), RunnerActionResult::kApplied);
     EXPECT_EQ(control.mode(), mode);
   }
+}
+
+TEST(PpRunnerDock, ReceiveRequiresBothStancesAndPreservesEmergencyStop) {
+  PpRunnerControl control(RunnerMode::kWalkStand, 42, "dock-receive");
+  SetRole(control, RunnerAction::kSetReceiver, LocalRole::kReceiver);
+  ASSERT_EQ(Dock(control)[0].result, RunnerActionResult::kApplied);
+  ASSERT_TRUE(control.FinishStandSettle(RunnerMode::kDock, true));
+  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
+  ASSERT_TRUE(control.FinishStandSettle(RunnerMode::kWalkStand));
+  EXPECT_EQ(control.TakeStandHandoff(), RunnerAction::kNone);
+  EXPECT_FALSE(control.SetRuntimeMode(RunnerMode::kMotion));
+  EXPECT_FALSE(control.ResolveDockReady(false));
+  EXPECT_EQ(control.mode(), RunnerMode::kPdStand);
+  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
+  ASSERT_TRUE(control.ResolveDockReady(true));
+  EXPECT_TRUE(control.DockReceiveRequired());
+  ASSERT_TRUE(control.FinishDockReceive(false));
+  EXPECT_EQ(control.mode(), RunnerMode::kPdStand);
+  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
+  ASSERT_TRUE(control.ResolveDockReady(true));
+  ASSERT_TRUE(control.FinishDockReceive(true));
+  EXPECT_FALSE(control.DockReceiveRequired());
+  EXPECT_EQ(control.mode(), RunnerMode::kMotion);
+  control.SetRuntimeMode(RunnerMode::kDock);
+  control.SetRuntimeMode(RunnerMode::kPdStand);
+  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
+  Walk(control, RunnerAction::kEmergencyPassive);
+  EXPECT_FALSE(control.ResolveDockReady(true));
+  EXPECT_FALSE(control.FinishDockReceive(false));
+  EXPECT_EQ(control.mode(), RunnerMode::kPassive);
 }

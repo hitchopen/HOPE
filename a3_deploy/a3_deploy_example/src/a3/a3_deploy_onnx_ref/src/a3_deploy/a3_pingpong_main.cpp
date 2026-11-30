@@ -1804,8 +1804,35 @@ int main(int argc, char** argv) {
   double stand_entry_s = 0.;
   bool stand_auto_walk = false;
   double stand_settle_s = 0.;
+  a3_pingpong::DockReceiveCheck dock_receive;
+  double dock_pd_started = -1., dock_motion_deadline = 0.;
+  const auto publish_receive_check = [&](bool failed, bool ready = false) {
+    using namespace a3_pingpong;
+    auto reason = DockReason::kNone;
+    if (failed) {
+      switch (dock_receive.status) {
+        case DockReceiveCheck::Status::kNoPose: reason = DockReason::kMocapStale; break;
+        case DockReceiveCheck::Status::kWrongFrame: reason = DockReason::kWrongFrame; break;
+        case DockReceiveCheck::Status::kOutside: reason = DockReason::kReceiveOffTarget; break;
+        default: reason = DockReason::kReceiveUnsettled; break;
+      }
+      std::fprintf(stderr, "[dock] receive handoff stopped: reason=%d pose_valid=%d dx=%+.3f dy=%+.3f m\n",
+                   static_cast<int>(reason), dock_receive.have_error, dock_receive.dx, dock_receive.dy);
+    }
+    if (dock_receive.have_error) {
+      dock_error_x.store(dock_receive.dx);
+      dock_error_y.store(dock_receive.dy);
+      dock_distance.store(std::hypot(dock_receive.dx, dock_receive.dy));
+    }
+    dock_pose_age.store(dock_receive.pose_age);
+    dock_phase.store(static_cast<int>(failed ? DockPhase::kFailed :
+                                      ready ? DockPhase::kReceiveReady : DockPhase::kReceiveVerify));
+    dock_reason.store(static_cast<int>(reason));
+    dock_result.store(static_cast<int>(failed ? DockResult::kFailed :
+                                       ready ? DockResult::kDone : DockResult::kRunning));
+  };
   bool dock_frame_latched = false;
-  std::uint64_t dock_frame_id = 0;
+  std::uint64_t dock_frame_id = 0, dock_calibration_id = 0;
   robot_io::RobotCommand hybrid_hope_command_cache;
   bool hybrid_hope_command_valid = false;
   bool hybrid_run_hope_next = true;
@@ -1816,6 +1843,7 @@ int main(int argc, char** argv) {
   std::uint64_t hybrid_station_last_log_tick = 0;
   std::atomic<std::uint64_t> native_evaluations{0};
   auto command_fn_50hz = [ppp, refp, servep, hybridp, &locomotion, &native_evaluations, &runner_control, &gain_scale, &leg_gain_scale, &ankle_gain_scale,
+                     &dock_receive, &dock_motion_deadline, &publish_receive_check, &steady_seconds,
                      stand_q, stand_kp, stand_kd,
                      official_stand, auto_leg_hold, policy_native, kernel_mode,
                      squat_guard_rad, tilt_guard, leg_stand_gains,
@@ -1918,8 +1946,16 @@ int main(int argc, char** argv) {
     if (motion_just_entered) active_policy_blend_sec =
         prev_mode_for_blend == Mode::kServe ? serve_policy_blend_sec : policy_motion_blend_sec;
     if (rearm_blend) motion_enter_tick = tick;
-    ppp->set_mode_handoff_hold(m == Mode::kMotion &&
-        static_cast<double>(tick-motion_enter_tick)*policy_dt < active_policy_blend_sec);
+    const bool blending = m == Mode::kMotion &&
+        static_cast<double>(tick-motion_enter_tick)*policy_dt < active_policy_blend_sec;
+    const bool check_dock = m == Mode::kMotion && runner_control.DockReceiveRequired();
+    if (check_dock && motion_just_entered) {
+      dock_receive.ResetWindow();
+      dock_motion_deadline = steady_seconds() + active_policy_blend_sec +
+          a3_pingpong::DockReceiveCheck::settle_timeout_s;
+    }
+    ppp->set_dock_receive_check(check_dock ? &dock_receive : nullptr, blending);
+    ppp->set_mode_handoff_hold(blending);
     // Re-capture the IMU yaw-align offsets whenever the POLICY (SHADOW/MOTION) engages
     // from a non-policy mode — the operator may have moved/turned the robot in between.
     const bool policy_just_engaged =
@@ -2026,6 +2062,12 @@ int main(int argc, char** argv) {
       const std::uint64_t clk = (shadow && shadow_free_clock) ? shadow_tick : tick;
       if (shadow && shadow_free_clock) ++shadow_tick;
       if (!ppp->ComputeCommand(clk, st, cmd)) return false;
+      if (check_dock) {
+        const bool ready = ppp->dock_receive_ready();
+        const bool failed = !ready && (dock_receive.gross_error() || steady_seconds() >= dock_motion_deadline);
+        if (!ready && !failed) publish_receive_check(false);
+        else if (runner_control.FinishDockReceive(ready)) publish_receive_check(failed, ready);
+      }
       // per-group gain: legs (slots 19..30) by --leg-gain-scale so they can bear
       // weight on the ground; arms+waist by --gain-scale (gentle swing); neck keeps
       // its fixed PD (unscaled). leg_gain<0 => follow gain-scale (hoist / legacy).
@@ -2189,8 +2231,11 @@ int main(int argc, char** argv) {
           // multiplied by independently increasing stand gains on exit either.
           // Cross-fade complete PD laws in both policy/stand directions; keep
           // the existing measured-pose PASSIVE -> PD_STAND entry unchanged.
-          if (policy_native && ppp->onnx().has_v11_affine_safe_qdes_contract() &&
-              (m == Mode::kMotion || last_delivered_mode == Mode::kMotion))
+          const bool dock_to_receive_stand = m == Mode::kPdStand &&
+              last_delivered_mode == Mode::kWalkStand && runner_control.DockReadyPending();
+          if (dock_to_receive_stand ||
+              (policy_native && ppp->onnx().has_v11_affine_safe_qdes_contract() &&
+               (m == Mode::kMotion || last_delivered_mode == Mode::kMotion)))
             mode_transition.BeginImpedance(source, cmd, duration);
           else
             mode_transition.Begin(source, cmd, duration);
@@ -2388,6 +2433,12 @@ int main(int argc, char** argv) {
       serve_hal_selection_missed.store(true, std::memory_order_release);
     if (locomotion) {
       const Mode mode = runner_control.mode();
+      if (dock_phase.load() == static_cast<int>(a3_pingpong::DockPhase::kReceiveVerify) &&
+          mode != Mode::kMotion && !(mode == Mode::kPdStand && runner_control.DockReadyPending())) {
+        dock_phase.store(static_cast<int>(a3_pingpong::DockPhase::kFailed));
+        dock_result.store(static_cast<int>(a3_pingpong::DockResult::kFailed));
+        dock_reason.store(static_cast<int>(a3_pingpong::DockReason::kStopped));
+      }
       locomotion->SetArmGuidance((mode == Mode::kPdStand && official_stand) || mode == Mode::kWalkStand ||
                                  mode == Mode::kTeleop || mode == Mode::kDock, runner_control.AutomaticStandArms());
       if (mode != stand_watch_mode) {
@@ -2408,7 +2459,33 @@ int main(int argc, char** argv) {
         }
         stand_watch_mode = mode;
       }
-      if (mode == Mode::kPdStand && (stand_auto_walk || runner_control.StandHandoffPending()) &&
+      const bool checking_dock_ready = mode == Mode::kPdStand && runner_control.DockReadyPending();
+      if (checking_dock_ready) {
+        const double now = steady_seconds();
+        if (dock_pd_started < 0.) {
+          dock_pd_started = now;
+          dock_receive.StartWindow(now);
+        }
+        a3_pingpong::PpBaseSample pose;
+        const bool fresh = base_in && base_in->Latest(pose, a3_pingpong::DockReceiveCheck::max_age_s, true);
+        dock_receive.Observe(fresh ? &pose : nullptr);
+        const bool body_quiet = state.dq.cwiseAbs().maxCoeff() < .5 && state.imu_gyro.norm() < .15;
+        const bool ready = now >= stand_entry_s + stand_settle_s && body_quiet &&
+            dock_receive.status == a3_pingpong::DockReceiveCheck::Status::kReady;
+        const bool failed = !ready && (dock_receive.gross_error() ||
+            now >= std::max(dock_pd_started, stand_entry_s + stand_settle_s) +
+                   a3_pingpong::DockReceiveCheck::settle_timeout_s);
+        if (ready || failed) {
+          runner_control.ResolveDockReady(ready);
+          stand_auto_walk = false;
+          dock_pd_started = -1.;
+        }
+        publish_receive_check(failed);
+      } else {
+        dock_pd_started = -1.;
+      }
+      if (mode == Mode::kPdStand && !checking_dock_ready &&
+          (stand_auto_walk || runner_control.StandHandoffPending()) &&
           steady_seconds() - stand_entry_s >= stand_settle_s &&
           state.dq.cwiseAbs().maxCoeff() < .5 && state.imu_gyro.norm() < .15) {
         if (runner_control.StandHandoffPending()) {
@@ -2439,6 +2516,7 @@ int main(int argc, char** argv) {
           teleop_input.Disarm();
         if (entering_dock) {
           dock_frame_latched = false;
+          dock_receive.SetTarget(dock_controller->config().target_x, dock_controller->config().target_y);
           dock_controller->Begin(steady_seconds());
           teleop_quiet_ticks = 0;
         }
@@ -2494,12 +2572,16 @@ int main(int argc, char** argv) {
               next.valid = true;
               const bool flags = (sample.flags & a3_pingpong::kV17RequiredBaseFlags) ==
                                  a3_pingpong::kV17RequiredBaseFlags;
-              if (!dock_frame_latched) {
+              if (!dock_frame_latched && flags && sample.schema == 2 && sample.world_frame_id != 0 &&
+                  next.age_s <= dock_controller->config().mocap_max_age_s) {
                 dock_frame_id = sample.world_frame_id;
+                dock_calibration_id = sample.calibration_id;
                 dock_frame_latched = true;
               }
               next.frame_ok = flags && sample.schema == 2 && sample.world_frame_id != 0 &&
-                              sample.world_frame_id == dock_frame_id;
+                              dock_frame_latched && sample.world_frame_id == dock_frame_id &&
+                              sample.calibration_id == dock_calibration_id;
+              if (next.frame_ok) dock_receive.Bind(sample);
               pose = next;
               dock_pose_age.store(next.age_s);
             }

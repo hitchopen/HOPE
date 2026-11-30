@@ -1663,6 +1663,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   // 2 s: Wi-Fi bursts must not toggle Reposition between enabled and disabled.
   const dockFresh = isFresh(snapshot, TOPICS.dockState, now, 2_000);
   const dockState = dockFresh ? snapshot.dockState : undefined;
+  const verifyingReceive = snapshot.dockState?.[1] === snapshot.runnerBoot &&
+    dockPhaseName(snapshot.dockState) === "RECEIVE_VERIFY";
   function repositionBlocked(s: Snapshot, at: number): string | undefined {
     const fromReceive = s.runnerMode === "MOTION";
     if (fromReceive && (!playPelvisReady(s, at) || !s.lifecycleSession || s.runnerBoot == undefined)) {
@@ -1713,7 +1715,11 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       if (!safe()) { return false; }
       let finish!: (ok: boolean) => void;
       const observed = new Promise<boolean>(resolve => { finish = resolve; });
-      const check = () => { if (safe() && acceptedState(latest.current)) { finish(true); } };
+      const check = () => {
+        if (!safe()) { return; }
+        if (key === "ready" && latest.current.dockState?.[9] === 3) { finish(false); }
+        else if (acceptedState(latest.current)) { finish(true); }
+      };
       const cancel = () => finish(false);
       watchers.add(check);
       cycle.signal.addEventListener("abort", cancel);
@@ -1756,7 +1762,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             !await step("setReceiver", s => s.localRole === "RECEIVER", 2_000)) { return; }
       }
       if (safe() && doneInStand(latest.current) && !actionGates(latest.current, Date.now()).readyBlocked) {
-        requestedReady = await step("ready", s => s.runnerMode === "MOTION" && s.localRole === "RECEIVER", 8_000);
+        requestedReady = await step("ready", s => s.runnerMode === "MOTION" && s.localRole === "RECEIVER" &&
+          dockPhaseName(s.dockState) === "RECEIVE_READY" && s.dockState?.[9] === 2, 12_000);
       }
     } finally {
       window.clearInterval(watchdog);
@@ -2011,7 +2018,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       : serveState === "WAIT_READY_TO_SERVE" ? t("console2.runnerRaised")
         : serveState === "PREPARING" ? t("console2.runnerRaising")
           : snapshot.runnerMode === "PD_STAND" ? t("console2.runnerStand")
-            : snapshot.runnerMode === "MOTION" ? (kernelMode ? t("console2.runnerReceiveTest") : t("console2.runnerReceiving"))
+            : snapshot.runnerMode === "MOTION" ? (kernelMode ? t("console2.runnerReceiveTest") :
+                verifyingReceive ? t("dockStatus.verifyReceive") : t("console2.runnerReceiving"))
               : snapshot.runnerMode === "TELEOP" ? t("console2.runnerTeleop")
               : snapshot.runnerMode === "WALK_STAND" ? t("console2.runnerWalkStand")
               : snapshot.runnerMode === "DOCK" ? t("console2.runnerDock")
@@ -2831,7 +2839,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       : serveState === "SERVING" || snapshot.serving === true ? "serve"
         : serveState === "PREPARING" || serveState === "WAIT_READY_TO_SERVE" ? "raise"
           // MOTION only shows Ready as reached while the pelvis is fresh (fails closed with the Runner).
-          : snapshot.runnerMode === "MOTION" ? (gates.pelvisOk ? "receive" : undefined)
+          : snapshot.runnerMode === "MOTION" ? (gates.pelvisOk && !returnPending &&
+              !verifyingReceive ? "receive" : undefined)
             : snapshot.runnerMode === "DOCK" ? "reposition"
             : snapshot.runnerMode === "PD_STAND" || snapshot.runnerMode === "WALK_STAND" ? "stand"
               : snapshot.runnerMode === "SERVE" ? "serve" : undefined;

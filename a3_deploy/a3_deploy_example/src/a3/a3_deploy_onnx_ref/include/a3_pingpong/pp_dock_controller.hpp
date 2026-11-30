@@ -27,6 +27,8 @@ enum class DockPhase : int {
   kVerify = 4,
   kDone = 5,
   kFailed = 6,
+  kReceiveVerify = 7,
+  kReceiveReady = 8,
 };
 
 enum class DockResult : int {
@@ -45,6 +47,8 @@ enum class DockReason : int {
   kStartTooFar = 5,
   kAttemptsExhausted = 6,
   kStopped = 7,
+  kReceiveOffTarget = 8,
+  kReceiveUnsettled = 9,
 };
 
 struct DockConfig {

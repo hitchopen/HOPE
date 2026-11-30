@@ -61,6 +61,7 @@
 #include "a3_pingpong/pp_oracle_pose.hpp"
 #include "a3_pingpong/pp_planner_lifecycle.hpp"
 #include "a3_pingpong/pp_planner_input.hpp"
+#include "a3_pingpong/pp_dock_receive.hpp"
 #include "a3_pingpong/pp_qdes_contract.hpp"
 #include "a3_pingpong/pp_recovery_envelope.hpp"
 #include "a3_pingpong/pp_reference_clock.hpp"
@@ -1537,6 +1538,22 @@ class PpPolicy {
   // Driver-thread-only: let the Runner finish its mode handoff before any
   // planner command can engage a new shot. The waiting policy keeps evaluating
   // during blending, so finishing the handoff cannot expose a first-action jump.
+  void set_dock_receive_check(DockReceiveCheck* check, bool blending) {
+    if (check && dock_receive_check_ == nullptr) {
+      station_session_origin_set_ = false;
+      shared_home_receipt_ = {};
+      hold_station_set_ = false;
+    }
+    if (check && !blending && (dock_blending_ || !dock_receive_check_))
+      check->StartWindow(PpNowSteadySec());
+    dock_receive_check_ = check;
+    dock_blending_ = blending;
+  }
+  bool dock_receive_ready() const {
+    return dock_receive_check_ && !dock_blending_ &&
+        dock_receive_check_->status == DockReceiveCheck::Status::kReady &&
+        (!cfg_.shared_session_home || (shared_home_receipt_.epoch != 0 && session_home_publish_));
+  }
   void set_mode_handoff_hold(bool hold) { mode_handoff_hold_ = hold; }
   bool ComputeCommand(std::uint64_t tick_idx, const robot_io::RobotState& state,
                       robot_io::RobotCommand& cmd) {
@@ -1565,10 +1582,10 @@ class PpPolicy {
       level_.store(0);
       planner_engaged_ = false;
       set_planner_status_("kernel_actor_wait_no_mocap");
-    } else if (cfg_.planner_mode && !mode_handoff_hold_) {
+    } else if (cfg_.planner_mode && !mode_handoff_hold_ && !dock_receive_check_) {
       PlannerEngageStep_(tick_idx);
     }
-    if (cfg_.planner_mode && mode_handoff_hold_) level_.store(0);
+    if ((cfg_.planner_mode && mode_handoff_hold_) || dock_receive_check_) level_.store(0);
     // Reset the swing clock to its windup on level 0->1 (release from hold) OR on a
     // forehand<->backhand switch. Either way the swing must (re)start from its WINDUP
     // (tts -> clip start, matching the current near-stand body) rather than snap into the
@@ -1891,6 +1908,7 @@ class PpPolicy {
     oracle_age_s_ = -1.0;
     base_pose_held_ = false;
     std::uint64_t localization_seq = 0;
+    bool dock_pose_seen = false;
     std::uint64_t localized_calibration_id = 0, localized_world_id = 0;
     switch (cfg_.loc_mode) {
       case LocMode::kKernelImuLocal: {
@@ -1945,6 +1963,11 @@ class PpPolicy {
                 s, mocap_rescue_deadline_s(),
                 /*require_authoritative=*/mocap_authoritative)) {
           st.base_pos_w = s.pos;
+          if (dock_receive_check_) {
+            if (dock_blending_) dock_receive_check_->ResetWindow();
+            dock_receive_check_->Observe(&s);
+            dock_pose_seen = true;
+          }
           localized_calibration_id = s.calibration_id;
           localized_world_id = s.world_frame_id;
           if (s.authoritative) {
@@ -2004,6 +2027,9 @@ class PpPolicy {
         break;
       }
     }
+    if (dock_receive_check_ && !dock_pose_seen) dock_receive_check_->Observe(nullptr);
+    const bool dock_home_allowed = !dock_receive_check_ ||
+        (!dock_blending_ && dock_receive_check_->status == DockReceiveCheck::Status::kReady);
     const bool localized_base =
         (cfg_.loc_mode == LocMode::kOracle && oracle_fresh_) ||
         (cfg_.loc_mode == LocMode::kExternalBase && base_fresh_) || cfg_.kernel_mode;
@@ -2027,7 +2053,7 @@ class PpPolicy {
          onnx_.uses_home_preempt_rally_contract() ||
          onnx_.uses_native_tail_home_rally_contract() ||
          onnx_.uses_build2_rapid_preempt_contract()) &&
-        localized_base && !station_session_origin_set_) {
+        dock_home_allowed && localized_base && !station_session_origin_set_) {
       station_session_origin_w_ = Vec2(st.base_pos_w[0], st.base_pos_w[1]);
       station_session_origin_set_ = true;
       if (onnx_.is_fixed_home_contract()) {
@@ -2053,7 +2079,7 @@ class PpPolicy {
           hp_base_target_range_[0], hp_base_target_range_[1],
           hp_base_target_range_[2], hp_base_target_range_[3]);
     }
-    if (cfg_.shared_session_home && base_fresh_ && session_home_publish_ &&
+    if (dock_home_allowed && cfg_.shared_session_home && base_fresh_ && session_home_publish_ &&
         shared_home_receipt_.epoch != 0 &&
         localized_calibration_id == shared_home_receipt_.calibration_id &&
         localized_world_id == shared_home_receipt_.world_id) {
@@ -2426,6 +2452,12 @@ class PpPolicy {
         tg.base_target_xy = hold_station_w_;
       }
     }
+
+    // While verifying the new stance, let its normal HOLD correct a small
+    // measured offset toward D. Only the accepted actual pose may become HOME.
+    if (dock_receive_check_ && !dock_home_allowed && dock_receive_check_->have_error &&
+        !dock_receive_check_->gross_error() && level_.load() == 0)
+      tg.base_target_xy = Vec2(dock_receive_check_->target_x, dock_receive_check_->target_y);
 
     // The fixed-y homing A/B keeps the true station at the immutable MOTION
     // origin. The actor-facing base and ready-racket y channels are shifted
@@ -6364,6 +6396,8 @@ class PpPolicy {
   std::atomic<bool> planner_entry_pending_{true};
   bool planner_static_active_ = false;
   bool serve_static_handoff_pending_ = false;
+  DockReceiveCheck* dock_receive_check_ = nullptr;  // command thread only
+  bool dock_blending_ = false;
   bool mode_handoff_hold_ = false;
   std::uint64_t planner_static_start_tick_ = 0;
   // static-handoff base-settle dwell (driver thread only; see BASE-SETTLE guard)

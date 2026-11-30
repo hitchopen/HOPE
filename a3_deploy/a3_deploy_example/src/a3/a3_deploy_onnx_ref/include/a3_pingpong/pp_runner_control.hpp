@@ -456,7 +456,30 @@ class PpRunnerControl {
   bool StandHandoffPending() const noexcept {
     return stand_handoff_.load() != static_cast<int>(RunnerAction::kNone);
   }
+  bool DockReceiveRequired() const noexcept { return dock_receive_required_.load(); }
+  bool DockReadyPending() const noexcept {
+    return DockReceiveRequired() && stand_handoff_.load() == static_cast<int>(RunnerAction::kEnterMotion);
+  }
+  // Resolve the original staged action whilst holding the same lock as mode
+  // admission. A canceled request must never be replayed on the action worker.
+  bool ResolveDockReady(bool verified) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (mode() != RunnerMode::kPdStand || !DockReadyPending()) return false;
+    stand_handoff_.store(static_cast<int>(RunnerAction::kNone));
+    if (verified && !command_fault_latched_.load() && local_role() == LocalRole::kReceiver)
+      return SetRuntimeModeLocked_(RunnerMode::kMotion, false, nullptr, true);
+    return false;
+  }
+  bool FinishDockReceive(bool verified) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (!DockReceiveRequired() || mode() != RunnerMode::kMotion) return false;
+    if (verified) dock_receive_required_.store(false);
+    else SetRuntimeModeLocked_(RunnerMode::kPdStand, false, nullptr);
+    return true;
+  }
   RunnerAction TakeStandHandoff() noexcept {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (DockReadyPending()) return RunnerAction::kNone;
     return static_cast<RunnerAction>(stand_handoff_.exchange(static_cast<int>(RunnerAction::kNone)));
   }
   // Consumed by the command thread, after observing SERVE. Keep this separate
@@ -526,7 +549,12 @@ class PpRunnerControl {
   }
 
  private:
-  bool SetRuntimeModeLocked_(RunnerMode next, bool prepare_serve, RunnerActionReason* refused) noexcept {
+  bool SetRuntimeModeLocked_(RunnerMode next, bool prepare_serve, RunnerActionReason* refused,
+                             bool dock_verified = false) noexcept {
+    if (next == RunnerMode::kMotion && DockReceiveRequired() && !dock_verified) {
+      if (refused) *refused = RunnerActionReason::kPdStandRequired;
+      return false;
+    }
     // Also covers local keyboard/reference-playback/warmup paths.
     if (serve_only_ && (next == RunnerMode::kMotion ||
                         next == RunnerMode::kShadow ||
@@ -557,6 +585,9 @@ class PpRunnerControl {
       stand_handoff_.store(static_cast<int>(RunnerAction::kNone));
     if (next != RunnerMode::kPdStand && !IsLocomotionMode(next)) automatic_stand_arms_.store(false);
     if (next != RunnerMode::kPdStand) rigid_stand_requested_.store(false);
+    if (next == RunnerMode::kDock) dock_receive_required_.store(true);
+    else if (next != RunnerMode::kMotion && next != RunnerMode::kPdStand && next != RunnerMode::kWalkStand)
+      dock_receive_required_.store(false);
     if (mode_.exchange(next, std::memory_order_acq_rel) != next) Touch_();
     return true;
   }
@@ -1090,7 +1121,20 @@ class PpRunnerControl {
           decision.result = RunnerActionResult::kRejectedWrongMode;
           decision.reason = RunnerActionReason::kPdStandRequired;
         } else {
-          if (SetRuntimeMode(RunnerMode::kMotion, false, &decision.reason)) {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          if (mode() != RunnerMode::kPdStand) {
+            decision.result = RunnerActionResult::kRejectedWrongMode;
+            decision.reason = RunnerActionReason::kPdStandRequired;
+          } else if (DockReceiveRequired()) {
+            if (!StandHandoffPending()) {
+              stand_handoff_.store(static_cast<int>(request.action));
+              decision.result = RunnerActionResult::kAcceptedPending;
+              decision.reason = RunnerActionReason::kModeChanged;
+            } else {
+              decision.result = RunnerActionResult::kRejectedWrongMode;
+              decision.reason = RunnerActionReason::kPdStandRequired;
+            }
+          } else if (SetRuntimeModeLocked_(RunnerMode::kMotion, false, &decision.reason)) {
             decision.result = RunnerActionResult::kApplied;
             decision.reason = RunnerActionReason::kModeChanged;
           } else {
@@ -1277,6 +1321,7 @@ class PpRunnerControl {
   std::atomic<bool> automatic_stand_arms_{false};
   std::atomic<bool> rigid_stand_requested_{false};
   std::atomic<bool> teleop_stop_requested_{false};
+  std::atomic<bool> dock_receive_required_{false};
   std::atomic<int> stand_handoff_{0};
   std::atomic<bool> serve_prepare_pending_{false};
   const std::uint64_t boot_id_;
