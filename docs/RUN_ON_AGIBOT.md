@@ -1,5 +1,7 @@
 # Running on the Agibot A3
 
+For field computer setup, board-by-board installation and session acceptance, use the [field checklist](operations/field_setup_checklist.md).
+
 For the current public Runner package, Xbox controls and Kernel Mode, see
 [Runtime operation](operations/runtime_xbox.md) and its
 [validation limits](operations/runtime_public_validation.md).

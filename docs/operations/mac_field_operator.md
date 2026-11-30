@@ -1,17 +1,19 @@
 # Mac 独立现场机
 
-本版本从 HOPE `reposition@95b05239` 移植。Apple Silicon Mac 上运行 Foxglove Desktop，同一台 Mac 里的 ARM64 Ubuntu 24.04 虚拟机承担 VRPN、ROS 2 Jazzy、三视图和 MCAP 录制。给虚拟机的现场网卡开启有线桥接，分配一个独立的场地 LAN 地址。HDU 必须能把 DDS UDP 数据发回这个地址。准备好虚拟机内的 Docker Engine、Git、Python 3 和 OpenSSH，先运行 `docker info` 确认可用。Mac 和虚拟机各需要本版本的文件。
+Apple Silicon Mac 上运行 Foxglove Desktop，同一台 Mac 里的 ARM64 Ubuntu 24.04 虚拟机承担 VRPN、ROS 2 Jazzy、三视图和 MCAP 录制。给虚拟机的现场网卡开启有线桥接，分配一个独立的场地 LAN 地址。HDU 必须能把 DDS UDP 数据发回这个地址。准备好虚拟机内的 Docker Engine、Git、Python 3 和 OpenSSH，先运行 `docker info` 确认可用。Mac 和虚拟机各需要本版本的文件。
 
-在 Mac 和虚拟机分别取得发布的源码。已有现场 checkout 可保留在原目录。
+在 Mac 和虚拟机分别克隆同一现场版本，然后比较两边的完整提交号。已有现场 checkout 可保留在原目录。[电脑与机器人验收清单](field_setup_checklist.md)
 
 ```sh
-git clone --depth 1 --branch codex/mac-field-takeover-20261127 https://github.com/hitchopen/HOPE.git HOPE-mac
-cd HOPE-mac
+git clone --branch codex/retain-ft48-ft89-20261201 --single-branch https://github.com/hitchopen/HOPE.git HOPE-field
+cd HOPE-field
+git switch --detach b9b2fd3456e4df64f3eeef84be3f6cf0ae0af527
+git rev-parse HEAD
 ```
 
 ### 1. 在 Mac 安装界面
 
-在 Foxglove Desktop 打开 `foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.16.foxe`，重新加载窗口。在 Layouts 菜单选择 **Import from file**，导入 `foxglove/layouts/field_three_view.json`。布局包含现场三视图、实时遥测和 Console。目标机器人地址由本次场地连接确定。
+新装本页源码基线时，在 Foxglove Desktop 打开 `foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe`，重新加载窗口。在 Layouts 菜单选择 **Import from file**，导入 `foxglove/layouts/field_three_view.json`。布局包含现场三视图、实时遥测和 Console。目标机器人地址由本次场地连接确定。复制已有现场机时先比对安装回执；取与目标机 catalog 和 Runner 配套的现场扩展，重载后在当前窗口核对。
 
 在 Mac 用户的 SSH 配置中把虚拟机命名为 `hope-field`，或用 `HOPE_FIELD_GUEST` 指定自己的 SSH 别名。先单独运行 `ssh hope-field` 核对虚拟机主机指纹并确认可以登录普通用户。桌面端转发使用这条 SSH 连接。HDU 的受限 helper 通道单独建立。
 
@@ -46,6 +48,6 @@ test -e ~/.config/hope-macos/operator.json || cp scripts/macos/operator.example.
 
 在 Mac 上使用当前场地的青瞳 VRPN 配置。先检查虚拟机内收到球和对应 P1/P2 的骨盆样本且时间戳递增，再核对 HDU 在 ROS domain 232 收到相同数据流。确认时钟偏差满足场地要求，Console 显示配置已应用，三视图可加载模型并持续刷新。
 
-在获准的现场会话内使用现有 Record 开关录一小段，再关闭、等待文件收尾并 Collect。虚拟机源码目录的 `real_logs/<session>/laptop/` 保存本机录制。用 `ros2 bag info <ros_raw目录>` 核对 MCAP 格式、球、骨盆、消息数和时长，在 Foxglove 打开同一段 MCAP 回放，核对消息时间和机器人/球的变化。完整会话同时核对 HDU、MDU 和 Laptop 的同一 session。Mac 可通过 SSH/SFTP 取回这些文件。
+在获准的现场会话内使用现有 Record 开关录一小段，再关闭、等待文件收尾并 Collect。虚拟机源码目录的 `real_logs/<session>/laptop/` 保存本机录制。用 `ros2 bag info <ros_raw目录>` 核对 MCAP 格式、球、骨盆、消息数和时长，在 Foxglove 打开同一段 MCAP 回放，核对消息时间和机器人/球的变化。完整会话同时核对 HDU、MDU 和 Laptop 的同一 session 和 recording ID。Laptop/HDU 的 ROS bag 在分段的 `capture/ros_raw/`，MDU 的 AimRT 关节和 IMU 数据在 `capture/body_raw/`，需检查全部 MCAP 分片。Mac 可通过 SSH/SFTP 取回这些文件。
 
 `up` 报路由不一致时，检查虚拟机桥接的物理网卡和 `mac_ip`。配置回读失败时，检查容器的 `docker logs`、三视图的监听进程、主机密钥以及 HDU 返回的具体原因。原生 Docker Desktop 的默认 NAT 模式仍用于原有的构建和辅助操作。

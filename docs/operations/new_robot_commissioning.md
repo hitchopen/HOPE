@@ -1,6 +1,6 @@
 # 新 A3 机器人：首次安装与部署验收
 
-2026-10-31 已结合新 P1 机器人在线安装、双板重启及 START 排障修订。
+先按[现场装机与验收清单](field_setup_checklist.md)完成电脑、HDU 和 MDU 的分工。第 7 节保留 2026-10-31 的单机记录。
 本页给出部署与验收流程；具体机器是否通过，仍以本次 boot/session 的实测记录为准。
 
 ## 1. 先确定部署范围
@@ -17,11 +17,7 @@
 采用 [首次安装手册](foxglove_first_hardware_test.md)的逐机命令；其历史模型、地址、
 分立 observer/proxy 示例必须先按[当前节点结构](node_architecture.md)和
 [匹配组件升级](foxglove_lifecycle.md#upgrade-the-supervisor-console-and-container-together)核对。
-全新 HDU 的 operations 初始化见 [安装控制服务](foxglove_lifecycle.md#install-the-hdu-supervisor)。
-原生 C++ operations 的激活流程属于 [PR #102](https://github.com/hitchopen/HOPE/pull/102)，
-仅在同时采用该版本时使用其部署工具；当前 main 的 Python 服务继续遵循本库安装流程。
-PR #102 的 `install_native_operations.sh` 和 `hope_operations_deploy.py stage` 只准备 operations
-候选，不负责安装全机时钟、依赖和网络，也不自动激活服务。
+本版本的 `hope-lifecycle-supervisor.service` 启动 native `hope-operations`。在现有 HDU 检查生效 unit、drop-in 和 PID，按实际控制栈选择匹配的更新。首次安装 native owner 时，先装所需 overlay、monitor 和 bridge，先按[空白板初始化步骤](foxglove_lifecycle.md#first-install-only-initialize-the-reference-owner)建立 reference owner 的锁与状态，再 stage 并在受支撑的 STOPPED 维护窗口 activate。按[安装与回退](../../foxglove/a3/native/README.md#installation-and-qualification)验证唯一 owner 并保留旧版本。
 
 ## 2. 按顺序完成，逐项保留证据
 
@@ -362,7 +358,7 @@ Debian/Python 3.11 BSP；其他 BSP 应核对实际包路径，不能混装 Pyth
 三端 helper 的通用参数应由当前 `/var/lib/hope-lifecycle/config.json` 和
 `field/selection.json` 取得，含 session、当前三机 IP、动捕 IP、P1/P2、mode、CSV SHA、
 gripper profile。安装者先调用 `preflight-laptop`、`preflight-hdu`、`preflight-mdu`，
-三端分别返回 `LAPTOP_READY / HDU_READY / MDU_READY`；不要把缺失依赖留到用户点击
+三端分别返回 `LAPTOP_LOG_COLLECTOR_READY / HDU_READY / MDU_READY`。Laptop 回执仅核对账户、根目录、SSH 和 rsync，动捕与录制按现场清单另验；不要把缺失依赖留到用户点击
 START 才发现。保留完整 stderr，`INVALID_ARGUMENTS` 或最终一个 reason 不能替代根因。
 
 随后通过 Console START（或同一 `/hope/lifecycle/start` Trigger 服务）启动。

@@ -1,12 +1,8 @@
 # HOPE A3 Console
 
-PR #90 local integration adds raw P1/P2 end verification at START, a 20 ms marked
-pelvis hold with a 1 s mocap-loss recovery deadline, and independent Console
-(1 s) / operator-relay (1 s) challenge echoes. Use matching Runner, operator
-relays, consolidated HDU operations/gateway and the locally rebuilt Console.
-See [the safety contract and qualification limits](../../../docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
-This source integration does not establish installed runtime or hardware qualification.
+Install the bundled [field Console](hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe) in Foxglove Desktop, reload the window and import the [field three-view layout](../../layouts/field_three_view.json). The [computer and robot setup checklist](../../../docs/operations/field_setup_checklist.md) covers the acquisition host, HDU/MDU and recording acceptance.
 
+Console heartbeat expiry is 2 s and operator-relay expiry is 1 s in normal mocap play. [Runner safety contract](../../../docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss)
 
 Console 1.8.15 adds **MOCAP SYSTEM**: None, Motive / NatNet, or QingTong /
 CMTracker / VRPN. Confirm the source while stopped, then use its displayed
@@ -39,7 +35,7 @@ protected. The first local-preview version's automatically saved old default
 Foxglove extension implementing the attended operator console against the
 native model_21800 Runner contract.
 
-The panel uses one opt-in data source, `ws://<HDU-IP>:8766`. It publishes only session-bound liveness echoes on
+The three-view layout uses `ws://127.0.0.1:8767`. Direct HDU commissioning uses `ws://<HDU-IP>:8766`. It publishes only session-bound liveness echoes on
 `/hope/runner/operator_echo_hdu_flat` and cannot access generic parameters. Buttons call only the explicit
 services listed in `foxglove/a3/bridge_params_control.yaml`. The
 lifecycle configuration call uses a `SetParameters`-shaped request only so the
@@ -48,13 +44,13 @@ dedicated server rejects every other name/type and accepts confirmation only
 while stopped.
 
 ```bash
-npm install
+npm ci
 npm run lint
 npm run package
 ```
 
 Install the generated `.foxe` through Foxglove Desktop's Extensions screen,
-then import `foxglove/layouts/model21800_console.json`.
+then import `foxglove/layouts/field_three_view.json`.
 
 Keyboard shortcuts work throughout the Foxglove window, including after an
 action button disables itself or focus moves to another panel:
@@ -80,13 +76,7 @@ confirms configuration. P2 tracks Motive rigid body UCB_P2 and rotates every bal
 and rigid-body pose about the table centre, so both end robots consume the same
 policy convention. The selection is locked while a lifecycle is active.
 
-The no-OptiTrack receiver test sequence shown by the UI is Init, then Ready.
-`START SYSTEM` does not launch or wait for the Laptop OptiTrack stack, and
-the optional Motive address may be left empty. `Ready` does not require a fresh
-base packet. The native Runner still owns the
-role/mode transition and all of its fault checks. With OptiTrack absent there
-is no live ball/base stream, so this proves Runner entry and attended motion
-behavior rather than incoming-ball performance.
+In mocap-dependent play, Ready and Serve require a fresh safety receipt from the current Runner boot and usable base/TF evidence. Only a fresh Runner receipt for a pelvis-independent mode can exempt that mode. Check the selected model and session before commissioning. [Field acceptance](../../../docs/operations/field_setup_checklist.md)
 
 The Console uses the current pelvis-aligned Motive asset. The former Venue
 Calibration card, Load/Export JSON and Cali V2/V3 buttons are removed. Opening
@@ -100,13 +90,7 @@ the panel starts no processes.
 | OptiTrack / Normal play | Select while stopped; start OptiTrack separately | Uses the imported asset's nominal pelvis frame |
 | Recording | OFF / STARTING / ON / STOPPING | Explicit MCAP start/stop |
 
-For the 17-sticker shell, import
-[A3_v3_17_stickers.motive](../../../agibot/mocap_sticker_shell_v3/motive_asset/A3_v3_17_stickers.motive).
-Its internal NodeName, AssetName, JointName and all constraint joint references
-are `UCB_P1`. Keep its pivot/axes unchanged. Disable any old body with the same
-canonical name, select P1 in the Console, set Motive Streaming Up Axis to Z,
-and enable Rigid Bodies. Enable Labeled Markers for the physical visibility
-audit. Then use the existing OptiTrack start control.
+For the v3 shell, install the P1 or P2 12-sticker pattern and import the matching `P1.motive` or `P2.motive`. Preserve its pelvis origin, axes and body name. Set Motive Streaming Up Axis to Z and enable Rigid Bodies. Enable Labeled Markers for the physical visibility audit. [P1/P2 asset files and point assignments](../../../agibot/mocap_sticker_shell_v3/motive_asset/README.md)
 
 The default launch and Laptop lifecycle helper use `localization_source:=motive_live`.
 This mode reads no local Motive file and imposes no fixed SHA-256, marker count
@@ -132,14 +116,9 @@ The pinned 17-marker check is opt-in via `localization_source:=motive_asset`;
 legacy measured V2/V3 calibration is opt-in via
 `localization_source:=calibration start_calibration:=true`.
 
-The 17-sticker file was copied from the user-supplied USB file, byte-identical
-before renaming to the asset at upstream commit
-[`10b1bd710`](https://github.com/hitchopen/HOPE/commit/10b1bd710c074cf9851a3ca2f63494dc23a39e06).
-Only the 21 exact body-name/reference attributes were renamed from `P1` to
-`UCB_P1`; marker coordinates, pivot, axes, IDs and other settings are unchanged.
-The USB original is backed up as `A3_v3_17_stickers.motive.original-P1.bak`.
-The older 12-sticker asset and original exports under `motive_asset/source/`
-remain available. These offline preparation checks do not establish successful
+The 17-marker import at upstream commit
+[`10b1bd710`](https://github.com/hitchopen/HOPE/commit/10b1bd710c074cf9851a3ca2f63494dc23a39e06) is a historical reference. The P1/P2 files linked above match the released 12-sticker shell patterns.
+These offline preparation checks do not establish successful
 Motive import or live NatNet tracking.
 
 
@@ -178,7 +157,7 @@ destination paths. Persistent selections are in
 `/agibot/data/bag/hope_pingpong_telemetry/`.
 
 For the 12-sticker update, rebuild Laptop `hope_bringup`, update the staged
-Laptop marker monitor and runtime helper, and install Console 1.8.12. Update
+Laptop marker monitor and runtime helper, and install the matching field Console. Update
 the HDU supervisor to stop polling legacy venue files. This change does not
 require replacing the Runner or its policy. Broader deployment changes still
 follow the wired runbook. The shared HDU Python
@@ -216,11 +195,7 @@ ROS 2 message-latency card.
 
 ## Public release
 
-The earlier reviewed main installer is
-[hopeopen.hope-a3-console-1.8.9.foxe](hopeopen.hope-a3-console-1.8.9.foxe).
-It includes main's 24-sticker calibration interface. For the new 12-sticker
-asset workflow, use the locally built
-[Console 1.8.12](hopeopen.hope-a3-console-1.8.12.foxe) described above.
+The installer for this field source is [hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe](hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe). Historical panel versions describe older interfaces.
 See [current Runner/serve behavior](../../../docs/operations/runtime_xbox.md)
 for Kernel completion, v12 timing and release limitations.
 
@@ -328,3 +303,7 @@ Foxglove Desktop requires one-time pairing with the runtime's private
 See [state rules, installation, tests and rollback](../../../docs/operations/laptop_ball_states.md).
 This operator-only integration preserves the field scheduling and physics
 settings and changes no HDU/MDU service. It cannot recall a previously sent target.
+
+## Model17400 receive policy
+
+The historical model17400 receive-only package uses PPQ004. Its staging commands and hash checks are in [model17400 runtime alignment](../../../docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment). For FT48 or FT89 use the [field setup checklist](../../../docs/operations/field_setup_checklist.md).

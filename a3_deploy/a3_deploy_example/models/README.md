@@ -2,7 +2,7 @@
 
 The field catalog contains FT48-137000 and FT89-159000. Each bundle under
 `foxglove_policies/` includes the ONNX actor, deploy and Planner parameters,
-a receive-only marker and its launcher. Both policies use PPQ004 and OptiTrack.
+a receive-only marker and its launcher. Both policies use PPQ004 and normal mocap play. Follow the [field setup checklist](../../../docs/operations/field_setup_checklist.md) for NatNet or VRPN acquisition and acceptance.
 Each model's `manifest.json` gives its asset paths and SHA-256 digests.
 
 The native package and the reference simulator default to FT48-137000.

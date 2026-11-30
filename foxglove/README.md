@@ -6,13 +6,13 @@ qualification, or observer updates do not add motion gates. Existing vendor and
 Runner protections remain in force. See the
 [operational scope and validation limits](../docs/operations/foxglove_lifecycle.md#elink-startup-checks-and-runtime-diagnostics).
 
-For direct installation, use the committed
-[Console 1.9.14 installer](extensions/hope-a3-console/hopeopen.hope-a3-console-1.9.14.foxe).
+For computer/robot setup and daily acceptance, use the [field checklist](../docs/operations/field_setup_checklist.md). For direct installation, use the committed
+[field Console installer](extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe).
 Node.js is needed
 only to rebuild the extension, not to install this package.
 
 The Ubuntu/macOS operator computer runs the C++ ball-state classifier after
-P1/P2 conversion and forwards only opponent flights to A3. Console 1.9.14 reads
+P1/P2 conversion and forwards only opponent flights to A3. The field Console reads
 its state and forecast advisories from the local HTTP endpoint at
 `127.0.0.1:8768`; state labels stay off A3's DDS graph. Explicit local Ready and
 Serve buttons initialize their respective states; Stand/Stop holds both ball
@@ -35,28 +35,20 @@ Normal play verifies P1/P2 from raw mocap positions at START and locks the side
 until STOP. A 1 s loss of the live base stream requests controlled PD_STAND
 recovery in native Runner. A marked 20 ms last-pose hold cannot renew real input
 freshness or shorten mode admission to 20 ms. Separate challenge echoes expire
-after 1 s for the Console and 1 s for the operator relay in normal play.
+after 2 s for the Console and 1 s for the operator relay in normal play.
 Offline Kernel/Pure Serve and Teleop remain exempt. Install
 the matching Laptop relays, HDU modules and rebuilt MDU Runner with the panel;
 see [deployment safety](../docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
 
-The current deployment uses **model17400 + PPQ004** in receive-only mode. See
-[current model installation](extensions/hope-a3-console/README.md#model17400-receive-policy)
-and the [managed lifecycle](../docs/operations/foxglove_lifecycle.md).
-Model17400 does not enable serving or Kernel mode.
+The setup checklist covers FT48 137000 and FT89 159000 receive-only with PPQ004. Read the selected bundle from the HDU and MDU catalogs. [Managed lifecycle](../docs/operations/foxglove_lifecycle.md)
 
-Current 17-sticker trousers use a pelvis-aligned Motive import and automatic
+The v3 shell uses side-specific 12-sticker Motive files and live
 asset matching. Console 1.8.13 replaces Venue Calibration with live asset status;
-see [the current import/setup procedure](extensions/hope-a3-console/README.md).
+see [the P1/P2 import/setup procedure](extensions/hope-a3-console/README.md).
 The V2/V3 capture descriptions below apply only to legacy calibration mode.
 
 Current Runner/serve behavior, v12 assets, PR status and validation limits:
 [Runner, Xbox and serving](../docs/operations/runtime_xbox.md).
-The public [Console 1.9.14 installer](extensions/hope-a3-console/hopeopen.hope-a3-console-1.9.14.foxe)
-includes Mac/Linux, gripper and NatNet/VRPN selectors and matches the checked-in source.
-Combined lifecycle schema 6 preserves existing field schema-5 settings; source
-and image builds do not overwrite or restart the live HDU backend.
-
 # HOPE A3 Foxglove Operator Interface
 
 New robot / replaced board / fresh BSP: begin with
@@ -65,7 +57,7 @@ NTP/PTP, network, dependencies and service persistence are required installation
 evidence. Console connectivity, AUDIT indicators and a PASSIVE Runner each prove
 only their own layer; Time Calibration is not a first-install tool.
 
-> **Model17400 + PPQ004 operator stack.** This directory combines monitoring,
+> **Direct HDU endpoint and legacy model21800 layout.** This directory combines monitoring,
 > OptiTrack/marker, pelvis TF and E-stop support with the native Runner contract.
 > The obsolete 8-double TTY adapter and
 > `/hope/control/*` process-control path have been removed; they must not be
@@ -84,7 +76,7 @@ change robot scheduling or motion assets.
 
 Rules and procedures for monitoring **any** Agibot A3 unit from a laptop on
 the same subnet: NTP offset, aggregate CPU utilization, ROS-message timestamp
-latency, vendor process and pelvis-TF readiness. The operator layouts contain
+latency, vendor process and pelvis-TF readiness. The legacy direct-HDU layouts contain
 no robot URDF or robot TF-tree rendering; only the static table URDF and the
 sanitized Pelvis link are shown.
 The fleet endpoint exposes one audited action:
@@ -883,7 +875,7 @@ mocap data source.
 
 ## Pelvis and ball in 3D
 
-The operator layouts contain no URDF and do not expose
+The legacy direct-HDU layouts contain no URDF and do not expose
 `/hope/robot_description`, `/joint_states`, raw `/tf`, or raw `/tf_static`
 through the Foxglove bridges. `/hope/pelvis/tf` contains exactly one sanitized
 `world -> pelvis_link` transform. The 3D panel shows only a `world` grid, that
