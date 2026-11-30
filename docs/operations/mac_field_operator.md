@@ -5,9 +5,11 @@ Apple Silicon Mac 上运行 Foxglove Desktop，同一台 Mac 里的 ARM64 Ubuntu
 在 Mac 和虚拟机分别克隆同一现场版本，然后比较两边的完整提交号。已有现场 checkout 可保留在原目录。[电脑与机器人验收清单](field_setup_checklist.md)
 
 ```sh
-git clone --branch codex/retain-ft48-ft89-20261201 --single-branch https://github.com/hitchopen/HOPE.git HOPE-field
+git clone --branch main --single-branch https://github.com/hitchopen/HOPE.git HOPE-field
 cd HOPE-field
-git switch --detach b9b2fd3456e4df64f3eeef84be3f6cf0ae0af527
+# 验证尚待合入的现场版本时，另行执行以下两行。
+# git fetch origin refs/pull/128/head
+# git switch --detach FETCH_HEAD
 git rev-parse HEAD
 ```
 

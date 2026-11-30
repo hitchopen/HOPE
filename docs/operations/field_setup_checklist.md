@@ -7,14 +7,16 @@
 在现场电脑的新目录克隆。Mac 桌面和桥接虚拟机都取同一提交。已有现场 checkout 可继续保留。
 
 ```sh
-git clone --branch codex/retain-ft48-ft89-20261201 --single-branch https://github.com/hitchopen/HOPE.git HOPE-field
+git clone --branch main --single-branch https://github.com/hitchopen/HOPE.git HOPE-field
 cd HOPE-field
-git switch --detach b9b2fd3456e4df64f3eeef84be3f6cf0ae0af527
+# 验证尚待合入的现场版本时，另行执行以下两行。
+# git fetch origin refs/pull/128/head
+# git switch --detach FETCH_HEAD
 git rev-parse HEAD
 git status --short
 ```
 
-2026-12-01 核对的源码为 `hitchopen/HOPE` 的 `codex/retain-ft48-ft89-20261201`（`b9b2fd345`）。记录本次提交和本地差异。下面的 FT48 137000 和 FT89 159000 都是 PPQ004 仅接球选项。实际使用哪一个，以本机 HDU、MDU 的选中项及文件 SHA-256 回读为准。
+记录当前检出的提交和本地差异。下面的 FT48 137000 和 FT89 159000 都是 PPQ004 仅接球选项。实际使用哪一个，以本机 HDU、MDU 的选中项及文件 SHA-256 回读为准。
 
 此版配套 Console 为 `2.2.0-beta.10.field.18`。12 月 1 日现场电脑的已安装扩展与发布包匹配。当天部署回执中，HDU 和 MDU 都列出 FT48、FT89，并选中 FT48。换机时重新读两端 catalog、核对实际 Runner 摘要和 UI，不照搬该日选中项。
 
@@ -41,8 +43,6 @@ systemctl --user is-active hope-host-bridge.service hope-live-scene.service
 ```
 
 在 Foxglove 选择 `ws://127.0.0.1:8767`。核对当前窗口的 Console 版本、布局、持续更新的 `/hope/live/telemetry`、实际关节与三视图模型。现场版使用 `field_three_view.json`。如果只有桌和骨盆，分别检查布局、数据源和 MDU 关节反馈。球状态的本机配对见球状态指南。[Console 安装包](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe) · [现场布局](../../foxglove/layouts/field_three_view.json) · [球状态与配对](laptop_ball_states.md)
-
-本公开分支的 HDU 观察端口 8765 配置允许 `^/hope/.*`，会匹配 `/hope/live/scene`。现有隔离测试要求 HDU 不匹配该 topic，因此该项失败。验收时在当前窗口读回实际数据源，并在本地 8767 检查三视图和遥测。
 
 ## 机器人首次安装
 
