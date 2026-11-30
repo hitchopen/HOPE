@@ -1,0 +1,18 @@
+{
+  "archived_bundle": {
+    "revision": "e17289086216643cc860478659cb853d5c6dc8cf",
+    "files": 351,
+    "all_hashes_match": true,
+    "zip_crc_pass": true,
+    "zip_sha256": "cca01d270d85db1f03ae2d6f5a10abf90e84dc5c4732911c43d2f3443f5c4af9",
+    "policy_sha256": "2400bf0ef8e24204cc96d02a3d333004f6493cdfdea4566148c5c58ea48d2db6"
+  },
+  "current_bundle": {
+    "files": 351,
+    "zip_crc_pass": true,
+    "zip_sha256": "95f27a97825d8d3f67ebf077c398835e2022ea159a6444069bdad24d74c8a85f",
+    "omitted": [
+      "model400-supergate-v5/policy/exported/policy.onnx"
+    ]
+  }
+}
