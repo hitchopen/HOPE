@@ -25,11 +25,6 @@ test('local status freshness is independent of robot session or mode', () => {
   for(const patch of [{forwarding:true},{serve_armed:true},{receive_armed:true},{state:'RALLY'}])
     assert.equal(decodeBallPlayState(JSON.stringify({...stopped,...patch})),undefined);
 });
-test('reads the classifier phase or fault alongside the five-state label', () => {
-  const fault = {...status,state:'INVALID',forwarding:false,substate:'Double bounce'};
-  assert.equal(decodeBallPlayState(JSON.stringify(fault)).substate,'Double bounce');
-  assert.equal(decodeBallPlayState(JSON.stringify({...fault,substate:42})),undefined);
-});
 
 test('local receiver Ready opens sample gate without fabricated history', () => {
   const ready = {...status, state:'OPPONENT_SERVE', history_known:false, receive_armed:true};
@@ -76,7 +71,7 @@ test('forecast advisory is display-only and cannot change forwarding', () => {
 test('only explicit local buttons initialize the classifier', () => {
   const { localIntentForAction } = require('./loadSource.cjs')('ballPlayState');
   for (const key of ['prepareServe','readyToServe']) assert.equal(localIntentForAction(key),'SERVE');
-  for (const key of ['stand','killAllAndCollect','passive','estop']) assert.equal(localIntentForAction(key),'STOP');
+  for (const key of ['stand','rigidStand','killAllAndCollect','passive','estop']) assert.equal(localIntentForAction(key),'STOP');
   assert.equal(localIntentForAction('ready'),'READY');
   for (const key of ['FAULT','ABORTED','PD_STAND','MOTION','STOPPED','RUNNING','COMPLETE','setReceiver'])
     assert.equal(localIntentForAction(key),undefined);
