@@ -36,7 +36,7 @@ def test_shifted_flights_intersect_at_distinct_positions_and_misses_remain_visib
     p = (point + t[:, None] * v)[None]
     nn = np.broadcast_to(n, p.shape)
     xy, radial, plane, hit = ball.evaluate(t, p, nn)
-    assert hit.all() and np.max(abs(plane)) < 1e-9
+    assert hit.shape == (1, 5) and hit.all() and np.max(abs(plane)) < 1e-9
     assert np.isfinite(xy).all() and np.linalg.norm(xy[0, 0] - xy[0, 2]) > 0.003
     offset = p.copy()
     offset[:, :, 1] += 0.25
@@ -55,7 +55,7 @@ def test_policy_cost_backpropagates_through_follow_through_and_skips_broken_cloc
         kin=lambda s: s,
         racket=lambda s, sign: (s[:, :3], None, s[:, 3:]),
     )
-    t = torch.arange(12, dtype=torch.double) * task.dt - 0.04
+    t = torch.arange(16, dtype=torch.double) * task.dt - 0.06
     pos = torch.tensor([0.0, 0.0, 1.1], dtype=t.dtype)
     vel = torch.tensor([2.0, 0.0, 0.0], dtype=t.dtype)
     n = torch.tensor([1.0, 0.0, 0.0], dtype=t.dtype)
@@ -64,7 +64,7 @@ def test_policy_cost_backpropagates_through_follow_through_and_skips_broken_cloc
     p[:, 2] += 3 * t.square()
     states = torch.cat((p, n.expand_as(p)), -1).repeat(2, 1, 1).requires_grad_()
     clock = -t.repeat(2, 1)
-    clock[:, 7:] = clock[:, :5].clone()
+    clock[:, 9:] = clock[:, :7].clone()
     tape = dict(
         tts=clock,
         family=torch.zeros_like(clock),
@@ -76,9 +76,42 @@ def test_policy_cost_backpropagates_through_follow_through_and_skips_broken_cloc
         tape[key] = val.expand(2, len(t), 3)
     penalty = trajectory_penalties(task, states, tape)
     torch.testing.assert_close(penalty, trajectory_penalties(task, states, tape, compact=True))
-    assert penalty.nonzero().tolist() == [[0, 3], [0, 10], [1, 10]]
-    early, late = torch.autograd.grad(penalty[0, 3], states)[0][0, [0, 4], :3]
+    assert penalty.nonzero().tolist() == [[0, 5], [0, 14], [1, 14]]
+    grad = torch.autograd.grad(penalty[0, 5], states)[0][0, :7, :3]
+    early, late = grad[:3], grad[4:]
     assert torch.isfinite(early).all() and torch.isfinite(late).all()
     assert early.norm() > 0 and late.norm() > 0
     # One incomplete window at either boundary is excluded from both learner and collector.
-    assert not trajectory_penalties(task, states[:, :4], {k: v[:, :4] for k, v in tape.items()}).any()
+    assert not trajectory_penalties(task, states[:, :6], {k: v[:, :6] for k, v in tape.items()}).any()
+
+
+def test_landing_cost_measures_displacement_per_timing_tick():
+    from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS, landing_residual
+
+    shifts = torch.tensor(ARRIVAL_OFFSETS, dtype=torch.double)
+    zeros = torch.zeros(1, len(shifts), dtype=shifts.dtype)
+    aim = torch.zeros(1, 2, dtype=shifts.dtype)
+    linear = torch.stack((5 * shifts, torch.zeros_like(shifts)), dim=-1)[None]
+
+    # 10 cm per 20 ms on either side costs one at both distances.
+    def cost(xy):
+        return landing_residual(xy, zeros, zeros, aim, shifts=shifts).square().sum()
+
+    torch.testing.assert_close(cost(linear), torch.ones((), dtype=shifts.dtype))
+    curved = linear.clone()
+    curved[:, -1] += torch.tensor([0.2, 0.0])
+    assert cost(curved) > cost(linear)
+    curved.requires_grad_()
+    (gradient,) = torch.autograd.grad(cost(curved), curved)
+    assert gradient[0, -1, 0] > 0 and gradient[0, 0, 0] < 0
+
+
+def test_range_cost_reserves_the_next_control_tick_in_either_direction():
+    from supermimic_hope.core.stroke_window import projected_range_excess
+
+    q = torch.tensor([0.97, -0.97, 0.97, -0.97], dtype=torch.double, requires_grad=True)
+    qd = torch.tensor([1.0, -1.0, -1.0, 1.0], dtype=q.dtype, requires_grad=True)
+    result = projected_range_excess(q, qd, -1.0, 1.0, 0.02, 0.02, torch.clamp_min)
+    torch.testing.assert_close(result, torch.tensor([0.01, -0.01, 0.0, 0.0], dtype=q.dtype))
+    (g,) = torch.autograd.grad(result.square().sum(), qd)
+    assert g[0] > 0 and g[1] < 0 and not g[2:].any()

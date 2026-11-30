@@ -11,6 +11,7 @@ from supermimic_hope.core.task import FourStrokeTask, TaskCfg, FAMILIES, RIGHT_A
 from supermimic_hope.core.rotations import quat_to_matrix
 from window_ik import WindowIK, Cost
 from landing_window import BallWindow
+from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS
 
 
 def clip_states(assets, family, q, dq):
@@ -137,6 +138,7 @@ def main():
         bank_hash=hashlib.sha256(bankpath.read_bytes()).hexdigest(),
         adapter_hash=hashlib.sha256(adpath.read_bytes()).hexdigest(),
         objective=args.objective,
+        arrival_offsets_s=np.asarray(ARRIVAL_OFFSETS) if args.objective == "landing" else np.empty(0),
         peak=args.peak,
         drift_m=args.drift_m,
         aim_m=args.aim_m,

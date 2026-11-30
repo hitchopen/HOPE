@@ -3,7 +3,12 @@
 from dataclasses import dataclass
 import numpy as np
 import torch
-from supermimic_hope.core.landing_timing import contact_landings, landing_residual, launch_landing
+from supermimic_hope.core.landing_timing import (
+    ARRIVAL_OFFSETS,
+    contact_landings,
+    landing_residual,
+    launch_landing,
+)
 
 
 def landing(point, vin, spin, racket_velocity, normal):
@@ -26,11 +31,22 @@ class BallWindow:
     incoming: np.ndarray
     spin: np.ndarray
     aim: np.ndarray
-    offsets: tuple = (-0.02, 0.0, 0.02)
+    offsets: tuple = ARRIVAL_OFFSETS
     drift_m: float = 0.10
     aim_m: float = 0.30
     radius: float = 0.02
     blade_radius: float = 0.085
+
+    def __post_init__(self):
+        if (
+            len(self.offsets) < 2
+            or self.offsets.count(0.0) != 1
+            or len(set(self.offsets)) != len(self.offsets)
+            or not np.isfinite(self.offsets).all()
+        ):
+            raise ValueError("arrival offsets must be finite and distinct and include a nominal strike")
+        if not all(np.isfinite(v) and v > 0 for v in (self.drift_m, self.aim_m)):
+            raise ValueError("landing cost scales must be finite and positive")
 
     @classmethod
     def from_command(cls, point, velocity, normal, incoming, spin, aim=None, drift_m=0.10, aim_m=0.30):
@@ -62,7 +78,15 @@ class BallWindow:
         xy, radial, gap, _ = self._contacts(t, p, n)
         aim = torch.as_tensor(self.aim, dtype=xy.dtype)
         return landing_residual(
-            xy, radial, gap, aim, self.offsets.index(0.0), self.drift_m, self.aim_m, self.blade_radius
+            xy,
+            radial,
+            gap,
+            aim,
+            self.offsets.index(0.0),
+            self.drift_m,
+            self.aim_m,
+            self.blade_radius,
+            shifts=torch.as_tensor(self.offsets, dtype=xy.dtype),
         ).numpy()
 
     def linearize(self, t, p, n, jp, jn):

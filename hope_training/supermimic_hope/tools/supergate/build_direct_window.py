@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from build_questions import ASSETS, Racket
 from window_ik import WindowIK
 from landing_window import BallWindow
+from supermimic_hope.core.landing_timing import ARRIVAL_OFFSETS
 from supermimic_hope.core.task import TaskCfg, FourStrokeTask, STRIKE_FRAME, LAST_FRAME
 from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS, basis, direct_clock
 
@@ -205,6 +206,7 @@ def main():
         coeff=out,
         accepted=accepted,
         objective=args.objective,
+        arrival_offsets_s=np.asarray(ARRIVAL_OFFSETS) if args.objective == "landing" else np.empty(0),
         drift_m=args.drift_m,
         aim_m=args.aim_m,
         aim_xy=np.asarray(args.aim_xy if args.aim_xy is not None else [], dtype=float),

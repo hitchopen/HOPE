@@ -37,3 +37,9 @@ def direct_clock(cfg):
         "complete_lead",
     )
     return json.dumps({key: getattr(cfg, key) for key in keys}, sort_keys=True)
+
+
+def projected_range_excess(q, qd, lo, hi, lookahead, margin, positive):
+    """Signed intrusion into a joint's reserve at q + lookahead * qd, in radians."""
+    ahead = q + lookahead * qd
+    return positive(ahead - (hi - margin), 0.0) - positive((lo + margin) - ahead, 0.0)

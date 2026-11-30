@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 import mujoco
 from supermimic_hope import a3
-from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS, basis
+from supermimic_hope.core.stroke_window import CENTERS, STROKE_JOINTS, basis, projected_range_excess
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,7 @@ class WindowIK:
         self.effort = np.array([self.m.actuator(a3.JOINTS[j] + "_pd").forcerange[1] for j in self.cols])
         self.speed = np.array([2.2, 1.5, 1.5, 8.0, 8.0, 8.0, 7.0, 6.0, 2.0, 2.0])
         self.excursion = 0.5 * (a3.QDES_HI - a3.QDES_LO)[self.cols]
+        self.hard_lo, self.hard_hi = self.m.jnt_range[self.m.dof_jntid[self.dof]].T
         self.cfg = cost
 
     def solve(
@@ -110,7 +111,7 @@ class WindowIK:
         lower = np.minimum(lo, q0[:, self.cols])
         upper = np.maximum(hi, q0[:, self.cols])
 
-        def evaluate(x):
+        def evaluate(x, linearize=True):
             q = q0.copy()
             q[:, self.cols] += Q @ x
             p, n, JP, JN = [], [], [], []
@@ -142,11 +143,15 @@ class WindowIK:
             def add(r, j, w=1.0):
                 s = (w / len(r)) ** 0.5
                 res.append((r * s).ravel())
-                jac.append((j * s).reshape(-1, nvar))
+                if linearize:
+                    jac.append((j * s).reshape(-1, nvar))
 
             if ball is not None:
-                br, bj = ball.linearize(t[wi], p, n, JP, JN)
-                add(br[None], bj[None])
+                if linearize:
+                    br, bj = ball.linearize(t[wi], p, n, JP, JN)
+                    add(br[None], bj[None])
+                else:
+                    res.append(ball.residual(t[wi], p[None], n[None])[0])
                 k = int(np.argmin(abs(t[wi])))
                 # Anchor only the commissioned instant. The side times have their
                 # own geometry, face and speed and are judged on the resulting XY.
@@ -174,7 +179,14 @@ class WindowIK:
                     )
                     add((n[k + 1 : k + 2] - normal) / cfg.face_chord, JN[k + 1 : k + 2] / cfg.face_chord, 2.0)
             add((q[:, self.cols] - ref) / self.excursion, Q / self.excursion[:, None], cfg.pose)
-            v = (qd0[:, self.cols] + V @ x) / self.speed
+            rate = qd0[:, self.cols] + V @ x
+            if ball is not None:
+                # Preserve one 50 Hz control tick of travel before the hard stop.
+                reserve = projected_range_excess(
+                    q[:, self.cols], rate, self.hard_lo, self.hard_hi, 0.02, 0.02, np.maximum
+                )
+                add(reserve / 0.02, (Q + 0.02 * V) * (reserve != 0)[:, :, None] / 0.02)
+            v = rate / self.speed
             vJ = V / self.speed[:, None]
             add(v, vJ, cfg.speed)
             u = tau + tauJ @ x
@@ -191,7 +203,7 @@ class WindowIK:
             limits = q[:, self.cols]
             excess = np.minimum(limits - lo, 0) + np.maximum(limits - hi, 0)
             add(excess / 0.01, Q * ((limits < lo) | (limits > hi))[:, :, None])
-            return np.concatenate(res), np.vstack(jac)
+            return np.concatenate(res), np.vstack(jac) if linearize else None
 
         x = np.zeros(nvar)
         for _ in range(iterations):
@@ -209,7 +221,7 @@ class WindowIK:
                     np.where(abs(delta) > 1e-12, clearance / np.maximum(abs(delta), 1e-12), 1.0), axis=0
                 )
                 trial = (trial.reshape(len(CENTERS), -1) * fraction.clip(0, 1)).ravel()
-                rr, _ = evaluate(trial)
+                rr, _ = evaluate(trial, linearize=False)
                 if rr @ rr < r @ r:
                     x = trial
                     break

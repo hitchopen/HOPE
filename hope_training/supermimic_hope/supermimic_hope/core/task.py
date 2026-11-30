@@ -32,6 +32,7 @@ from .. import a3
 from .dynamics import NJ, represent
 from .fk import Kinematics
 from .rotations import quat_exp, quat_from_yaw, quat_mul, quat_to_matrix
+from .stroke_window import projected_range_excess
 from .tracking import TRACK_WEIGHTS, soft_termination, termination_error, tracking_terms
 
 WBT = Path(__file__).resolve().parents[3] / "whole_body_tracking"
@@ -584,6 +585,7 @@ class TaskCfg:
     # the left step stopped lifting the foot (30 -> 12 of 31) and far balls fell 73.6 -> 70.0%.
     range_keepout: float = 0.0
     range_keepout_margin: float = 0.02
+    range_keepout_lookahead_s: float = 0.0  # project joint travel before scoring the reserve
     range_keepout_std: float = 0.02
     range_keepout_joints: tuple[str, ...] = ()
     # Trunk (pelvis and torso) orientation against the teacher, at a tight scale.
@@ -771,6 +773,8 @@ class FourStrokeTask:
         self.q_ddq = torch.tensor(adapter["delta_dq"][keep], **f32)
         self.q_family = torch.tensor(family, device=dev)
         self.timing_aim = None
+        if not math.isfinite(cfg.range_keepout_lookahead_s) or cfg.range_keepout_lookahead_s < 0:
+            raise ValueError("range_keepout_lookahead_s must be finite and nonnegative")
         if not math.isfinite(cfg.landing_timing_weight) or cfg.landing_timing_weight < 0:
             raise ValueError("landing_timing_weight must be finite and nonnegative")
         if cfg.landing_timing_weight > 0:
@@ -1702,6 +1706,11 @@ class FourStrokeTask:
             demand = torch.zeros_like(q)
             terms["torque_limit"] = torch.zeros_like(rate)
         beyond = ((self.hard_lo + cfg.range_keepout_margin - q).clamp_min(0) + (q - self.hard_hi + cfg.range_keepout_margin).clamp_min(0)) * self.keepout
+        if cfg.range_keepout_lookahead_s > 0:
+            projected = projected_range_excess(q, s[:, 13 + NJ:], self.hard_lo, self.hard_hi,
+                                               cfg.range_keepout_lookahead_s, cfg.range_keepout_margin,
+                                               torch.clamp_min).abs() * self.keepout
+            beyond = torch.maximum(beyond, projected)
         terms["range_keepout"] = cfg.range_keepout * (1 - torch.exp(-beyond.square().sum(-1) / cfg.range_keepout_std ** 2))
         total = self.dt * sum(terms.values())
         if not detail:

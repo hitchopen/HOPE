@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 
 from .dynamics import Dynamics
-from .landing_timing import TIMING_FIELDS, trajectory_penalties
+from .landing_timing import TIMING_FIELDS, TIMING_WINDOW_FRAMES, trajectory_penalties
 from .learners import LearnCfg, PolicyLearner, WorldModelLearner, cosine_lr
 from .nets import Actor, Critic
 from .replay import Tape
@@ -77,7 +77,7 @@ class Trainer:
         self.actor_ema = copy.deepcopy(self.actor).requires_grad_(False)
         self.wm = WorldModelLearner(self.f, cfg.learn, cfg.capture)
         self.pi = PolicyLearner(self.actor, self.critic, self.f, self.task, cfg.learn, cfg.capture)
-        self._timing_window = deque(maxlen=5)
+        self._timing_window = deque(maxlen=TIMING_WINDOW_FRAMES)
         self.tape = Tape(cfg.buffer_steps, cfg.num_envs, dev)
         self.iteration = 0
         self.resumed_at = 0
@@ -144,7 +144,7 @@ class Trainer:
                 # Mark real episode and push boundaries before any subsequent window can use them.
                 sample["in_hold"] = torch.maximum(sample["in_hold"], (done | pushed).float())
                 self._timing_window.append((s_next.clone(), sample))
-                if len(self._timing_window) == 5:
+                if len(self._timing_window) == TIMING_WINDOW_FRAMES:
                     states, frames = zip(*self._timing_window)
                     context = {k: torch.stack([f[k] for f in frames], 1) for k in sample}
                     penalty = trajectory_penalties(task, torch.stack(states, 1), context, compact=True)[:, -1]
