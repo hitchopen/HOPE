@@ -219,6 +219,8 @@ class CommandProxyModule(RosComponent):
                 ("enter_motion", "ENTER_MOTION"),
                 ("enter_teleop", "ENTER_TELEOP"),
                 ("enter_walk_stand", "ENTER_WALK_STAND"),
+                ("enter_rigid_pd_stand", "ENTER_RIGID_PD_STAND"),
+                ("restore_stand_arms", "RESTORE_STAND_ARMS"),
                 ("enter_dock", "ENTER_DOCK"),
                 ("emergency_passive", "EMERGENCY_PASSIVE"),
                 ("prepare_serve", "PREPARE_SERVE"),
@@ -229,7 +231,7 @@ class CommandProxyModule(RosComponent):
             )
         }
         self.get_logger().info(
-            "Runner command proxy started: thirteen fixed local-Runner actions plus "
+            f"Runner command proxy started: {len(self._runner_services)} fixed local-Runner actions plus "
             "separate V2/V3 world-to-pelvis calibration and Planner refresh_x_hit"
         )
 

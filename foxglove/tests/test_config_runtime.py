@@ -195,3 +195,10 @@ def test_kernel_start_gate_skips_only_the_laptop_audit(config, monkeypatch):
     status['hdu_applied'] = False
     with pytest.raises(ValueError):
         m.require_applied(config, laptop=False)
+
+def test_policy_catalog_reports_only_declared_digests(tmp_path):
+    path = tmp_path / 'catalog.json'
+    assert m.policy_catalog_digests(path) == {}
+    path.write_text(json.dumps({'version': 1, 'models': {
+        'model23700': {'policy_sha256': '1' * 64}, 'model400': {}, 'bad': None}}))
+    assert m.policy_catalog_digests(path) == {'model23700': '1' * 64}

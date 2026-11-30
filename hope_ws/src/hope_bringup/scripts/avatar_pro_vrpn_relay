@@ -181,6 +181,10 @@ class AvatarProVrpnRelay(Node):
             depth=max(1, int(self.get_parameter("input_qos_depth").value)),
         )
         self._sensor_qos = sensor_qos
+        # A pelvis is a current pose, so prefer the newest measurement if
+        # callbacks fall behind. Ball tracking still consumes its history.
+        self._body_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
         self._latest: dict[str, PoseStamped] = {}
         self._tf_broadcaster = TransformBroadcaster(self)
@@ -333,7 +337,7 @@ class AvatarProVrpnRelay(Node):
                 PoseStamped,
                 topic,
                 lambda msg, t=topic, k=key: self._on_pose(t, k, msg),
-                self._sensor_qos,
+                self._body_qos if key in ("UCB_P1", "UCB_P2") else self._sensor_qos,
             )
             self._topic_key[topic] = key
             if key == "ball_candidate":
