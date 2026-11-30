@@ -1,18 +1,13 @@
 # HOPE: Hitch Open Ping-Pong Embodied AI Challenge
 
-Mac users: see [macOS development and operator setup](docs/operations/macos_deployment.md).
-The operator backend supports any normal Mac login, with explicit Mac/Linux
-profiles and separate configurable container/robot accounts; no personal Mac
-username or local administrator account is hardcoded. Console 1.9.14 includes
-operator, gripper and NatNet/VRPN selectors. The final Mac build includes both
-mocap workspaces, uses the `hope` container group, and preserves schema-5 venue
-settings through the combined schema-6 backend. It does not deploy to the robot
-or change robot motions or scheduling.
+For a new field computer or A3 robot, start with the [现场装机与验收清单 / field setup checklist](docs/operations/field_setup_checklist.md). It covers Linux capture, an independent Apple Silicon Mac, HDU and MDU installation, daily preflight and a three-machine recording check. The Mac desktop and its bridged Ubuntu guest have separate setup steps. [Mac field operator guide](docs/operations/mac_field_operator.md)
+
+The field release ships Console `2.2.0-beta.10.field.18`, the three-view layout and two receive-only policy bundles, FT48 137000 and FT89 159000. Read both board catalogs for the selected model. [Computer and robot checklist](docs/operations/field_setup_checklist.md)
 
 Normal play now verifies the P1/P2 table end from raw mocap at START and returns
 to PD_STAND on base-stream or operator-link loss. A gap over 20 ms uses a marked
 last-pose hold without shortening mode admission or resetting the 1 s rescue
-deadline. Separate Console (1 s) and operator-computer (1 s) heartbeats
+deadline. Separate Console (2 s) and operator-computer (1 s) heartbeats
 protect normal mocap play only.
 Offline Kernel/Pure Serve and Teleop retain their existing behavior;
 see [deployment safety](docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
@@ -41,18 +36,16 @@ retaining Python hardware orchestration. It isolates diagnostic traffic, adds
 explicit same-boot session recovery and exposes latency/queue metrics. Its guide
 covers parity tests, CPU measurement and attended deployment qualification.
 
-Current deployment: [build and deployment](docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment),
+Deployment references: [model17400 build and deployment](docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment),
 [shared ball physics](docs/operations/ball_physics_calibration.md),
 [Foxglove recording and live Motive localization](foxglove/extensions/hope-a3-console/README.md),
 and the [v3 shell with P1/P2 12-sticker patterns](agibot/mocap_sticker_shell_v3/README.md).
-Training retains the model_14600 recipe as `task=HOPEPingPong algo=ppo` and
-its ONNX/deploy baseline under `hope_training/whole_body_tracking/checkpoints/`.
+Training retains the model_14600 recipe as `task=HOPEPingPong algo=ppo`. The historical export and its measurements refer to the archived model tree.
 See the [30-ball Gate3 run and video](docs/gates/model14600_gate3_30balls_20261013.md).
-Deployment uses the verified model17400 bundle described below.
 
 HOPE is an open platform for humanoid robot table tennis, developed by [Hitch Interactive](https://hitchinteractive.com) (Intelligent Racing Inc.) in collaboration with the [ROAR Platform](https://roar.berkeley.edu) at UC Berkeley. The challenge invites teams to deploy whole-body humanoid controllers that can rally a ping-pong ball against human opponents or other robots, using off-the-shelf humanoid hardware and an open-source perception and planning stack.
 
-This repository contains the full HOPE stack for the Agibot A3: Isaac Lab training for a **unified forehand/backhand whole-body policy** (the deploy-grade 110-D `hitter_pure` rally line, proven on real A3 hardware), a **no-spin planner** in both Python and low-latency C++ (ROS 2), a **MuJoCo/AimRT simulation with a real ball plant** for closed-loop evaluation, and the **native C++ A3 deploy runner** (`a3_pingpong`) — plus the preserved HOPE **reference design documents**, the **challenge rulebooks**, and the A3 source assets, reference software and mounting hardware indexed in [agibot/README.md](agibot/README.md).
+This repository contains the full HOPE stack for the Agibot A3: Isaac Lab training for a **unified forehand/backhand whole-body policy** (the deploy-grade 110-D `hitter_pure` rally line, proven on real A3 hardware), ROS 2 planners in Python and C++, including the field spin-aware return solver, a **MuJoCo/AimRT simulation with a real ball plant** for closed-loop evaluation, and the **native C++ A3 deploy runner** (`a3_pingpong`) — plus the preserved HOPE **reference design documents**, the **challenge rulebooks**, and the A3 source assets, reference software and mounting hardware indexed in [agibot/README.md](agibot/README.md).
 
 The H3002 right hand has two body options with a shared cap. The integrated
 wrist and hand mounts to the A3 metal collar. The hand-only body mounts to the
@@ -64,10 +57,7 @@ transforms to `pelvis_link`. [V3 pelvis marker shell](agibot/mocap_sticker_shell
 
 ## How To Read This Repository
 
-Start with the verified new-machine setup in
-[`docs/DISTROBOX_SETUP.md`](docs/DISTROBOX_SETUP.md), then use the
-[managed A3 deployment workflow](docs/operations/foxglove_lifecycle.md) and
-[current deployment](#a3-deployment-model17400--ppq004) below.
+For field acquisition and robot commissioning, use the [field setup checklist](docs/operations/field_setup_checklist.md). For a training or build workstation, use the [environment guide](docs/DISTROBOX_SETUP.md).
 Follow [QUICKSTART_A3_ISAAC.md](QUICKSTART_A3_ISAAC.md) to train or export your own.
 The rest of the repository is organized into four layers:
 
@@ -79,7 +69,7 @@ The rest of the repository is organized into four layers:
 | Background material | `NatNet2ROS2/`, `VRPN2ROS2/`, `hope_ws/`, `mocap/`, root `HOPE_*_Reference_Setup.md`, `REFERENCE_DOCS.md`, `ROADMAP.md` | The independent raw-mocap adapters and HOPE ROS 2 planner workspace (Python + C++ planners) for arena integration, the mocap frame/topic docs, the preserved design documents, and current scope/direction. |
 
 A fresh clone includes the source, reference motions and tracked robot assets.
-The current model17400 deployment requires its verified trained-policy bundle;
+Deploying model17400 requires its verified trained-policy bundle;
 do not infer that it is installed from the presence of repository source alone.
 Generated Isaac assets, training logs, checkpoints and ROS build artifacts are
 not deployment inputs unless explicitly included in the staged bundle.
@@ -101,7 +91,9 @@ smoke; treat a later Isaac or PyTorch upgrade as a separate migration.
 
 ## A3 deployment: model17400 + PPQ004
 
-Current robot deployment uses **model17400 with PPQ004** through the
+Historical reference for reproducing the October model17400 deployment. New computers use the two receive bundles in the [field setup checklist](docs/operations/field_setup_checklist.md).
+
+The October receive-only **model17400 with PPQ004** reference deployment runs through the
 Foxglove-managed Laptop/Mac → HDU → MDU lifecycle. It is a **receive-only**
 policy: normal mocap receive play is supported; serving and Kernel mode are not
 qualified for this bundle.
@@ -120,8 +112,8 @@ enter receive play. P1/P2 occupancy is verified from unrotated mocap at START;
 the side is then locked until STOP. During play, loss of the base-pose stream
 requests controlled PD_STAND recovery and does not automatically resume play.
 Foxglove and the managed operator relay must each return genuine challenge
-echoes; loss triggers recovery after 1 s for the Console or 1 s for the
-operator-computer relay. Switching away from the Console for over 1 s can
+echoes; loss triggers recovery after 2 s for the Console or 1 s for the
+operator-computer relay. Switching away from the Console for over 2 s can
 therefore stop play; qualify deployed UI timing before operation.
 See the [lifecycle installation and operation guide](docs/operations/foxglove_lifecycle.md),
 [Console model controls](foxglove/extensions/hope-a3-console/README.md#model17400-receive-policy)
@@ -143,7 +135,7 @@ Ready initializes `OPPONENT_SERVE`, Serve initializes `SERVE`, and Stand/Stop
 holds `INVALID` until another local Ready/Serve. Runner mode, serve phase and
 lifecycle feedback never change this classifier or its gate; local intents do
 not wait for robot acknowledgement. Ready waits for a qualified incoming arc.
-Console 1.9.14 displays the Score Board flight phase or observed fault through
+The Console displays the Score Board flight phase or observed fault through
 the local HTTP endpoint.
 No classifier state or state-derived robot command is sent to A3. Desktop local
 controls require one-time private pairing; web access uses an exact Foxglove
@@ -563,10 +555,10 @@ Some starter materials are derived from or interoperate with third-party softwar
 
 ## Runner and Xbox update
 
-The current model17400 deployment is described in
+The model17400 reference deployment is described in
 [A3 deployment: model17400 + PPQ004](#a3-deployment-model17400--ppq004).
 The runtime includes Xbox LT locomotion, A/B/X/Y mode requests and LB+RB software
-stop. Bundle capabilities remain authoritative: model17400 is receive-only.
+stop. For model17400, read the catalog capability: the original bundle is receive-only, and the serve-capable variant requires its matching `v23-17400.csv`.
 See the
 [operator guide](docs/operations/runtime_xbox.md) and
 [validation limits](docs/operations/runtime_public_validation.md). This checkout

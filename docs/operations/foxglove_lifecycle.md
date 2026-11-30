@@ -1,9 +1,6 @@
 # Foxglove Runner three-machine lifecycle
 
-> Current deployment: **model17400 + PPQ004**, receive-only, using the
-> [matching bundle and Console](../../foxglove/extensions/hope-a3-console/README.md#model17400-receive-policy).
-> The host/SSH setup below applies to this managed lifecycle. Model17400 does
-> not enable serving or Kernel mode; retain the bundle's declared capabilities.
+For Linux and Mac acquisition, HDU/MDU installation and the daily receive checklist, use the [field setup guide](field_setup_checklist.md). FT48 and FT89 require PPQ004 and their respective operator packetizer and HDU Planner profiles. Read the installed selection on both boards.
 
 > Deployment commands reviewed 2026-10-11: the current package build,
 > native Gate 3 and immutable-slot staging entry is
@@ -330,6 +327,7 @@ While the lifecycle is **STOPPED**, run:
 ```bash
 python3 scripts/macos/operator.py up
 python3 scripts/macos/operator.py bind
+# Field VM: open commission on the Mac and keep its unique 8766 connection open.
 python3 scripts/macos/operator.py select-mac
 python3 scripts/macos/operator.py status
 ```
@@ -338,8 +336,7 @@ python3 scripts/macos/operator.py status
 updates the HDU's Mac SSH route/host key and adds the Mac DDS peer without
 restarting services. It preserves existing Linux entries. `select-mac` only
 changes the selected Laptop address and `operator_profile` together through the
-configuration service; it does not press START or send motion commands. Both computers may view the
-same Foxglove endpoint at `ws://<HDU-IP>:8766`, but select only one session Laptop.
+configuration service; it does not press START or send motion commands. During an operator IP change, open the unique direct 8766 connection from the intended field host before selecting it. Follow the [Mac commissioning sequence](mac_field_operator.md) for the guest tunnel.
 Container initialization is asynchronous; if `bind` runs before its host key is
 ready, wait for initialization and retry. The existing `bind` DDS update needs
 administrator authorization on the HDU; if its noninteractive sudo is denied,
@@ -366,9 +363,9 @@ Update the matching lifecycle implementation for the HDU's existing
 only while STOPPED. The split layout uses `hope_lifecycle_core.py` and
 `hope_lifecycle_supervisor.py`; do not replace a consolidated field bundle with
 these standalone samples without a separate deployment migration. Install the bundled
-Console 1.8.18, which includes the **Operator computer**, gripper and mocap selectors. Confirm the
+field Console from the [setup checklist](field_setup_checklist.md), which includes the **Operator computer**, gripper and mocap selectors. Confirm the
 profile and current Laptop IP together, either there or with `select-mac` /
-`select-linux`. Combined schema 6 preserves field schema-5 gripper, pants and
+`select-linux`. Current schema 8 preserves field schema-5 gripper, pants and
 VRPN settings while adding the operator profile; main's older profile-aware
 schemas also migrate. Older five/six/seven-field clients preserve newer selections.
 Do not replace a live schema-5 backend with PR #54's former schema-3 files.
@@ -1197,7 +1194,7 @@ Runner; mixed binaries/catalogs fail closed. Build/package the Runner and bridge
 together. The catalog is included at `tools/gripper_profiles.json`; it is not a
 browser-supplied file. Direct package use accepts `--gripper-profile new_20261015`.
 
-Combined schema 6 loads both main's older operator/gripper schemas and field
+Current schema 8 loads both main's older operator/gripper schemas and field
 schema 5, preserving gripper, pants, mocap source, VRPN endpoint/units, table side
 and network settings. Older clients retain settings they cannot edit. Install
 the matching HDU core/supervisor/helper and Console only during a separately

@@ -1,8 +1,8 @@
 # Runner, Xbox and field operation
 
-The 21800 examples and recorded results on this page use [the archived model tree](https://github.com/hitchopen/HOPE/tree/27dedcd580f0b84043b8d617949e5be5424018f6/a3_deploy/a3_deploy_example/models/model_21800). Current field bundles are FT48-137000 and FT89-159000.
+The 21800 examples and recorded results on this page use [the archived model tree](https://github.com/dongc1/nohope/tree/e17289086216643cc860478659cb853d5c6dc8cf/a3_deploy/a3_deploy_example/models/model_21800). Current field bundles are FT48-137000 and FT89-159000.
 
-The public runtime uses **model_21800**, including its original ONNX, deployment
+The archived runtime used **model_21800**, including its original ONNX, deployment
 parameters and 110-input/31-action contract. The training and checkpoint workflow
 remains described in [MODEL_21800](../MODEL_21800.md). Runtime features do not
 require a newer checkpoint. No unpublished checkpoints, training configurations,
@@ -182,6 +182,8 @@ serve. Y never queues a Stand-to-Teleop sequence during a serve or another mode.
 Reconnecting a controller reopens the device; held face buttons require release
 and a new press. Neither reconnecting nor finishing a serve selects locomotion.
 
+**Reposition** is separate from Teleop. It is hidden unless lifecycle Auto-dock is on. From fresh Stand, with a fresh base pose and no serve in progress, it runs `ENTER_DOCK`: the same HumanLike walker, with velocity from motion capture instead of the Xbox sticks. Y still enters Teleop and does not start a dock. Stand aborts either walk and waits for the feet. Dock details are in [auto_dock.md](auto_dock.md).
+
 The Console enables **Enter Teleop** from fresh Stand and connected, neutral Xbox
 input with LT released. Its separate Teleop phase/input-age display can reconnect
 independently and does not lock the request button. Runner still validates the
@@ -323,22 +325,18 @@ Xbox input runs in the Laptop ROS environment:
 ```bash
 python3 -m venv --system-site-packages "$HOME/.local/share/hope-xbox/venv"
 "$HOME/.local/share/hope-xbox/venv/bin/pip" install evdev
-export HOPE_XBOX_HDU_IP='<hdu-ip>'
+test -r "$HOME/.config/hope-foxglove/laptop-runtime.env"
 bash "$HOPE_ROOT/foxglove/laptop/run_xbox_input.sh"
 ```
 
-For automatic startup, install `foxglove/laptop/hope-xbox-input.service` as a user
-service. It reads the same `lifecycle.env`; set `HOPE_XBOX_HDU_IP` in a service
-drop-in. The gamepad must be visible inside the `hope` container. `LT`, axes and
-A/B/X/Y are read locally, so a Foxglove browser gamepad preview is not required.
+For automatic startup, install the user service with its ExecStart pointing to `run_xbox_input.sh` inside this checkout. The script reads the HDU address from the generated `laptop-runtime.env`. Verify the gamepad is visible inside `hope` and check input preview before using it.
 
 Install the ready-made console on the Laptop:
 
-1. Download [hopeopen.hope-a3-console-1.8.14.foxe](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-1.8.14.foxe)
+1. Download [hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe)
    from this checkout. On GitHub, use the file's download button.
 2. Open the `.foxe` in Foxglove Desktop's Extensions screen to install it.
-3. Import `foxglove/layouts/model21800_console.json` and connect to the HDU control
-   bridge on port 8766. Confirm the field addresses, mode and P1/P2 selection.
+3. For the field three-view display, import `foxglove/layouts/field_three_view.json` and use the host endpoint after initial HDU commissioning. Verify addresses, Operator profile and P1/P2. [Computer and robot setup checklist](field_setup_checklist.md)
 
 No Node.js build is required to install the committed `.foxe`. To rebuild it:
 

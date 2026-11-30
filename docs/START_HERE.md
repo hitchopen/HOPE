@@ -1,11 +1,12 @@
 # Start here: public runtime
 
 Use the public `a3_deploy/`, `agibot/` and `NatNet2ROS2/` layout.
-The October 11–13 runtime updates retain the published model and training tree.
+Start field commissioning with the [computer and robot setup checklist](operations/field_setup_checklist.md). It includes daily checks and recording acceptance.
 
 | Work | Entry |
 | --- | --- |
-| Laptop environment installation and container selection | [DISTROBOX_SETUP.md](DISTROBOX_SETUP.md) |
+| Independent Apple Silicon Mac for capture, display and recording | [Mac field operator](operations/mac_field_operator.md) |
+| Linux workstation environment installation and container selection | [DISTROBOX_SETUP.md](DISTROBOX_SETUP.md) |
 | New A3 robot / replaced board / fresh BSP: system baseline and acceptance | [New robot commissioning](operations/new_robot_commissioning.md) |
 | Isaac training, source launcher and motion inputs | [public Isaac quickstart](../QUICKSTART_A3_ISAAC.md) |
 | ROS workspace and native Runner builds | [build_and_test.md](operations/build_and_test.md) |

@@ -1,31 +1,14 @@
 # Foxglove 动捕系统选择
 
-Console 1.8.15 / lifecycle schema 5 提供三个选项：无动捕、Motive（NatNet）、
+当前 Console 提供三个动捕选项：无动捕、Motive（NatNet）、
 青瞳 / CMTracker（VRPN）。后两者输出相同的 HOPE topics，但每次只能启动一套。
 地址、单位、资产导入不同，不能靠看到 `/poses` 自动判断来源。
 
 ## 操作
 
-1. 停止原 Laptop 动捕。经本页命令启动的两套系统沿用 `hope-optitrack` tmux
-   会话；执行 `tmux send-keys -t hope-optitrack C-c`，确认进程退出。
-   手工启动的独立 launch 则在原终端 Ctrl-C。Runner 必须处于 lifecycle STOPPED
-   才能确认新配置。
-2. 在 **MOCAP SYSTEM · 动捕系统** 选择系统。填写对应地址；青瞳还需核对
-   VRPN 端口（默认 3883）和服务器输出单位（毫米或米）。选择 P1/P2；
-   青瞳另选 V2/V4 裤子。Motive 使用实时 ModelDef，不套用 VRPN 裤子 JSON。
-3. 按 **CONFIRM CONFIG**。界面只按已确认配置生成启动命令；编辑中的草稿不
-   生成命令。夹爪和裤子配置与动捕系统独立保存。
-4. 在 Laptop HOST 的仓库根目录运行显示的命令。它调用
-   `foxglove/helpers/hope-lifecycle start-laptop`，在 hope distrobox 内启动所选链路。
-   检测到已有 Motive/VRPN 进程时拒绝再启动第二套。只改变选项不会切换正在
-   运行的进程；更换 setup 后需停止原链路并重新生成、执行命令。
-5. `START SYSTEM` 仍启动 Runner/HAL/Planner 流程；动捕保持单独启动。
-   `KILL ALL + COLLECT` 不负责关闭这个独立动捕会话。日志写入
-   `real_logs/<session>/laptop/laptop_bridge.log`。若 Runner 已有 session，界面复用
-   它；否则启动命令生成独立的时间戳 session。
-
-选择 **无动捕** 用于 Runner-only 测试。该选项不启动任何接收端，不提供实时球
-或 pelvis 数据；切换到无动捕前仍须按第 1 步停止旧动捕。
+1. 在 STOPPED 的 Console 核对目标机器人和采集机 profile。在动捕设置中选择 Motive/NatNet 或青瞳/VRPN。填写该协议的真实地址、网卡或端口；VRPN 还要核对 m/mm、P1/P2 和裤子版本。
+2. 确认配置。分别检查已保存的 revision 和运行时回读。用 Console 的动捕连接/重连操作应用到本次采集机。受管 helper 核实接收器归属，生成本机配置回执；如提示其他机器拥有接收器，核对显示的目标和原会话。
+3. 从选中后端分别核对源帧、球、骨盆和时钟，再查 HDU base/TF。首次设置 VRPN 时按下节确定世界坐标，再确认配置。采集和 `START SYSTEM` 分别验收。仅运行无动捕模式时，本次接球输入标为未验证。[现场 setup/checklist](field_setup_checklist.md)
 
 ## Motive / NatNet
 
@@ -39,7 +22,7 @@ Console 1.8.15 / lifecycle schema 5 提供三个选项：无动捕、Motive（Na
 
 ## 青瞳 / CMTracker / VRPN
 
-- 按实物选择 V2（10 点）或 V4（17 点贴纸），导入
+- 按实物选择 V2（10 点）或 V4（17 孔壳体，每侧 12 个贴纸），导入
   `hope_ws/src/hope_bringup/config/pants_profiles/a3_<v2或v4>_<P1或P2>_ground_truth.json`。
   详细坐标约定见 [裤子与 CMTracker 设置](vrpn_pants_profiles.md)。
 - 名称仍为 `UCB_P1` / `UCB_P2` 与 `Ball`。保留 pelvis_link 原点及
@@ -65,7 +48,7 @@ VRPN 需要 `vrpn_mocap`；完整球数据链还需 `hope_planner_cpp` / `hope_m
 
 schema 1–4 保留网络地址、桌边、夹爪和已存在的裤子配置；新增动捕系统默认
 **无动捕**，要求操作者明确选择。旧 `motive_ip` 曾被用来填 VRPN 地址，不能据此
-自动推断协议或搬入 VRPN 字段。首次 CONFIRM CONFIG 原子写入 schema 5 并增加
+自动推断协议或搬入 VRPN 字段。本版 CONFIRM CONFIG 原子写入 schema 8 并增加
 revision。只替换扩展而未更新 supervisor 会导致新配置请求被旧服务拒绝。
 
 ## 本次验证与安装（2026-10-15）
