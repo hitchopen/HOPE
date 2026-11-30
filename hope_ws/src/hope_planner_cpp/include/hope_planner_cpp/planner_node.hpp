@@ -108,6 +108,11 @@ class PlannerNode final : public rclcpp::Node {
   BallPhysics physics_;
   TableParams table_;
   PlannerConfig planner_config_;
+  // Written and read only on the solver thread, once per packet.
+  bool return_spin_v1_enabled_ = false;
+  int solve_return_spin_mode_ = 0;  // 0 native, 1 prior, 2 fused, 3 fallback
+  Vec3 solve_effective_spin_ = Vec3::Zero();
+  double solve_spin_observe_ms_ = 0.;
   EstimatorConfig estimator_config_;
   SpinEstimatorConfig spin_estimator_config_;
   FutureContactConfig future_contact_config_;

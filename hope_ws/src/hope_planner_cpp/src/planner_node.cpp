@@ -1,4 +1,5 @@
 #include "hope_planner_cpp/planner_node.hpp"
+#include "hope_planner_cpp/return_spin/solution.hpp"
 #include "hope_planner_cpp/flight_packet_qos.hpp"
 #include "hope_planner_cpp/return_physics_parameters.hpp"
 #include "hope_planner_cpp/swing_side_support.hpp"
@@ -308,6 +309,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   spin_shadow_mode_name_ = spin_mode.second;
   declare_parameter<std::string>("ball_orientation_topic", "/ball/pose");
   spin_estimator_config_ = declare_spin_estimator_config(*this);
+  return_spin_v1_enabled_ = declare_parameter<bool>("return_spin_v1_enabled", false);
   future_contact_config_ = declare_future_contact_config(*this);
   estimator_config_.spin_enabled = future_contact_config_.magnus_enabled;
   estimator_config_.spin_min_coherence = future_contact_config_.min_coherence;
@@ -692,7 +694,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       "base_source_age_at_receipt_ms,base_receive_gap_ms,base_source_gap_ms,"
       "base_received_total,base_invalid_total,base_max_receive_gap_ms,pose_age_limit_ms,"
       "target_turn_evaluations_total,base_receipt_stale_rejections_total,base_source_stale_rejections_total,"
-      "target_turn_reject_stale_pose,base_pose_age_exceeded_commands_total,session_home_epoch,plane_mode,plane_reference_x,plane_world_x,plane_selection_reason,hit_speed_scale,flight_time_requested_s,return_flight_time_s");
+      "target_turn_reject_stale_pose,base_pose_age_exceeded_commands_total,session_home_epoch,plane_mode,plane_reference_x,plane_world_x,plane_selection_reason,hit_speed_scale,flight_time_requested_s,return_flight_time_s,return_spin_v1_mode,target_omega_x_rad_s,target_omega_y_rad_s,target_omega_z_rad_s,return_spin_observe_ms");
   std::string flight_packet_audit_path = declare_parameter<std::string>(
       "flight_packet_audit_csv_path", "");
   if (flight_packet_audit_path.empty() && !debug_path.empty()) {
@@ -1419,6 +1421,7 @@ void PlannerNode::solver_loop() noexcept {
         std::numeric_limits<double>::quiet_NaN();
     std::string pending_segment_boundary_reason = "none";
     FlightPacketMetadata pending_flight_packet;
+    rotation_track::ContinuousSpin packet_observation;
     CarriedSpin pending_carried_spin;  // of the packet being solved
     while (!stop_requested_.load(std::memory_order_acquire)) {
       {
@@ -1456,6 +1459,13 @@ void PlannerNode::solver_loop() noexcept {
           // that bounce left the ball with (own_bounce_spin.hpp).
           if (snapshot.carried_spin.valid && snapshot.carried_spin.own_bounce)
             estimator_->set_free_flight_spin(snapshot.carried_spin.omega_rad_s);
+          solve_spin_observe_ms_ = 0.;
+          if (return_spin_v1_enabled_ && flight_packet_input_enabled_ &&
+              future_contact_config_.spin_enabled && !question_fixture_enabled_) {
+            const auto begin = steady_now_ns();
+            packet_observation = return_spin::observe(snapshot.samples.data(), snapshot.sample_count);
+            solve_spin_observe_ms_ = (steady_now_ns() - begin) * 1e-6;
+          }
           latest_sample = *snapshot.latest_sample();
           consumed_now = snapshot.sample_count;
           pending_input_samples = snapshot.sample_count;
@@ -1652,8 +1662,22 @@ void PlannerNode::solver_loop() noexcept {
       if (std::isfinite(flight_time_override)) flight_time = flight_time_override;
       solve_flight_time_s_ = flight_time;
       const auto stage3_start = steady_now_ns();
-      RacketCommand command =
-          target_planner_->plan(strike, target_land, flight_time);
+      StrikeTarget return_target = strike;
+      solve_return_spin_mode_ = 0;
+      if (return_spin_v1_enabled_ && flight_packet_input_enabled_ &&
+          future_contact_config_.spin_enabled && !question_fixture_enabled_ && strike.valid) {
+        const auto input = return_spin::inputs(strike, state, *future_contact_predictor_,
+            pending_carried_spin, packet_observation, latest_sample.source_time_s);
+        return_target = return_spin::effective_target(strike, input);
+        if (input.in_domain) solve_return_spin_mode_ = input.has_observation ? 2 : 1;
+      }
+      RacketCommand command = target_planner_->plan(return_target, target_land, flight_time);
+      if (!command.valid && solve_return_spin_mode_ != 0) {
+        command = target_planner_->plan(strike, target_land, flight_time);
+        return_target = strike;
+        solve_return_spin_mode_ = 3;
+      }
+      solve_effective_spin_ = return_target.ball_spin_rad_s;
       if (question_fixture_enabled_) {
         auto& fixture_audit = audit.question_fixture;
         fixture_audit.active = true;
@@ -2218,7 +2242,10 @@ void PlannerNode::publish_solve(
           << ',' << (racket_flat_schema_ == 4 ? solve_home_.epoch : 0)
           << ',' << plane_mode_name(solve_plane_.mode) << ',' << solve_plane_.reference_x
           << ',' << solve_plane_.plane_x << ',' << solve_plane_.reason
-          << ',' << hit_speed_scale << ',' << solve_flight_time_s_ << ',' << command.return_flight_time_s;
+          << ',' << hit_speed_scale << ',' << solve_flight_time_s_ << ',' << command.return_flight_time_s
+          << ',' << solve_return_spin_mode_ << ',' << solve_effective_spin_.x()
+          << ',' << solve_effective_spin_.y() << ',' << solve_effective_spin_.z()
+          << ',' << solve_spin_observe_ms_;
       audit_logger_->enqueue(row.str());
     }
   } catch (...) {
