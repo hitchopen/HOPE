@@ -181,6 +181,15 @@ class LifecycleBackend:
             raise LifecycleFailure(f"helper failed: {reason[:240]}")
         return completed.stdout
 
+    @staticmethod
+    def _packetizer_profile_env() -> str:
+        path = Path("/var/lib/hope-lifecycle/policy-models/selected.json")
+        try:
+            model = json.loads(path.read_text())["model"]
+        except FileNotFoundError:
+            model = None
+        return "HOPE_PACKETIZER_PROFILE=" + (model if model in {"model23700", "model54000", "model137000", "model159000"} else "default")
+
     def start(self, config: LifecycleConfig, session_id: str, event_callback,
               mode: str = "OPTITRACK", csv_sha: str = "DEFAULT", ball_model: str | None = None,
               before_mutation=None) -> None:
@@ -212,7 +221,7 @@ class LifecycleBackend:
             # Rebind it through the managed helper before HAL/Runner so role-2
             # echoes use this START's fingerprint; never learn it from DDS.
             ("MOCAP", self._ssh(laptop, "/usr/bin/env",
-                                      "HOPE_LIFECYCLE_MACHINE_ID=" + Path("/etc/machine-id").read_text().strip(),
+                                      self._packetizer_profile_env(), "HOPE_LIFECYCLE_MACHINE_ID=" + Path("/etc/machine-id").read_text().strip(),
                                       laptop_helper, "reconnect-laptop", *common,
                                config.mocap_source, config.vrpn_ip or "NONE",
                                config.vrpn_port, config.vrpn_units, config.pants_profile,
@@ -352,7 +361,7 @@ class LifecycleBackend:
                   config.vrpn_ip or "NONE", config.vrpn_port, config.vrpn_units, config.pants_profile,
                   config.vrpn_world_frame_confirmed]
         self._invoke(self._ssh(target, "/usr/bin/env",
-                                    "HOPE_LIFECYCLE_MACHINE_ID=" + Path("/etc/machine-id").read_text().strip(),
+                                    self._packetizer_profile_env(), "HOPE_LIFECYCLE_MACHINE_ID=" + Path("/etc/machine-id").read_text().strip(),
                                     helper, "reconnect-laptop", *common),
                      # stop (<=5 s) + retire the old receiver (13 s of stages + polling) + start (~3 s)
                      timeout_s=40.0, event_callback=lambda _event: None)
@@ -879,7 +888,7 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             if unchanged:
                 updated = current
             migrating = current.revision > 0 and any(getattr(current, key) != getattr(updated, key)
-                                                     for key in ("hdu_wifi_ip", "laptop_wifi_ip"))
+                                                     for key in ("hdu_wifi_ip", "laptop_wifi_ip", "operator_profile"))
             with self._lock:
                 if self._config is not current or self._busy or self._field_busy or self._state not in {"STOPPED", "CONFIG_ERROR"}:
                     raise ValueError("state changed while confirming configuration; retry")

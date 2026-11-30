@@ -4,10 +4,13 @@
 #include <yaml-cpp/yaml.h>
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -181,7 +184,12 @@ class PpDockController {
 
   void Begin(double now) {
     begin_s_ = now;
-    settle_since_s_ = -1.0;
+    landing_offset_.setZero();
+    calibrated_ = false;
+    pulse_active_ = pulse_landing_ = false;
+    pulse_bias_.setZero();
+    ResetApproach_();
+    settle_since_s_ = within_since_s_ = parked_since_s_ = -1.0;
     attempt_ = 0;
     start_checked_ = false;
     phase_ = DockPhase::kAlign;
@@ -196,7 +204,7 @@ class PpDockController {
   }
 
   DockOutput Update(double now, const std::optional<DockPose>& pose, bool entry_active, bool settled,
-                    bool quiet) {
+                    bool quiet, double gait_phase = -1.0) {
     DockOutput out;
     out.phase = phase_;
     out.attempt = attempt_;
@@ -212,7 +220,8 @@ class PpDockController {
     }
     if (out.elapsed_s > cfg_.timeout_s) return FailOut_(DockReason::kTimeout, out);
 
-    if (!pose.has_value() || !pose->valid) return FailOut_(DockReason::kMocapInvalid, out);
+    if (!pose || !pose->valid || !std::isfinite(pose->x) || !std::isfinite(pose->y) ||
+        !std::isfinite(pose->yaw)) return FailOut_(DockReason::kMocapInvalid, out);
     if (!pose->frame_ok) return FailOut_(DockReason::kWrongFrame, out);
     if (!(pose->age_s >= 0.0) || pose->age_s > cfg_.mocap_max_age_s) {
       return FailOut_(DockReason::kMocapStale, out);
@@ -232,35 +241,90 @@ class PpDockController {
     }
 
     if (entry_active) {
+      pulse_active_ = pulse_landing_ = false;
       phase_ = DockPhase::kEntry;
-      settle_since_s_ = -1.0;
+      ResetApproach_();
+      settle_since_s_ = within_since_s_ = parked_since_s_ = -1.0;
       return Publish_(out, Eigen::Vector3d::Zero());
     }
     if (phase_ == DockPhase::kEntry) phase_ = DockPhase::kAlign;
 
-    const bool captured = distance_ <= cfg_.capture_position_m && std::abs(error_yaw_) <= cfg_.capture_yaw_rad;
+    // Leave a small position allowance for the transfer to standing. This
+    // threshold is used only on raw mocap samples during the quiet hold.
+    const double landing_limit = cfg_.position_tolerance_m - std::min(0.004, 0.12 * cfg_.position_tolerance_m);
+    const bool within_tolerance = distance_ <= landing_limit && std::abs(error_yaw_) <= cfg_.yaw_tolerance_rad;
     const bool wide = distance_ <= cfg_.reopen_position_m && std::abs(error_yaw_) <= cfg_.reopen_yaw_rad;
-    const Eigen::Vector3d command = Command_();
 
     if (phase_ == DockPhase::kAlign) {
-      if (captured) {
+      const Eigen::Vector2d error(error_x_, error_y_);
+      const double inner = std::min(cfg_.capture_position_m, 0.70 * cfg_.position_tolerance_m);
+      const bool heading_ok = std::abs(error_yaw_) <= cfg_.yaw_tolerance_rad;
+      const bool near = distance_ <= cfg_.reopen_position_m && heading_ok;
+      // Inside one step from the goal, close the loop between quiet
+      // stances. A half-step pelvis crossing cannot end this correction.
+      if (!pulse_active_ && settled && quiet && heading_ok &&
+          distance_ <= std::min(cfg_.reopen_position_m, 0.10) && distance_ > inner &&
+          gait_phase >= 0.0 && gait_phase < 1.0) {
+        BeginPulse_(now, error);
+      }
+      if (pulse_active_) return PulseStep_(now, pose->yaw, near, out);
+      if (!near) {
+        ResetApproach_();
+        return Publish_(out, Command_(error, cfg_.min_linear_m_s));
+      }
+      ObserveApproach_(now, error, inner);
+      // A quiet robot can be checked immediately. During a stride use the
+      // centre of the pelvis motion; a single mid-swing crossing is ambiguous.
+      const bool full_stride = sample_count_ == kStrideSamples;
+      const bool have_phase = gait_phase >= 0.0 && gait_phase < 1.0;
+      // Brake at a repeatable point before the next support change. The gait
+      // controller still completes its normal stop and balances the feet.
+      const bool brake_window = have_phase && gait_phase >= 0.10 && gait_phase <= 0.14;
+      if (full_stride && brake_window) phase_offset_ = error - mean_error_;
+      Eigen::Vector2d predicted_error = mean_error_;
+      if (calibrated_ && have_phase) predicted_error += phase_offset_ + landing_offset_;
+      const bool at_rest = settled && quiet && distance_ <= inner;
+      const double capture_distance = calibrated_ ? (error + landing_offset_).norm() : predicted_error.norm();
+      const bool centered_without_phase = !have_phase && mean_error_.norm() <= inner && distance_ <= inner;
+      // A persistent stall calls for a measured stance, even if the moving
+      // pelvis has not crossed the capture radius.
+      const bool measure_stall = stalled_strides_ >= 5 && brake_window &&
+                                 distance_ <= std::min(0.10, cfg_.reopen_position_m);
+      if (at_rest || measure_stall || (full_stride && ((brake_window && capture_distance <= inner) || centered_without_phase))) {
+        measured_brake_ = brake_window && !at_rest;
+        brake_error_ = error;
         phase_ = DockPhase::kSettle;
-        settle_since_s_ = -1.0;
+        settle_since_s_ = within_since_s_ = parked_since_s_ = -1.0;
         return Publish_(out, Eigen::Vector3d::Zero());
       }
-      return Publish_(out, command);
+      // Apply the stride correction only while it still points towards the
+      // predicted landing. Never carry a bias across a target crossing.
+      for (int axis = 0; axis < 2; ++axis) {
+        if (bias_[axis] * predicted_error[axis] <= 0.0) bias_[axis] = 0.0;
+      }
+      return Publish_(out, Command_(predicted_error, cfg_.min_linear_m_s, bias_));
     }
     if (phase_ == DockPhase::kSettle) {
-      if (!wide) {
-        phase_ = DockPhase::kAlign;
-        settle_since_s_ = -1.0;
-        return Publish_(out, command);
-      }
-      if (settled && quiet) {
-        if (settle_since_s_ < 0.0) settle_since_s_ = now;
-        if (now - settle_since_s_ >= cfg_.settle_hold_s) phase_ = DockPhase::kVerify;
-      } else {
-        settle_since_s_ = -1.0;
+      if (!wide) return Retry_(out);
+      // Keep two independent clocks. Position and heading must stay in
+      // bounds while the gait is parked; the last quiet interval also has
+      // to satisfy the operator's configured hold before success or a retry.
+      if (!settled) parked_since_s_ = -1.0;
+      else if (parked_since_s_ < 0.0) parked_since_s_ = now;
+      if (!settled || !within_tolerance) within_since_s_ = -1.0;
+      else if (within_since_s_ < 0.0) within_since_s_ = now;
+      if (!settled || !quiet) settle_since_s_ = -1.0;
+      else if (settle_since_s_ < 0.0) settle_since_s_ = now;
+      if (settle_since_s_ >= 0.0 && now - settle_since_s_ >= cfg_.settle_hold_s) {
+        // Check an edge landing longer because the final weight transfer
+        // can use the remaining margin after the walk first becomes quiet.
+        const double margin = cfg_.position_tolerance_m - distance_;
+        const bool edge = margin < std::min(0.008, 0.30 * cfg_.position_tolerance_m);
+        const double hold = edge ? 2.0 * kLandingHoldS : kLandingHoldS;
+        settle_within_tolerance_ = within_since_s_ >= 0.0 &&
+            now - within_since_s_ >= std::max(hold, cfg_.settle_hold_s);
+        const bool wait_for_landing = margin >= -0.005 && now - parked_since_s_ < kLandingHoldS;
+        if (settle_within_tolerance_ || (!within_tolerance && !wait_for_landing)) phase_ = DockPhase::kVerify;
       }
       if (phase_ == DockPhase::kVerify) return Verify_(out);
       return Publish_(out, Eigen::Vector3d::Zero());
@@ -270,23 +334,142 @@ class PpDockController {
   }
 
  private:
+  // HumanLike takes about one second per stride near the goal. Sample the
+  // signed world-frame error at a fixed cadence independent of the servo rate.
+  static constexpr int kStrideSamples = 12;
+  static constexpr double kSamplePeriodS = 0.08;
+
+  // The pelvis continues to drift after the gait first reports quiet.
+  static constexpr double kLandingHoldS = 0.90;
+
+  void BeginPulse_(double now, const Eigen::Vector2d& error) {
+    pulse_origin_ = error;
+    pulse_begin_ = now;
+    pulse_integral_.setZero();
+    pulse_last_ = now;
+    pulse_command_ = (error - pulse_bias_) / kPulseTimeS;
+    const double length = pulse_command_.norm();
+    if (length > 0.15) pulse_command_ *= 0.15 / length;
+    pulse_active_ = true;
+  }
+
+  DockOutput PulseStep_(double now, double yaw, bool near, DockOutput& out) {
+    const double dt = now - pulse_begin_;
+    if (!near || dt >= kPulseTimeS) {
+      pulse_active_ = false;
+      pulse_landing_ = true;
+      measured_brake_ = false;
+      settle_since_s_ = within_since_s_ = parked_since_s_ = -1.0;
+      phase_ = DockPhase::kSettle;
+      return Publish_(out, Eigen::Vector3d::Zero());
+    }
+    const Eigen::Vector3d velocity = Command_(pulse_command_ / cfg_.gain_xy, cfg_.min_linear_m_s);
+    const double interval = std::clamp(now - pulse_last_, 0.0, 0.02);
+    pulse_integral_ += interval * (Eigen::Rotation2Dd(yaw) * velocity.head<2>());
+    pulse_last_ = now;
+    return Publish_(out, velocity);
+  }
+
+  void ResetApproach_() {
+    sample_count_ = 0;
+    sample_index_ = 0;
+    last_sample_s_ = last_progress_s_ = -1.0;
+    bias_.setZero();
+    stalled_strides_ = 0;
+    sum_error_.setZero();
+    phase_offset_.setZero();
+    previous_mean_.setZero();
+  }
+
+  void ObserveApproach_(double now, const Eigen::Vector2d& error, double inner) {
+    if (last_sample_s_ >= 0.0 && now - last_sample_s_ > 2.0 * kSamplePeriodS) ResetApproach_();
+    if (last_sample_s_ >= 0.0 && now - last_sample_s_ < kSamplePeriodS) return;
+    last_sample_s_ = now;
+    if (sample_count_ == kStrideSamples) {
+      sum_error_ -= samples_[sample_index_];
+    } else {
+      ++sample_count_;
+    }
+    samples_[sample_index_] = error;
+    sample_index_ = (sample_index_ + 1) % kStrideSamples;
+    sum_error_ += error;
+    mean_error_ = sum_error_ / sample_count_;
+
+    if (sample_count_ == kStrideSamples &&
+        (last_progress_s_ < 0.0 || now - last_progress_s_ >= kStrideSamples * kSamplePeriodS)) {
+      // Integrate only axes with persistent signed error and poor measured
+      // progress. Bound the bias, unwind it when motion resumes, and clear
+      // it on direction changes. This prevents windup during a failed step.
+      for (int axis = 0; axis < 2; ++axis) {
+        const double error = mean_error_[axis];
+        if (last_progress_s_ < 0.0 || std::abs(error) <= inner || error * previous_mean_[axis] <= 0.0) {
+          bias_[axis] = 0.0;
+          continue;
+        }
+        const double progress = std::abs(previous_mean_[axis]) - std::abs(error);
+        if (progress < 0.004) {
+          const double dt = now - last_progress_s_;
+          bias_[axis] = std::clamp(bias_[axis] + 0.35 * error * dt, -0.04, 0.04);
+        } else {
+          bias_[axis] *= 0.5;
+        }
+      }
+      const bool stalled = last_progress_s_ >= 0.0 && mean_error_.norm() > inner &&
+          previous_mean_.dot(mean_error_) > 0.0 && previous_mean_.norm() - mean_error_.norm() < 0.004;
+      stalled_strides_ = stalled ? std::min(5, stalled_strides_ + 1) : 0;
+      previous_mean_ = mean_error_;
+      last_progress_s_ = now;
+    }
+  }
+
   DockOutput Verify_(DockOutput& out) {
-    const bool acceptable = distance_ <= cfg_.position_tolerance_m && std::abs(error_yaw_) <= cfg_.yaw_tolerance_rad;
-    if (acceptable) {
+    // With time for another full correction, use the first quiet landing
+    // to refine a result on the edge of the acceptance band.
+    const bool refine = measured_brake_ && attempt_ == 0 && cfg_.max_attempts > 1 &&
+                        cfg_.timeout_s - out.elapsed_s > 4.0 &&
+                        distance_ > std::max(cfg_.capture_position_m, 0.65 * cfg_.position_tolerance_m);
+    if (settle_within_tolerance_ && !refine) {
       phase_ = DockPhase::kDone;
       result_ = DockResult::kDone;
       reason_ = DockReason::kNone;
       return Publish_(out, Eigen::Vector3d::Zero());
     }
+    if (pulse_landing_) {
+      const Eigen::Vector2d travel = pulse_origin_ - Eigen::Vector2d(error_x_, error_y_);
+      // Compare quiet-to-quiet displacement with the bounded velocity
+      // requests sent to the walking policy. Never transfer this estimate
+      // between separate DOCK requests.
+      const Eigen::Vector2d residual = travel - pulse_integral_;
+      pulse_bias_ += 0.65 * (residual - pulse_bias_);
+      const double bound = 0.05;
+      if (pulse_bias_.norm() > bound) pulse_bias_ *= bound / pulse_bias_.norm();
+      return Retry_(out);
+    }
+    if (!measured_brake_) return Retry_(out);
+    // Learn the signed change in pose error from this gait phase to the
+    // actual quiet stance. Reset this estimate at every new dock request.
+    const Eigen::Vector2d drift = Eigen::Vector2d(error_x_, error_y_) - brake_error_;
+    if (calibrated_) landing_offset_ += 0.75 * (drift - landing_offset_);
+    else landing_offset_ = drift;
+    calibrated_ = true;
+    const double limit = std::min(0.10, 0.8 * cfg_.reopen_position_m);
+    if (landing_offset_.norm() > limit) landing_offset_ *= limit / landing_offset_.norm();
+    return Retry_(out);
+  }
+
+  DockOutput Retry_(DockOutput& out) {
+    pulse_active_ = pulse_landing_ = false;
     ++attempt_;
     out.attempt = attempt_;
     if (attempt_ >= cfg_.max_attempts) return FailOut_(DockReason::kAttemptsExhausted, out);
     phase_ = DockPhase::kAlign;
-    settle_since_s_ = -1.0;
-    return Publish_(out, Command_());
+    settle_since_s_ = within_since_s_ = parked_since_s_ = -1.0;
+    ResetApproach_();
+    return Publish_(out, Command_({error_x_, error_y_}, cfg_.min_linear_m_s));
   }
 
-  Eigen::Vector3d Command_() const {
+  Eigen::Vector3d Command_(const Eigen::Vector2d& error, double floor,
+                           const Eigen::Vector2d& bias = Eigen::Vector2d::Zero()) const {
     const double current_yaw = cfg_.target_yaw - error_yaw_;
     const double c = std::cos(current_yaw);
     const double s = std::sin(current_yaw);
@@ -297,8 +480,8 @@ class PpDockController {
     if (distance_ > cfg_.approach_distance_m && std::abs(error_yaw_) > cfg_.yaw_priority_rad) {
       command_yaw = DockWrap(std::atan2(error_y_, error_x_) - current_yaw);
     }
-    const double ex_b = c * error_x_ + s * error_y_;
-    const double ey_b = -s * error_x_ + c * error_y_;
+    const double ex_b = c * error.x() + s * error.y();
+    const double ey_b = -s * error.x() + c * error.y();
     Eigen::Vector3d velocity = Eigen::Vector3d::Zero();
     const bool yaw_first = std::abs(command_yaw) > cfg_.yaw_priority_rad;
     if (!yaw_first) {
@@ -306,13 +489,15 @@ class PpDockController {
       velocity.y() = std::clamp(cfg_.gain_xy * ey_b, -cfg_.lateral_m_s, cfg_.lateral_m_s);
       const double linear = std::hypot(velocity.x(), velocity.y());
       const double linear_error = std::hypot(ex_b, ey_b);
-      if (linear_error > cfg_.capture_position_m && linear < cfg_.min_linear_m_s) {
-        const double scale = linear > 1e-9 ? cfg_.min_linear_m_s / linear : cfg_.min_linear_m_s / linear_error;
+      if (linear_error > std::min(cfg_.capture_position_m, 0.5 * cfg_.position_tolerance_m) && linear < floor) {
+        const double scale = linear > 1e-9 ? floor / linear : floor / linear_error;
         const double sx = linear > 1e-9 ? velocity.x() : ex_b;
         const double sy = linear > 1e-9 ? velocity.y() : ey_b;
         velocity.x() = std::clamp(sx * scale, -cfg_.backward_m_s, cfg_.forward_m_s);
         velocity.y() = std::clamp(sy * scale, -cfg_.lateral_m_s, cfg_.lateral_m_s);
       }
+      velocity.x() = std::clamp(velocity.x() + c * bias.x() + s * bias.y(), -cfg_.backward_m_s, cfg_.forward_m_s);
+      velocity.y() = std::clamp(velocity.y() - s * bias.x() + c * bias.y(), -cfg_.lateral_m_s, cfg_.lateral_m_s);
     }
     velocity.z() = std::clamp(cfg_.gain_yaw * command_yaw, -cfg_.yaw_rad_s, cfg_.yaw_rad_s);
     if (std::abs(command_yaw) > cfg_.capture_yaw_rad && std::abs(velocity.z()) < cfg_.min_yaw_rad_s) {
@@ -341,12 +526,39 @@ class PpDockController {
     return Publish_(out, Eigen::Vector3d::Zero());
   }
 
+  static constexpr double kPulseTimeS = 0.75;
+  bool pulse_active_{false};
+  bool pulse_landing_{false};
+  double pulse_begin_{0.0};
+  Eigen::Vector2d pulse_command_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d pulse_origin_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d pulse_bias_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d pulse_integral_{Eigen::Vector2d::Zero()};
+  double pulse_last_{0.0};
   DockConfig cfg_;
   DockPhase phase_{DockPhase::kIdle};
   DockResult result_{DockResult::kNone};
   DockReason reason_{DockReason::kNone};
   double begin_s_{0.0};
+  std::array<Eigen::Vector2d, kStrideSamples> samples_;
+  int sample_count_{0};
+  int sample_index_{0};
+  double last_sample_s_{-1.0};
+  double last_progress_s_{-1.0};
+  Eigen::Vector2d sum_error_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d mean_error_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d previous_mean_{Eigen::Vector2d::Zero()};
+  int stalled_strides_{0};
+  Eigen::Vector2d bias_{Eigen::Vector2d::Zero()};
+  bool calibrated_{false};
+  bool measured_brake_{false};
+  Eigen::Vector2d phase_offset_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d brake_error_{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d landing_offset_{Eigen::Vector2d::Zero()};
   double settle_since_s_{-1.0};
+  double within_since_s_{-1.0};
+  double parked_since_s_{-1.0};
+  bool settle_within_tolerance_{false};
   double error_x_{0.0};
   double error_y_{0.0};
   double error_yaw_{0.0};
@@ -414,9 +626,37 @@ inline std::optional<DockConfig> DockConfigFromWire(const DockConfig& base,
   return c;
 }
 
+// Only operator-controlled limits and their derived hysteresis survive restart.
+// Keep reviewed gains, settling and mocap deadlines from the installed baseline.
+inline DockConfig LoadTunedDockConfig(const DockConfig& factory, const std::string& path) {
+  const auto saved = LoadDockConfig(path);
+  const std::vector<double> request{1, 1, 1, saved.target_x, saved.target_y, saved.target_yaw,
+      saved.position_tolerance_m, saved.yaw_tolerance_rad, saved.forward_m_s, saved.backward_m_s,
+      saved.lateral_m_s, saved.yaw_rad_s, saved.max_start_distance_m};
+  std::string reason;
+  auto result = DockConfigFromWire(factory, request, &reason);
+  if (!result) throw std::runtime_error("invalid saved DOCK tuning: " + reason);
+  // A previous tighter tolerance may have narrowed capture, and a previous
+  // wider one may have widened reopen. Preserve only reachable tuning values.
+  result->capture_position_m = std::clamp(saved.capture_position_m,
+      std::min(0.02, factory.capture_position_m), result->capture_position_m);
+  result->capture_yaw_rad = std::clamp(saved.capture_yaw_rad,
+      std::min(0.5 * std::acos(-1.0) / 180.0, factory.capture_yaw_rad), result->capture_yaw_rad);
+  result->reopen_position_m = std::clamp(saved.reopen_position_m,
+      result->reopen_position_m, std::max(result->reopen_position_m, 1.5 * 0.30));
+  result->reopen_yaw_rad = std::clamp(saved.reopen_yaw_rad,
+      result->reopen_yaw_rad, std::max(result->reopen_yaw_rad, 1.5 * (20.0 * (std::acos(-1.0) / 180.0))));
+  result->min_linear_m_s = std::clamp(saved.min_linear_m_s,
+      std::min(0.05, factory.min_linear_m_s), result->min_linear_m_s);
+  result->min_yaw_rad_s = std::clamp(saved.min_yaw_rad_s,
+      std::min(5.0 * std::acos(-1.0) / 180.0, factory.min_yaw_rad_s), result->min_yaw_rad_s);
+  DockValidate(*result);
+  return *result;
+}
+
 inline std::string DockConfigYaml(const DockConfig& c) {
   std::ostringstream o;
-  o.precision(6);
+  o.precision(std::numeric_limits<double>::max_digits10);
   o << "# Auto-dock (Reposition) target and limits for PpDockController.\n"
        "# Written by the Runner after Console tuning; see docs/operations.\n"
     << "target:\n  x: " << c.target_x << "\n  y: " << c.target_y << "\n  yaw: " << c.target_yaw << "\n"
@@ -439,7 +679,7 @@ inline std::string DockConfigYaml(const DockConfig& c) {
 // first pre-tuning file as dock.yaml.orig.
 inline bool SaveDockConfig(const std::string& path, const DockConfig& c) {
   const std::string orig = path + ".orig";
-  if (!std::ifstream(orig).good()) {
+  if (std::ifstream(path).good() && !std::ifstream(orig).good()) {
     std::ifstream src(path, std::ios::binary);
     std::ofstream dst(orig, std::ios::binary);
     if (src && dst) dst << src.rdbuf();

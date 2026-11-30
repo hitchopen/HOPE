@@ -108,6 +108,11 @@ class PlannerNode final : public rclcpp::Node {
   BallPhysics physics_;
   TableParams table_;
   PlannerConfig planner_config_;
+  // Written and read only on the solver thread, once per packet.
+  bool return_spin_v1_enabled_ = false;
+  int solve_return_spin_mode_ = 0;  // 0 native, 1 prior, 2 fused, 3 fallback
+  Vec3 solve_effective_spin_ = Vec3::Zero();
+  double solve_spin_observe_ms_ = 0.;
   EstimatorConfig estimator_config_;
   SpinEstimatorConfig spin_estimator_config_;
   FutureContactConfig future_contact_config_;
@@ -167,6 +172,13 @@ class PlannerNode final : public rclcpp::Node {
   std::deque<CalibrationSample> calibration_samples_;
 
   Schema2Packer schema2_packer_;
+  // The trajectory epoch of the last valid wire command: packets of the same epoch (a streaming
+  // packetizer) are revisions of one flight, a new epoch is a new physical flight.
+  std::uint64_t last_wire_epoch_ = 0;
+  // TEST ONLY (Gate3): the strike the Planner believes is off by Gaussian errors in arrival time, y and z
+  // (s, m, m at 0.40 s of notice; one draw per trajectory epoch), as the real predictions are. Zero = off.
+  std::vector<double> test_prediction_error_{0.0, 0.0, 0.0};
+  bool test_prediction_error_stream_ = false;
   std::unique_ptr<AuditLogger> audit_logger_;
   std::unique_ptr<AuditLogger> flight_packet_audit_logger_;
 

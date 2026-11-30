@@ -80,6 +80,8 @@ enum class RunnerAction : int {
   kEnterTeleop = 13,
   kEnterDock = 14,
   kEnterWalkStand = 15,
+  kEnterRigidPdStand = 16,
+  kRestoreStandArms = 17,
 };
 
 inline const char* RunnerActionName(RunnerAction action) {
@@ -102,6 +104,8 @@ inline const char* RunnerActionName(RunnerAction action) {
       return "CONFIRM_GRIP_SECURE";
     case RunnerAction::kEnterTeleop: return "ENTER_TELEOP";
     case RunnerAction::kEnterDock: return "ENTER_DOCK";
+    case RunnerAction::kRestoreStandArms: return "RESTORE_STAND_ARMS";
+    case RunnerAction::kEnterRigidPdStand: return "ENTER_RIGID_PD_STAND";
     case RunnerAction::kEnterWalkStand: return "ENTER_WALK_STAND";
   }
   return "UNKNOWN";
@@ -315,6 +319,8 @@ inline bool IsRemoteRunnerAction(RunnerAction action) noexcept {
     case RunnerAction::kConfirmGripSecure:
     case RunnerAction::kEnterTeleop:
     case RunnerAction::kEnterDock:
+    case RunnerAction::kRestoreStandArms:
+    case RunnerAction::kEnterRigidPdStand:
     case RunnerAction::kEnterWalkStand:
       return true;
     case RunnerAction::kNone:
@@ -441,6 +447,8 @@ class PpRunnerControl {
     }
     return false;
   }
+  bool AutomaticStandArms() const noexcept { return automatic_stand_arms_.load(); }
+  bool RigidStandRequested() const noexcept { return rigid_stand_requested_.load(); }
   bool TeleopStopRequested() const noexcept { return teleop_stop_requested_.load(); }
   // WALK_STAND is the operator Stand. ENTER_MOTION / PREPARE_SERVE from it are
   // staged: HumanLike settles, the Runner passes through the stiff PD_STAND,
@@ -499,6 +507,26 @@ class PpRunnerControl {
 
   bool SetRuntimeMode(RunnerMode next, bool prepare_serve = false,
                       RunnerActionReason* refused = nullptr) noexcept {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return SetRuntimeModeLocked_(next, prepare_serve, refused);
+  }
+
+  // The action worker and 500 Hz command loop may observe the same stand edge.
+  bool FinishStandSettle(RunnerMode observed, bool dock_finished = false) noexcept {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (mode() != observed) return false;
+    if (observed == RunnerMode::kPdStand) {
+      if (RigidStandRequested() || StandHandoffPending()) return false;
+    } else if (!IsLocomotionMode(observed) || (!TeleopStopRequested() && !dock_finished)) {
+      return false;
+    }
+    const auto next = StandHandoffPending() || RigidStandRequested()
+        ? RunnerMode::kPdStand : RunnerMode::kWalkStand;
+    return SetRuntimeModeLocked_(next, false, nullptr);
+  }
+
+ private:
+  bool SetRuntimeModeLocked_(RunnerMode next, bool prepare_serve, RunnerActionReason* refused) noexcept {
     // Also covers local keyboard/reference-playback/warmup paths.
     if (serve_only_ && (next == RunnerMode::kMotion ||
                         next == RunnerMode::kShadow ||
@@ -506,7 +534,6 @@ class PpRunnerControl {
       if (refused) *refused = RunnerActionReason::kPureServeOnly;
       return false;
     }
-    std::lock_guard<std::mutex> lock(state_mutex_);
     if (next == RunnerMode::kMotion || next == RunnerMode::kServe) {
       const auto reason = PlayAdmissionReasonLocked_();
       if (reason != RunnerActionReason::kNone) {
@@ -528,10 +555,13 @@ class PpRunnerControl {
     // A staged Ready/Serve survives only the WALK_STAND -> PD_STAND handoff.
     if (next != RunnerMode::kPdStand && next != RunnerMode::kWalkStand)
       stand_handoff_.store(static_cast<int>(RunnerAction::kNone));
+    if (next != RunnerMode::kPdStand && !IsLocomotionMode(next)) automatic_stand_arms_.store(false);
+    if (next != RunnerMode::kPdStand) rigid_stand_requested_.store(false);
     if (mode_.exchange(next, std::memory_order_acq_rel) != next) Touch_();
     return true;
   }
 
+ public:
   // Wire request: [schema=2, request_id, action_code, reserved=0].
   bool EnqueueFlatRequest(const std::vector<double>& values) {
     std::uint64_t request_id = 0;
@@ -545,7 +575,7 @@ class PpRunnerControl {
         IsExactFloatInteger(
             values[2], 1,
             static_cast<std::uint64_t>(
-                RunnerAction::kEnterWalkStand),
+                RunnerAction::kRestoreStandArms),
             &action_code);
     const bool valid =
         values.size() == kRunnerControlRequestSize &&
@@ -577,7 +607,7 @@ class PpRunnerControl {
         request.action == RunnerAction::kNone ||
         static_cast<int>(request.action) >
             static_cast<int>(
-                RunnerAction::kEnterWalkStand) ||
+                RunnerAction::kRestoreStandArms) ||
         (request.remote && !IsRemoteRunnerAction(request.action))) {
       RecordResult_(request, RunnerActionResult::kInvalidRequest,
                     RunnerActionReason::kMalformedRequest);
@@ -766,7 +796,7 @@ class PpRunnerControl {
   // ACCEPTED_PENDING/SERVE_PREPARE_REQUESTED, a second request while one
   // settles is REJECTED_WRONG_MODE/PD_STAND_REQUIRED.
   void StageFromWalkStand_(RunnerAction action, RunnerActionDecision& decision) {
-    if (StandHandoffPending()) {
+    if (StandHandoffPending() || RigidStandRequested()) {
       decision.result = RunnerActionResult::kRejectedWrongMode;
       decision.reason = RunnerActionReason::kPdStandRequired;
       return;
@@ -873,7 +903,49 @@ class PpRunnerControl {
         break;
       }
 
+      case RunnerAction::kRestoreStandArms: {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (command_fault_latched) reject_fault();
+        else if (!teleop_capable || (mode() != RunnerMode::kPdStand && !IsLocomotionMode(mode())) ||
+                 serve_active || StandHandoffPending() || (operator_required_ && (!operator_ui_fresh_ || !operator_computer_fresh_))) {
+          decision.result = RunnerActionResult::kRejectedWrongMode;
+          decision.reason = RunnerActionReason::kPdStandRequired;
+        } else {
+          const bool already = automatic_stand_arms_.exchange(true);
+          decision.result = already ? RunnerActionResult::kAlreadySet : RunnerActionResult::kApplied;
+          decision.reason = RunnerActionReason::kModeUnchanged;
+        }
+        break;
+      }
+      case RunnerAction::kEnterRigidPdStand: {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto source = mode();
+        if (command_fault_latched) {
+          reject_fault();
+        } else if (source == RunnerMode::kServe || serve_active) {
+          decision.result = RunnerActionResult::kRejectedServeActive;
+          decision.reason = RunnerActionReason::kServeOwnsCommand;
+        } else {
+          stand_handoff_.store(static_cast<int>(RunnerAction::kNone));
+          rigid_stand_requested_.store(true);
+          if (IsLocomotionMode(source)) {
+            teleop_stop_requested_.store(true);
+            decision.result = RunnerActionResult::kAcceptedPending;
+            decision.reason = RunnerActionReason::kTeleopStopRequested;
+          } else {
+            SetRuntimeModeLocked_(RunnerMode::kPdStand, false, nullptr);
+            decision.result = source == RunnerMode::kPdStand
+                ? RunnerActionResult::kAlreadySet : RunnerActionResult::kApplied;
+            decision.reason = source == RunnerMode::kPdStand
+                ? RunnerActionReason::kModeUnchanged : RunnerActionReason::kModeChanged;
+            decision.hold_reference = source != RunnerMode::kPdStand;
+          }
+        }
+        break;
+      }
+
       case RunnerAction::kEnterPdStand:
+        rigid_stand_requested_.store(false);
         if (current_mode == RunnerMode::kServe &&
             (serve_state == kServeFault || serve_state == kServeAborted)) {
           // The action worker cannot certify the current control sample.
@@ -1202,6 +1274,8 @@ class PpRunnerControl {
   // Guarded by state_mutex_; not operator action results.
   bool mocap_interrupted_{false};
   std::uint64_t mocap_stop_count_{0};
+  std::atomic<bool> automatic_stand_arms_{false};
+  std::atomic<bool> rigid_stand_requested_{false};
   std::atomic<bool> teleop_stop_requested_{false};
   std::atomic<int> stand_handoff_{0};
   std::atomic<bool> serve_prepare_pending_{false};

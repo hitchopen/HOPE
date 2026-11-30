@@ -1,4 +1,5 @@
 #include "hope_planner_cpp/planner_node.hpp"
+#include "hope_planner_cpp/return_spin/solution.hpp"
 #include "hope_planner_cpp/flight_packet_qos.hpp"
 #include "hope_planner_cpp/return_physics_parameters.hpp"
 #include "hope_planner_cpp/swing_side_support.hpp"
@@ -89,6 +90,10 @@ std::int64_t PlannerNode::wall_now_ns() noexcept {
 PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
     : rclcpp::Node("hope_planner", options) {
   const auto identity_path = declare_parameter<std::string>("wire_identity_state_file", "");
+  test_prediction_error_ = declare_parameter<std::vector<double>>(
+      "test_prediction_error", std::vector<double>{0.0, 0.0, 0.0});
+  if (test_prediction_error_.size() != 3) test_prediction_error_.assign(3, 0.0);
+  test_prediction_error_stream_ = declare_parameter<bool>("test_prediction_error_stream", false);
   if (!identity_path.empty()) {
     const auto range = reserve_wire_identity_range(identity_path,
         static_cast<std::uint64_t>(wall_now_ns() / 1000));
@@ -304,6 +309,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   spin_shadow_mode_name_ = spin_mode.second;
   declare_parameter<std::string>("ball_orientation_topic", "/ball/pose");
   spin_estimator_config_ = declare_spin_estimator_config(*this);
+  return_spin_v1_enabled_ = declare_parameter<bool>("return_spin_v1_enabled", false);
   future_contact_config_ = declare_future_contact_config(*this);
   estimator_config_.spin_enabled = future_contact_config_.magnus_enabled;
   estimator_config_.spin_min_coherence = future_contact_config_.min_coherence;
@@ -688,7 +694,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       "base_source_age_at_receipt_ms,base_receive_gap_ms,base_source_gap_ms,"
       "base_received_total,base_invalid_total,base_max_receive_gap_ms,pose_age_limit_ms,"
       "target_turn_evaluations_total,base_receipt_stale_rejections_total,base_source_stale_rejections_total,"
-      "target_turn_reject_stale_pose,base_pose_age_exceeded_commands_total,session_home_epoch,plane_mode,plane_reference_x,plane_world_x,plane_selection_reason,hit_speed_scale,flight_time_requested_s,return_flight_time_s");
+      "target_turn_reject_stale_pose,base_pose_age_exceeded_commands_total,session_home_epoch,plane_mode,plane_reference_x,plane_world_x,plane_selection_reason,hit_speed_scale,flight_time_requested_s,return_flight_time_s,return_spin_v1_mode,target_omega_x_rad_s,target_omega_y_rad_s,target_omega_z_rad_s,return_spin_observe_ms");
   std::string flight_packet_audit_path = declare_parameter<std::string>(
       "flight_packet_audit_csv_path", "");
   if (flight_packet_audit_path.empty() && !debug_path.empty()) {
@@ -1072,6 +1078,17 @@ void PlannerNode::flight_packet_callback(
         ns_to_seconds(message->net_cross_exposure_unix_ns);
     snapshot.one_shot.commit_source_time_s =
         ns_to_seconds(message->commit_exposure_unix_ns);
+    if (message->first_bounce_spin_valid) {
+      snapshot.carried_spin.valid = true;
+      snapshot.carried_spin.omega_rad_s = Vec3(
+          message->first_bounce_spin_rad_s.x, message->first_bounce_spin_rad_s.y,
+          message->first_bounce_spin_rad_s.z);
+      if (message->first_bounce_exposure_unix_ns > 0)
+        snapshot.carried_spin.bounce_source_time_s =
+            ns_to_seconds(message->first_bounce_exposure_unix_ns);
+      snapshot.carried_spin.flight_only = message->first_bounce_exposure_unix_ns == -1;  // flight_spin.hpp
+      snapshot.carried_spin.own_bounce = message->first_bounce_exposure_unix_ns == -2;   // own_bounce_spin.hpp
+    }
     snapshot.packet.present = true;
     snapshot.packet.session_id = message->session_id;
     snapshot.packet.producer_instance_id = message->producer_instance_id;
@@ -1404,6 +1421,8 @@ void PlannerNode::solver_loop() noexcept {
         std::numeric_limits<double>::quiet_NaN();
     std::string pending_segment_boundary_reason = "none";
     FlightPacketMetadata pending_flight_packet;
+    rotation_track::ContinuousSpin packet_observation;
+    CarriedSpin pending_carried_spin;  // of the packet being solved
     while (!stop_requested_.load(std::memory_order_acquire)) {
       {
         std::unique_lock<std::mutex> lock(wake_mutex_);
@@ -1436,6 +1455,17 @@ void PlannerNode::solver_loop() noexcept {
             estimator_->push(snapshot.samples[i]);
             spin_estimator_->push(snapshot.samples[i]);
           }
+          // The packet is the flight after the bounce on our half, with the spin
+          // that bounce left the ball with (own_bounce_spin.hpp).
+          if (snapshot.carried_spin.valid && snapshot.carried_spin.own_bounce)
+            estimator_->set_free_flight_spin(snapshot.carried_spin.omega_rad_s);
+          solve_spin_observe_ms_ = 0.;
+          if (return_spin_v1_enabled_ && flight_packet_input_enabled_ &&
+              future_contact_config_.spin_enabled && !question_fixture_enabled_) {
+            const auto begin = steady_now_ns();
+            packet_observation = return_spin::observe(snapshot.samples.data(), snapshot.sample_count);
+            solve_spin_observe_ms_ = (steady_now_ns() - begin) * 1e-6;
+          }
           latest_sample = *snapshot.latest_sample();
           consumed_now = snapshot.sample_count;
           pending_input_samples = snapshot.sample_count;
@@ -1452,6 +1482,7 @@ void PlannerNode::solver_loop() noexcept {
               snapshot.previous_segment_last_source_time_s;
           pending_segment_boundary_reason = snapshot.segment_boundary_reason;
           pending_flight_packet = snapshot.packet;
+          pending_carried_spin = snapshot.carried_spin;
         }
       } else {
         BallSample sample;
@@ -1539,9 +1570,36 @@ void PlannerNode::solver_loop() noexcept {
           : predictor_.get();
       if (state.valid && (racket_flat_schema_ != 4 || solve_home_valid_)) {
         strike = post_net_one_shot_enabled_
-            ? future_contact_predictor_->predict(state, active_x_hit(), spin_shadow.spin)
+            ? future_contact_predictor_->predict(state, active_x_hit(), spin_shadow.spin,
+                                                 pending_carried_spin)
             : control_predictor->predict_with_spin(state, active_x_hit(), Vec3::Zero(),
                                                   SpinPhysicsMode::kVenueGripBounce);
+        if (strike.valid && (test_prediction_error_[0] > 0.0 || test_prediction_error_[1] > 0.0 ||
+                             test_prediction_error_[2] > 0.0)) {
+          // TEST ONLY: see planner_node.hpp. The same draw for every revision of an epoch; with a
+          // stream the error shrinks towards the strike as the real one does.
+          const double horizon = std::clamp(
+              strike.strike_source_time_s - latest_sample.source_time_s, 0.0, 0.6);
+          const double factor = test_prediction_error_stream_
+              ? 0.1 + 0.9 * std::min(horizon, 0.45) / 0.35
+              : 0.3 + 0.7 * horizon / 0.40;
+          const auto unit = [](std::uint64_t x) {
+            x += 0x9e3779b97f4a7c15ULL;
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            x ^= x >> 31;
+            return (static_cast<double>(x >> 11) + 0.5) / 9007199254740992.0;
+          };
+          const auto gauss = [&](int axis) {
+            const std::uint64_t key = pending_snapshot_epoch * 6364136223846793005ULL +
+                static_cast<std::uint64_t>(axis + 7) * 0x2545f4914f6cdd1dULL;
+            return std::sqrt(-2.0 * std::log(unit(key))) *
+                std::cos(6.283185307179586 * unit(key ^ 0x5851f42d4c957f2dULL));
+          };
+          strike.strike_source_time_s += factor * test_prediction_error_[0] * gauss(0);
+          strike.ball_position.y() += factor * test_prediction_error_[1] * gauss(1);
+          strike.ball_position.z() += factor * test_prediction_error_[2] * gauss(2);
+        }
         if (strike.valid) {
           const BaseSnapshot base = base_snapshot();
           swing_sign = select_swing_sign(
@@ -1559,7 +1617,8 @@ void PlannerNode::solver_loop() noexcept {
           if (swing_sign < 0.0 && x_hit_bh_delta_ != 0.0) {
             strike = post_net_one_shot_enabled_
                 ? future_contact_predictor_->predict(
-                    state, active_x_hit() + x_hit_bh_delta_, spin_shadow.spin)
+                    state, active_x_hit() + x_hit_bh_delta_, spin_shadow.spin,
+                    pending_carried_spin)
                 : control_predictor->predict_with_spin(
                     state, active_x_hit() + x_hit_bh_delta_, Vec3::Zero(),
                     SpinPhysicsMode::kVenueGripBounce);
@@ -1603,8 +1662,22 @@ void PlannerNode::solver_loop() noexcept {
       if (std::isfinite(flight_time_override)) flight_time = flight_time_override;
       solve_flight_time_s_ = flight_time;
       const auto stage3_start = steady_now_ns();
-      RacketCommand command =
-          target_planner_->plan(strike, target_land, flight_time);
+      StrikeTarget return_target = strike;
+      solve_return_spin_mode_ = 0;
+      if (return_spin_v1_enabled_ && flight_packet_input_enabled_ &&
+          future_contact_config_.spin_enabled && !question_fixture_enabled_ && strike.valid) {
+        const auto input = return_spin::inputs(strike, state, *future_contact_predictor_,
+            pending_carried_spin, packet_observation, latest_sample.source_time_s);
+        return_target = return_spin::effective_target(strike, input);
+        if (input.in_domain) solve_return_spin_mode_ = input.has_observation ? 2 : 1;
+      }
+      RacketCommand command = target_planner_->plan(return_target, target_land, flight_time);
+      if (!command.valid && solve_return_spin_mode_ != 0) {
+        command = target_planner_->plan(strike, target_land, flight_time);
+        return_target = strike;
+        solve_return_spin_mode_ = 3;
+      }
+      solve_effective_spin_ = return_target.ball_spin_rad_s;
       if (question_fixture_enabled_) {
         auto& fixture_audit = audit.question_fixture;
         fixture_audit.active = true;
@@ -1701,6 +1774,7 @@ void PlannerNode::solver_loop() noexcept {
           std::numeric_limits<double>::quiet_NaN();
       pending_segment_boundary_reason = "none";
       pending_flight_packet = FlightPacketMetadata{};
+      pending_carried_spin = CarriedSpin{};
     }
   } catch (const std::exception& exception) {
     RCLCPP_ERROR(get_logger(), "planner solver thread stopped: %s", exception.what());
@@ -1871,8 +1945,13 @@ void PlannerNode::publish_solve(
         wire_valid = false;
       }
     }
+    // A streaming packetizer sends several packets per trajectory epoch: they are revisions of
+    // one physical flight. With one packet per epoch (the default) every packet is a new flight.
+    const bool new_physical_flight = racket_flat_schema_ == 4 && post_net_one_shot_enabled_ &&
+        (audit.trajectory_epoch == 0 || audit.trajectory_epoch != last_wire_epoch_);
     const auto identity = schema2_packer_.next_identity(
-        wire_valid, solve_finished_steady_ns, racket_flat_schema_ == 4 && post_net_one_shot_enabled_);
+        wire_valid, solve_finished_steady_ns, new_physical_flight);
+    if (wire_valid) last_wire_epoch_ = audit.trajectory_epoch;
     if (wire_valid && racket_flat_schema_ == 3) {
       if (identity.flight_id != reach_permission_flight_id_) {
         reach_permission_latched_ = candidate_permission;
@@ -2163,7 +2242,10 @@ void PlannerNode::publish_solve(
           << ',' << (racket_flat_schema_ == 4 ? solve_home_.epoch : 0)
           << ',' << plane_mode_name(solve_plane_.mode) << ',' << solve_plane_.reference_x
           << ',' << solve_plane_.plane_x << ',' << solve_plane_.reason
-          << ',' << hit_speed_scale << ',' << solve_flight_time_s_ << ',' << command.return_flight_time_s;
+          << ',' << hit_speed_scale << ',' << solve_flight_time_s_ << ',' << command.return_flight_time_s
+          << ',' << solve_return_spin_mode_ << ',' << solve_effective_spin_.x()
+          << ',' << solve_effective_spin_.y() << ',' << solve_effective_spin_.z()
+          << ',' << solve_spin_observe_ms_;
       audit_logger_->enqueue(row.str());
     }
   } catch (...) {

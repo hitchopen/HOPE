@@ -15,6 +15,7 @@ from pp_fixed_home_profile import planner_profile
 from prepare_model12000_bundle import architecture, digest, restore_hardware_runtime, write
 
 CSV_NAMES = {
+    'model400center3': 'v23-400-center3.csv',
     'model400': 'v23-400.csv',
     'model15200body': 'v23-15200-body.csv',
     'model14200': 'v23-14200.csv',

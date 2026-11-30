@@ -87,7 +87,7 @@ TEST(PpDockController, HysteresisVerifyRetryTimeoutAndMocap) {
   PpDockController dock(cfg);
   const auto target = Pose(cfg.target_x, cfg.target_y, cfg.target_yaw);
   dock.Begin(0.0);
-  EXPECT_EQ(dock.Update(0.0, target, false, false, false).phase, DockPhase::kSettle);
+  EXPECT_EQ(dock.Update(0.0, target, false, true, true).phase, DockPhase::kSettle);
   EXPECT_EQ(dock.Update(0.1, Pose(cfg.target_x + 0.04, cfg.target_y, 0.0), false, true, true).phase,
             DockPhase::kSettle);
   EXPECT_EQ(dock.Update(0.2, Pose(cfg.target_x + 0.06, cfg.target_y, 0.0), false, true, true).phase,
@@ -97,7 +97,8 @@ TEST(PpDockController, HysteresisVerifyRetryTimeoutAndMocap) {
   verify.Begin(0.0);
   verify.Update(0.0, target, false, true, true);
   verify.Update(0.0, target, false, true, true);
-  const auto checked = verify.Update(0.25, target, false, true, true);
+  EXPECT_EQ(verify.Update(0.25, target, false, true, true).result, DockResult::kRunning);
+  const auto checked = verify.Update(0.95, target, false, true, true);
   EXPECT_EQ(checked.phase, DockPhase::kDone);
   EXPECT_EQ(checked.result, DockResult::kDone);
 
@@ -108,14 +109,14 @@ TEST(PpDockController, HysteresisVerifyRetryTimeoutAndMocap) {
   auto FailOnce = [&](double settle_time) {
     retries.Update(settle_time, target, false, true, true);
     retries.Update(settle_time, drifted, false, true, true);
-    return retries.Update(settle_time + 0.25, drifted, false, true, true);
+    return retries.Update(settle_time + 1.8, drifted, false, true, true);
   };
   auto again = FailOnce(0.25);
   EXPECT_EQ(again.phase, DockPhase::kAlign);
   EXPECT_EQ(again.attempt, 1);
-  again = FailOnce(1.0);
+  again = FailOnce(2.5);
   EXPECT_EQ(again.attempt, 2);
-  again = FailOnce(2.0);
+  again = FailOnce(4.5);
   EXPECT_EQ(again.phase, DockPhase::kFailed);
   EXPECT_EQ(again.reason, DockReason::kAttemptsExhausted);
 
@@ -155,6 +156,177 @@ TEST(PpDockController, AcceptsTwoMetreFullTurnAndRejectsPastThreeMetres) {
   EXPECT_EQ(too_far.phase, DockPhase::kFailed);
   EXPECT_EQ(too_far.reason, DockReason::kStartTooFar);
   EXPECT_TRUE(too_far.velocity.isZero());
+}
+
+TEST(PpDockController, NearGoalDrivesThroughToleranceAndBoostsOnlyWhenProgressStalls) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.capture_position_m = 0.02;
+  cfg.position_tolerance_m = 0.05;
+  cfg.reopen_position_m = 0.15;
+  for (double sign : {-1.0, 1.0}) {
+    PpDockController dock(cfg);
+    dock.Begin(0.0);
+    for (int tick = 0; tick <= 1200; ++tick) {
+      const double t = 0.002 * tick;
+      const auto pose = Pose(cfg.target_x + sign * 0.043, cfg.target_y, 0.0);
+      const auto out = dock.Update(t, pose, false, false, false, std::fmod(t, 1.0));
+      ASSERT_EQ(out.phase, DockPhase::kAlign);
+      ASSERT_LT(sign * out.velocity.x(), 0.0);
+      ASSERT_LE(std::abs(out.velocity.x()), std::max(cfg.forward_m_s, cfg.backward_m_s));
+      if (t < 1.0) EXPECT_NEAR(std::abs(out.velocity.x()), cfg.min_linear_m_s, 1e-8);
+      if (t > 2.1) EXPECT_GT(std::abs(out.velocity.x()), cfg.min_linear_m_s);
+    }
+    dock.Begin(3.0);
+    EXPECT_NEAR(std::abs(dock.Update(3.0, Pose(cfg.target_x + sign * 0.043, cfg.target_y, 0.0),
+                                    false, false, false, 0.12).velocity.x()), cfg.min_linear_m_s, 1e-8);
+  }
+}
+
+TEST(PpDockController, BrakesAtRepeatableGaitPhaseAndVerifiesRawQuietPose) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.capture_position_m = 0.02;
+  cfg.position_tolerance_m = 0.05;
+  cfg.reopen_position_m = 0.15;
+  PpDockController dock(cfg);
+  dock.Begin(0.0);
+  const auto center = Pose(cfg.target_x, cfg.target_y, cfg.target_yaw);
+  for (int tick = 0; tick < 550; ++tick) {
+    const double t = 0.002 * tick;
+    const auto pose = Pose(cfg.target_x + 0.008 * std::sin(6.28 * t), cfg.target_y, 0.0);
+    ASSERT_EQ(dock.Update(t, pose, false, false, false, 0.75).phase, DockPhase::kAlign);
+  }
+  const auto brake = dock.Update(1.1, center, false, false, false, 0.12);
+  EXPECT_EQ(brake.phase, DockPhase::kSettle);
+  EXPECT_TRUE(brake.velocity.isZero());
+  dock.Update(1.2, center, false, true, true, 0.5);
+  dock.Update(1.9, center, false, true, false, 0.5); // A fresh quiet interval is required.
+  dock.Update(2.0, center, false, true, true, 0.5);
+  EXPECT_EQ(dock.Update(2.1, center, false, true, true, 0.5).result, DockResult::kRunning);
+  EXPECT_EQ(dock.Update(2.95, center, false, true, true, 0.5).result, DockResult::kDone);
+}
+
+TEST(PpDockController, CorrectsMeasuredLandingAndResetsItOnNewRequest) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.capture_position_m = 0.02;
+  cfg.position_tolerance_m = 0.05;
+  cfg.reopen_position_m = 0.15;
+  PpDockController dock(cfg);
+  dock.Begin(0.0);
+  const auto center = Pose(cfg.target_x, cfg.target_y, 0.0);
+  const auto landed = Pose(cfg.target_x + 0.044, cfg.target_y, 0.0);
+  for (int i = 0; i < 500; ++i) dock.Update(i * 0.002, center, false, false, false, 0.7);
+  ASSERT_EQ(dock.Update(1.0, center, false, false, false, 0.12).phase, DockPhase::kSettle);
+  dock.Update(1.2, landed, false, true, true, 0.5);
+  // First in-band landing is near its outer edge; use it to correct one more step.
+  ASSERT_EQ(dock.Update(3.15, landed, false, true, true, 0.5).phase, DockPhase::kAlign);
+  for (int i = 0; i < 500; ++i) dock.Update(3.2 + i * 0.002, center, false, false, false, 0.7);
+  const auto adjusted = dock.Update(4.2, center, false, false, false, 0.12);
+  EXPECT_EQ(adjusted.phase, DockPhase::kAlign);
+  EXPECT_LT(adjusted.velocity.x(), 0.0);
+  dock.Begin(5.0);
+  EXPECT_EQ(dock.Update(5.0, center, false, true, true, 0.5).phase, DockPhase::kSettle);
+}
+
+TEST(PpDockController, LeavingToleranceDuringVerificationNeverSucceedsOnTheNextQuietSample) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.position_tolerance_m = 0.05;
+  cfg.reopen_position_m = 0.15;
+  cfg.max_attempts = 1;
+  PpDockController dock(cfg);
+  dock.Begin(0.0);
+  const auto center = Pose(cfg.target_x, cfg.target_y, 0.0);
+  ASSERT_EQ(dock.Update(0., center, false, true, true).phase, DockPhase::kSettle);
+  dock.Update(0.01, center, false, true, true);
+  dock.Update(0.05, Pose(cfg.target_x + 0.065, cfg.target_y, 0.0), false, true, true);
+  const auto recovered = dock.Update(0.4, center, false, true, true);
+  EXPECT_EQ(recovered.result, DockResult::kRunning);
+  EXPECT_TRUE(recovered.velocity.isZero());
+  EXPECT_EQ(dock.Update(1.2, center, false, true, true).result, DockResult::kRunning);
+  EXPECT_EQ(dock.Update(1.31, center, false, true, true).result, DockResult::kDone);
+}
+
+TEST(PpDockController, LeavesMeasuredRoomForTheStandHandoff) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.max_attempts = 1;
+  PpDockController dock(cfg);
+  dock.Begin(0.0);
+  const auto center = Pose(cfg.target_x, cfg.target_y, 0.0);
+  const auto edge = Pose(cfg.target_x + 0.029, cfg.target_y, 0.0);
+  ASSERT_EQ(dock.Update(0.0, center, false, true, true).phase, DockPhase::kSettle);
+  dock.Update(0.1, edge, false, true, true);
+  EXPECT_EQ(dock.Update(0.5, edge, false, true, true).result, DockResult::kRunning);
+  EXPECT_EQ(dock.Update(1.8, edge, false, true, true).reason, DockReason::kAttemptsExhausted);
+}
+
+TEST(PpDockController, MeasuresTravelBetweenStancesAndResetsLearnedBias) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.reopen_position_m = 0.15;
+  cfg.position_tolerance_m = cfg.capture_position_m = 0.02;
+  for (const double sign : {-1.0, 1.0}) {
+    PpDockController dock(cfg);
+    const auto stuck = Pose(cfg.target_x - sign * 0.07, cfg.target_y, 0.0);
+    dock.Begin(0.0);
+    const double first = dock.Update(0.0, stuck, false, true, true, 0.5).velocity.x();
+    ASSERT_GT(first * sign, 0.0);
+    for (int tick = 1; tick < 375; ++tick) {
+      const auto walking = dock.Update(tick * 0.002, stuck, false, false, false, 0.4);
+      ASSERT_NEAR(walking.velocity.x(), first, 1e-9);
+    }
+    auto stopped = dock.Update(0.75, stuck, false, false, false, 0.4);
+    ASSERT_EQ(stopped.phase, DockPhase::kSettle);
+    ASSERT_TRUE(stopped.velocity.isZero());
+    dock.Update(1.0, stuck, false, true, true, 0.5);
+    ASSERT_EQ(dock.Update(2.8, stuck, false, true, true, 0.5).attempt, 1);
+    const double second = dock.Update(2.802, stuck, false, true, true, 0.5).velocity.x();
+    EXPECT_GT(sign * second, sign * first);
+    EXPECT_LE(std::abs(second), sign > 0 ? cfg.forward_m_s : cfg.backward_m_s);
+    dock.Begin(10.0);
+    EXPECT_NEAR(dock.Update(10.0, stuck, false, true, true, 0.5).velocity.x(), first, 1e-9);
+    dock.RequestStop();
+    EXPECT_TRUE(dock.Update(10.1, stuck, false, false, false, 0.6).velocity.isZero());
+  }
+}
+
+TEST(PpDockController, StalledWalkStopsToMeasureInsteadOfSteppingUntilTimeout) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.position_tolerance_m = cfg.capture_position_m = 0.02;
+  cfg.reopen_position_m = 0.15;
+  PpDockController dock(cfg);
+  dock.Begin(0.0);
+  bool measured = false;
+  for (int i = 0; i < 4000; ++i) {
+    const double t = i * 0.002;
+    const double phase = std::fmod(t, 1.0);
+    const auto sway = Pose(cfg.target_x + 0.06, cfg.target_y + 0.025 * std::sin(2 * M_PI * phase), 0);
+    const auto out = dock.Update(t, sway, false, false, false, phase);
+    if (out.phase == DockPhase::kSettle) {
+      EXPECT_GT(t, 2.0);
+      EXPECT_TRUE(out.velocity.isZero());
+      EXPECT_EQ(out.result, DockResult::kRunning);
+      measured = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(measured);
+}
+
+TEST(PpDockController, InvalidMeasurementDuringCorrectionFailsClosed) {
+  using namespace a3_pingpong;
+  auto cfg = TestConfig();
+  cfg.reopen_position_m = 0.15;
+  PpDockController dock(cfg);
+  dock.Begin(0.0);
+  dock.Update(0.0, Pose(cfg.target_x + 0.07, cfg.target_y, 0.0), false, true, true, 0.5);
+  const auto stopped = dock.Update(0.002, Pose(std::nan(""), cfg.target_y, 0.0), false, false, false, 0.5);
+  EXPECT_EQ(stopped.reason, DockReason::kMocapInvalid);
+  EXPECT_TRUE(stopped.velocity.isZero());
 }
 
 TEST(PpDockController, StopAndYamlDefaults) {

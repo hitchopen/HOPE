@@ -26,7 +26,7 @@ class PpTeleopEntry {
   }
   bool active() const { return active_; }
   robot_io::RobotCommand Step(double elapsed, const robot_io::RobotState& state,
-                             PpHumanLikePolicy& actor, const Eigen::Vector3d& velocity) {
+                             PpHumanLikePolicy& actor, const Eigen::Vector3d& velocity, bool navigation = false) {
     if (!started_) {
       actor.Reset(state, source_);
       auto target = actor.Step(state, Eigen::Vector3d::Zero());
@@ -36,7 +36,7 @@ class PpTeleopEntry {
       start_s_ = elapsed;
       return source_;
     }
-    auto command = actor.Step(state, active_ ? Eigen::Vector3d::Zero() : velocity);
+    auto command = actor.Step(state, active_ ? Eigen::Vector3d::Zero() : velocity, navigation && !active_);
     auto arms = command;
     support_.Apply(elapsed - start_s_, command);
     arms_.Apply(elapsed - start_s_, arms);

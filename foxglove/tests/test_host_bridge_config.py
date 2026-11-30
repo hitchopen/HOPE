@@ -14,8 +14,9 @@ def test_host_endpoint_preserves_exact_control_boundary():
     original = yaml.safe_load(source)['/**']['ros__parameters']
     params = module.host_config(source)['/**']['ros__parameters']
     assert params['address'] == '127.0.0.1' and params['port'] == 8767
-    for key in ['service_whitelist', 'client_topic_whitelist', 'param_whitelist', 'capabilities']:
+    for key in ['service_whitelist', 'param_whitelist', 'capabilities']:
         assert params[key] == original[key]
+    assert params['client_topic_whitelist'] == original['client_topic_whitelist'] + ['^/hope/operator/keyboard_walk$']
     assert '^/hope/live/.*' in params['topic_whitelist']
     assert 'display_subscription_nice' not in params
     assert 'display_ball_marker_hz' not in params

@@ -256,8 +256,24 @@ def laptop_status(config, run=subprocess.run):
     return laptop_matches(config, json.loads(r.stdout))
 
 
+def policy_catalog_digests(path=ROOT / 'policy-models' / 'catalog.json'):
+    """Display metadata for the bundles managed by the lifecycle supervisor."""
+    try:
+        catalog = json.loads(path.read_text())
+        if catalog.get('version') != 1 or not isinstance(catalog.get('models'), dict):
+            return {}
+        return {name: entry['policy_sha256'] for name, entry in catalog['models'].items()
+                if isinstance(entry, dict) and isinstance(entry.get('policy_sha256'), str)
+                and re.fullmatch('[0-9a-f]{64}', entry['policy_sha256'])}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def audit(config, run=subprocess.run):
     services = [service_status(unit, config, run) for unit in UNITS]
+    for service in services:
+        if service['service'] == 'hope-lifecycle-supervisor.service' and service['matches']:
+            service['policy_digests'] = policy_catalog_digests()
     try:
         laptop = laptop_status(config, run) if config.revision > 0 else {'matches': False, 'error': 'Configuration not saved'}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:

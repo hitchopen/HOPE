@@ -1021,6 +1021,8 @@ preflight_mdu() {
 }
 
 refresh_laptop_display() {
+  # The field VM watcher reloads the atomic receipt and owns both children.
+  [[ "${HOPE_FIELD_DISPLAY:-}" != 1 ]] || return 0
   # These optional Host services read the same runtime receipt at startup.
   # Refresh them when reconnect writes a new robot/session; do not gate mocap
   # on visualization being installed or on a Linux user service manager.
@@ -1053,6 +1055,7 @@ write_laptop_runtime() {
     printf '# Generated from HDU lifecycle config; edit through Foxglove only.\n'
     printf 'HOPE_LIFECYCLE_LAPTOP_IP=%q\n' "$LAPTOP_WIFI_IP"
     printf 'HOPE_LIFECYCLE_MDU_IP=%q\n' "$MDU_INTERNAL_IP"
+    printf 'HOPE_PACKETIZER_PROFILE=%q\n' "${HOPE_PACKETIZER_PROFILE:-default}"
     printf 'HOPE_LIFECYCLE_SESSION_ID=%q\n' "$SESSION_ID"
     printf 'HOPE_LIFECYCLE_HDU_IP=%q\n' "$HDU_WIFI_IP"
     printf 'HOPE_LIFECYCLE_MACHINE_ID=%q\n' "${HOPE_LIFECYCLE_MACHINE_ID:-}"
@@ -1210,6 +1213,7 @@ start_laptop() {
   start_tmux "$LAPTOP_SESSION" /usr/bin/env \
     "HOPE_LIFECYCLE_MACHINE_ID=${HOPE_LIFECYCLE_MACHINE_ID:-}" \
     "HOPE_VRPN_WORLD_FRAME_CONFIRMED=${HOPE_VRPN_WORLD_FRAME_CONFIRMED:-false}" \
+    "HOPE_PACKETIZER_PROFILE=${HOPE_PACKETIZER_PROFILE:-default}" \
     "$SELF" _run-laptop \
     "$SESSION_ID" "$LAPTOP_WIFI_IP" "$HDU_WIFI_IP" \
     "$MDU_INTERNAL_IP" "$MOTIVE_IP" "$TABLE_SIDE" "$FIELD_MODE" "$SERVE_CSV_SHA" "$GRIPPER_PROFILE" \
@@ -1549,6 +1553,10 @@ run_runner() {
     printf 'receive_only=true\n' > "$session_dir/receive_only.txt"
   fi
   local -a field_runner_args=(--planner --shared-session-home)
+  if [[ "$MDU_DEPLOY" == /agibot/a3_deploy_model23700_mobile ]]; then
+    [[ "$FIELD_MODE" == OPTITRACK && ${#serve_runner_args[@]} == 0 ]] || die RUNNER MOBILE_RECEIVE_ONLY
+    field_runner_args=(--planner --no-stay-if-reachable)
+  fi
   if [[ "$FIELD_MODE" == KERNEL ]]; then
     field_runner_args=(--kernel-mode)
   fi
@@ -1913,6 +1921,9 @@ collect_logs() {
   local mdu_remote="/tmp/hope_real/$SESSION_ID/mdu"
   local hdu_present=0 mdu_present=0 check_rc
   mkdir -p "$root/hdu" "$root/mdu"
+  local collect_lock
+  exec {collect_lock}>"$root/.collect.lock"
+  flock -x "$collect_lock"
 
   # A managed-stack preflight rejection can require STOP recovery before the
   # new session reaches prepare-{laptop,hdu,mdu}. In that case the remote log
@@ -1976,6 +1987,18 @@ collect_logs() {
     attempt_name="$(basename "$status_path" .status)"
     cp "$status_path" "$root/mdu/real/$attempt_name/x_hit.status" 2>/dev/null || true
   done
+  if ((hdu_present && mdu_present)); then
+    # Free only closed recording payloads with a verified laptop copy. A
+    # cleanup failure leaves Collect successful and can be retried separately.
+    if python3 "$(dirname "$SELF")/hope_collect_cleanup.py" local "$SESSION_ID" "$root" \
+        "$ROBOT_USER@$HDU_WIFI_IP" "$ROBOT_USER@$MDU_INTERNAL_IP"; then
+      printf 'mdu_cleanup=verified\n' >> "$root/collection_status.txt"
+    else
+      printf 'mdu_cleanup=pending\n' >> "$root/collection_status.txt"
+      emit COLLECT WARNING MDU_CLEANUP_PENDING
+      printf 'MDU cleanup incomplete; local collection is available. See cleanup details above.\n' >&2
+    fi
+  fi
   case "$((hdu_present + mdu_present))" in
     0) emit COLLECT COMPLETE NO_REMOTE_SESSION_LOGS ;;
     1) emit COLLECT COMPLETE PARTIAL_LOGS_COLLECTED ;;

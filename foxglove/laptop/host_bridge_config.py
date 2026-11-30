@@ -10,6 +10,9 @@ def host_config(control):
     params = config['/**']['ros__parameters']
     params['address'] = '127.0.0.1'
     params['port'] = 8767
+    # Only the loopback operator endpoint accepts this bounded key intent.
+    if '^/hope/operator/keyboard_walk$' not in params['client_topic_whitelist']:
+        params['client_topic_whitelist'].append('^/hope/operator/keyboard_walk$')
     topics = params['topic_whitelist']
     if '^/hope/live/.*' not in topics:
         topics.insert(0, '^/hope/live/.*')

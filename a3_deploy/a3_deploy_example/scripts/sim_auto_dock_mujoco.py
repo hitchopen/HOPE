@@ -35,7 +35,7 @@ from runner_sim_profile import apply_hope_contact_profile
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_POLICY = REPO / "a3_deploy/a3_deploy_example/assets/a3_runtime/teleop_humanlike"
 DEFAULT_DOCK = REPO / "a3_deploy/a3_deploy_example/assets/a3_runtime/dock/dock.yaml"
-DEFAULT_LIBRARY = Path("/tmp/hope_runner_transition_probe.so")
+DEFAULT_LIBRARY = Path("/tmp/hope_runner_phase_dock_probe_v3.so")
 REASONS = {
     0: "none",
     1: "timeout",
@@ -104,7 +104,7 @@ def _library(path: Path):
     lib.humanlike_create.restype = ctypes.c_void_p
     lib.humanlike_destroy.argtypes = [ctypes.c_void_p]
     lib.humanlike_step.argtypes = [ctypes.c_void_p, ptr, ptr, ptr]
-    lib.probe_create_locomotion.restype = ctypes.c_void_p
+    lib.probe_create_transitions.restype = ctypes.c_void_p
     lib.probe_destroy.argtypes = [ctypes.c_void_p]
     lib.probe_teleop_begin.argtypes = [ctypes.c_void_p, ptr, ptr]
     lib.probe_teleop_begin.restype = None
@@ -117,10 +117,11 @@ def _library(path: Path):
     lib.dock_destroy.restype = None
     lib.dock_begin.argtypes = [ctypes.c_void_p, ctypes.c_double]
     lib.dock_begin.restype = None
-    lib.dock_update.argtypes = [
-        ctypes.c_void_p, ctypes.c_double, ptr, ctypes.c_int, ctypes.c_int, ctypes.c_int, ptr
+    lib.dock_control_step.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double, ctypes.c_double,
+        ptr, ptr, ptr, ptr,
     ]
-    lib.dock_update.restype = None
+    lib.dock_control_step.restype = ctypes.c_int
     return lib
 
 
@@ -279,27 +280,17 @@ def run_trial(args, lib, model, data, bindings, stand, policy, probe, dock, rng,
         lib.dock_begin(dock, float(data.time))
         dock_started = float(data.time)
         out = np.zeros(12, dtype=np.float64)
-        velocity = np.zeros(3, dtype=np.float64)
         active = 1
         while float(data.time) - dock_started <= args.timeout + 2.5:
             now = float(data.time)
             state = _state(model, data, bindings, pelvis)
             packet = mocap(now)
-            settled = 0
-            if active:
-                active = lib.probe_teleop_step(probe, policy, now - dock_started, state, velocity, cmd)
-                if active < 0:
-                    raise RuntimeError("teleop entry step failed")
-            else:
-                settled = lib.humanlike_step(policy, state, velocity, cmd)
-                if settled < 0:
-                    raise RuntimeError("walking policy rejected the state")
-            quiet = int(np.max(np.abs(state[31:62])) < 0.5 and np.linalg.norm(state[66:69]) < 0.15)
-            lib.dock_update(dock, now, packet, int(active > 0), int(settled == 1), quiet, out)
+            active = lib.dock_control_step(dock, probe, policy, now, now - dock_started, packet, state, cmd, out)
+            if active < 0:
+                raise RuntimeError("native dock step failed")
             attempts = int(out[4])
             result = RESULTS.get(int(out[10]), "unknown")
             reason = REASONS.get(int(out[11]), "unknown")
-            velocity[:] = 0.0 if active or result in ("done", "failed") else out[:3]
             _apply(model, data, cmd, bindings)
             paint(float(data.time))
             if fallen():
@@ -310,15 +301,11 @@ def run_trial(args, lib, model, data, bindings, stand, policy, probe, dock, rng,
                 terminal = out.copy()
                 break
         if not fell and finished is not None:
-            if lib.probe_begin(probe, cmd, stand, 0.5) != 0:
-                raise RuntimeError("stand exit blend failed")
             exit_at = float(data.time)
+            hold = np.zeros(3, dtype=np.float64)
             while float(data.time) - exit_at < 2.5:
-                if float(data.time) - exit_at <= 0.5:
-                    if lib.probe_apply(probe, float(data.time) - exit_at, cmd) != 0:
-                        raise RuntimeError("stand exit blend apply failed")
-                else:
-                    cmd = stand.copy()
+                if lib.humanlike_step(policy, _state(model, data, bindings, pelvis), hold, cmd) < 0:
+                    raise RuntimeError("HumanLike stand after docking failed")
                 _apply(model, data, cmd, bindings)
                 paint(float(data.time))
                 if fallen():
@@ -386,7 +373,7 @@ def main() -> int:
     stand_q, kp, kd = sim._official_stand_vectors()
     stand = np.array([stand_q, np.zeros(31), np.zeros(31), kp, kd], dtype=np.float64)
     policy = lib.humanlike_create(str(args.policy_dir.resolve()).encode())
-    probe = lib.probe_create_locomotion()
+    probe = lib.probe_create_transitions()
     dock = lib.dock_create(str(args.dock_config.resolve()).encode())
     if not policy or not probe or not dock:
         raise RuntimeError(

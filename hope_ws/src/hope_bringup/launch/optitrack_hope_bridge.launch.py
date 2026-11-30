@@ -80,6 +80,18 @@ def validate_mocap_interface(context):
 def generate_launch_description():
     # Written by the stopped-only Foxglove ball selector; late override wins.
     ball_profile = Path.home() / ".config/hope-foxglove/ball_physics.json"
+    mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.08}] if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model23700" else []
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model54000":
+        mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.0}]
+    feature_remappings = []
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model137000":
+        feature_remappings = [
+            ("/hope/planner/ft89_features" + suffix, "/hope/planner/ft48_features" + suffix)
+            for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin")
+        ]
+        mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft48_137000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / "ft48-controls" / "mask")}]
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model159000":
+        mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft89_159000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / "ft89-controls" / "mask")}]
     ball_overrides = [str(ball_profile)] if ball_profile.exists() else [
         PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config",
                               "ball_physics_ppq004_20261020.yaml"])
@@ -410,6 +422,7 @@ def generate_launch_description():
             executable="hope_ball_flight_packetizer",
             prefix=[ExecutableInPackage("with_flight_packet_qos.sh", package="hope_bringup"),
                     " ", flight_packet_topic, " --"],
+            remappings=feature_remappings,
             name="hope_ball_flight_packetizer",
             output="screen",
             condition=IfCondition(start_flight_packetizer),
@@ -419,7 +432,7 @@ def generate_launch_description():
                     "config",
                     "model21800_flight_packetizer.yaml",
                 ]),
-                *ball_overrides,
+                *ball_overrides, *mobile_schedule,
                 {
                     "session_id": debug_session_id,
                     "flight_packet_topic": flight_packet_topic,

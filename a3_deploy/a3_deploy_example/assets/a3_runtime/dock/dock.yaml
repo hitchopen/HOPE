@@ -7,8 +7,8 @@ target:
   x: -0.50
   y: -0.7625
   yaw: 0.0
-# Command is cut inside capture; done uses the wider tolerance because
-# HumanLike keeps stepping ~1 s after the command returns to zero.
+# Track the target pelvis pose. Short final corrections use measured travel
+# between quiet stances. Completion requires fresh raw pose inside tolerance.
 capture:
   position_m: 0.03
   yaw_rad: 0.0262      # 1.5 deg

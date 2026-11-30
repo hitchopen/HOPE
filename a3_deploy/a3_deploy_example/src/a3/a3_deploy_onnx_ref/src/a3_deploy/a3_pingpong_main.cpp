@@ -457,7 +457,7 @@ int main(int argc, char** argv) {
       if (policy.is_fixed_home_contract()) {
         out << YAML::Key << "station_contract" << YAML::Value << "fixed_session_anchor_v1"
             << YAML::Key << "position_support" << YAML::Value << YAML::BeginSeq;
-        for (const auto& box : policy.hp_pos_boxes()) {
+        for (const auto& box : policy.hp_pos_support_boxes()) {
           out << YAML::Flow << YAML::BeginSeq;
           for (double v : box) out << v;
           out << YAML::EndSeq;
@@ -984,8 +984,13 @@ int main(int argc, char** argv) {
     dock_config = Flag(argc, argv, "--dock-config", "");
     if (dock_config.empty())
       throw std::invalid_argument("--auto-dock requires --dock-config PATH");
-    dock_controller = std::make_unique<a3_pingpong::PpDockController>(
-        a3_pingpong::LoadDockConfig(dock_config));
+    auto settings = a3_pingpong::LoadDockConfig(dock_config);
+    // The catalog attests the installed seed. Operator tuning owns its sibling.
+    dock_config += ".tuned";
+    if (std::filesystem::exists(dock_config)) {
+      settings = a3_pingpong::LoadTunedDockConfig(settings, dock_config);
+    }
+    dock_controller = std::make_unique<a3_pingpong::PpDockController>(settings);
     std::cout << "[pingpong] auto-dock target=(" << dock_controller->config().target_x
               << ", " << dock_controller->config().target_y
               << ") yaw=" << dock_controller->config().target_yaw
@@ -1810,7 +1815,7 @@ int main(int argc, char** argv) {
   double hybrid_heading_anchor_rad = 0.0;
   std::uint64_t hybrid_station_last_log_tick = 0;
   std::atomic<std::uint64_t> native_evaluations{0};
-  auto command_fn_50hz = [ppp, refp, servep, hybridp, &native_evaluations, &runner_control, &gain_scale, &leg_gain_scale, &ankle_gain_scale,
+  auto command_fn_50hz = [ppp, refp, servep, hybridp, &locomotion, &native_evaluations, &runner_control, &gain_scale, &leg_gain_scale, &ankle_gain_scale,
                      stand_q, stand_kp, stand_kd,
                      official_stand, auto_leg_hold, policy_native, kernel_mode,
                      squat_guard_rad, tilt_guard, leg_stand_gains,
@@ -1960,6 +1965,7 @@ int main(int argc, char** argv) {
         cmd.kp = Eigen::VectorXd::Constant(N, stand_kp);
         cmd.kd = Eigen::VectorXd::Constant(N, stand_kd);
       }
+      if (locomotion && official_stand) locomotion->GuideStandArms(st, cmd, hybridp ? .01 : policy_dt);
     } else if (m == Mode::kReferencePlayback) {
       if (!refp->ComputeCommand(tick, st, cmd)) return false;
     } else if (m == Mode::kServe) {
@@ -2382,6 +2388,8 @@ int main(int argc, char** argv) {
       serve_hal_selection_missed.store(true, std::memory_order_release);
     if (locomotion) {
       const Mode mode = runner_control.mode();
+      locomotion->SetArmGuidance((mode == Mode::kPdStand && official_stand) || mode == Mode::kWalkStand ||
+                                 mode == Mode::kTeleop || mode == Mode::kDock, runner_control.AutomaticStandArms());
       if (mode != stand_watch_mode) {
         if (mode == Mode::kPdStand) {
           stand_entry_s = steady_seconds();
@@ -2409,8 +2417,7 @@ int main(int argc, char** argv) {
             runner_control.EnqueueLocalAction(staged);
             std::fprintf(stderr, "[pp stand] handoff settled -> %s\n", a3_pingpong::RunnerActionName(staged));
           }
-        } else {
-          runner_control.SetRuntimeMode(Mode::kWalkStand);
+        } else if (runner_control.FinishStandSettle(mode)) {
           std::fprintf(stderr, "[pp stand] PD_STAND settled -> WALK_STAND\n");
         }
         stand_auto_walk = false;
@@ -2469,6 +2476,7 @@ int main(int argc, char** argv) {
           const bool active = !teleop_entry.active() && !stopping;
           const bool body_quiet = state.dq.cwiseAbs().maxCoeff() < .5 && state.imu_gyro.norm() < .15;
           bool dock_finished = false;
+          bool precision_walk = false;
           Eigen::Vector3d target = Eigen::Vector3d::Zero();
           if (mode == Mode::kTeleop) {
             target = teleop_input.Sample(active, wall_seconds(), steady_seconds());
@@ -2496,7 +2504,8 @@ int main(int argc, char** argv) {
               dock_pose_age.store(next.age_s);
             }
             const auto out = dock_controller->Update(
-                steady_seconds(), pose, teleop_entry.active(), locomotion->settled(), body_quiet);
+                steady_seconds(), pose, teleop_entry.active(), locomotion->settled(), body_quiet, locomotion->gait_phase());
+            precision_walk = out.distance <= dock_controller->config().reopen_position_m;
             dock_phase.store(static_cast<int>(out.phase));
             dock_attempt.store(out.attempt);
             dock_result.store(static_cast<int>(out.result));
@@ -2510,15 +2519,14 @@ int main(int argc, char** argv) {
                             out.result == a3_pingpong::DockResult::kFailed;
             if (!stopping && !dock_finished && !teleop_entry.active()) target = out.velocity;
           }
-          command = teleop_entry.Step(teleop_tick * .002, state, *locomotion, target);
+          command = teleop_entry.Step(teleop_tick * .002, state, *locomotion, target, precision_walk);
           if ((stopping || dock_finished) && !teleop_entry.active() && locomotion->settled() && body_quiet)
             ++teleop_quiet_ticks;
           else teleop_quiet_ticks = 0;
           // TELEOP / DOCK always end in the operator Stand (WALK_STAND). Only a
           // staged Ready/Serve leaves HumanLike, through the stiff PD_STAND.
           if (teleop_quiet_ticks >= 150)
-            runner_control.SetRuntimeMode(runner_control.StandHandoffPending() ? Mode::kPdStand
-                                                                              : Mode::kWalkStand);
+            runner_control.FinishStandSettle(mode, dock_finished);
         }
         locomotion_session_mode = mode;
         ppp->observe_imu(state);

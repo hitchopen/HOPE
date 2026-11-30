@@ -469,7 +469,15 @@ TEST(PpRunnerWalkStand, RemoteWireAcceptsWalkStandAndDock) {
                                    true, true, true)[0].result,
             RunnerActionResult::kApplied);
   EXPECT_EQ(control.mode(), RunnerMode::kDock);
-  EXPECT_FALSE(control.EnqueueFlatRequest({2, 9, 16, 0}));
+  EXPECT_TRUE(control.EnqueueFlatRequest({2, 9, 16, 0}));
+  EXPECT_EQ(control.ProcessPending(false, false, true, 0, true, -1, false, true, false)[0].result,
+            RunnerActionResult::kAcceptedPending);
+  EXPECT_TRUE(control.FinishStandSettle(RunnerMode::kDock));
+  EXPECT_EQ(control.mode(), RunnerMode::kPdStand);
+  EXPECT_FALSE(control.FinishStandSettle(RunnerMode::kPdStand));
+  EXPECT_EQ(Walk(control, RunnerAction::kEnterPdStand)[0].result, RunnerActionResult::kApplied);
+  EXPECT_EQ(control.mode(), RunnerMode::kWalkStand);
+  EXPECT_FALSE(control.EnqueueFlatRequest({2, 10, 18, 0}));
   EXPECT_STREQ(a3_pingpong::RunnerModeName(RunnerMode::kDock), "DOCK");
   EXPECT_STREQ(a3_pingpong::RunnerModeName(RunnerMode::kWalkStand), "WALK_STAND");
   EXPECT_STREQ(a3_pingpong::RunnerActionName(RunnerAction::kEnterWalkStand), "ENTER_WALK_STAND");
@@ -527,3 +535,30 @@ TEST(PpRunnerDock, StandAbortsIntoWalkStand) {
 
 }  // namespace
 
+
+TEST(PpRunnerControl, RestoreArmsPersistsInGuidedModesAndEndsOnDeparture) {
+  using namespace a3_pingpong;
+  PpRunnerControl control(RunnerMode::kPassive, 22, "stand-arm-test");
+  auto restore = [&](int id, bool fault=false) {
+    EXPECT_TRUE(control.EnqueueFlatRequest({2., static_cast<double>(id), 17., 0.}));
+    return control.ProcessPending(fault, false, false, 0, true, 0, false, true)[0].result;
+  };
+  EXPECT_EQ(restore(21), RunnerActionResult::kRejectedWrongMode);
+  control.SetRuntimeMode(RunnerMode::kPdStand);
+  EXPECT_EQ(restore(22, true), RunnerActionResult::kRejectedRunnerFault);
+  EXPECT_EQ(restore(23), RunnerActionResult::kApplied);
+  control.SetRuntimeMode(RunnerMode::kWalkStand);
+  EXPECT_TRUE(control.AutomaticStandArms());
+  EXPECT_EQ(restore(24), RunnerActionResult::kAlreadySet);
+  int id = 25;
+  for (auto mode : {RunnerMode::kTeleop, RunnerMode::kDock}) {
+    control.SetRuntimeMode(mode);
+    EXPECT_EQ(restore(id++), RunnerActionResult::kAlreadySet);
+    control.SetRuntimeMode(RunnerMode::kPassive);
+    EXPECT_FALSE(control.AutomaticStandArms());
+    EXPECT_EQ(restore(id++), RunnerActionResult::kRejectedWrongMode);
+    control.SetRuntimeMode(mode);
+    EXPECT_EQ(restore(id++), RunnerActionResult::kApplied);
+    EXPECT_EQ(control.mode(), mode);
+  }
+}

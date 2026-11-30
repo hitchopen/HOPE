@@ -2,6 +2,7 @@
 #include "a3_pingpong/pp_serve_controller.hpp"
 #include "a3_pingpong/pp_sha256.hpp"
 #include "a3_pingpong/pp_humanlike_policy.hpp"
+#include "a3_pingpong/pp_dock_controller.hpp"
 #include "a3_pingpong/pp_teleop_entry.hpp"
 #include "a3_pingpong/pp_policy.hpp"
 #include "a3_pingpong/pp_hybrid_lower_policy.hpp"
@@ -220,6 +221,44 @@ int humanlike_step(void* p, const double* state, const double* velocity, double*
     auto& policy = *static_cast<a3_pingpong::PpHumanLikePolicy*>(p);
     Write(policy.Step(State(state), Eigen::Map<const Eigen::Vector3d>(velocity)), out);
     return policy.settled() ? 1 : 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return -1;
+  }
+}
+
+void* dock_create(const char* config) {
+  try { return new a3_pingpong::PpDockController(a3_pingpong::LoadDockConfig(config)); }
+  catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return nullptr; }
+}
+void dock_destroy(void* dock) { delete static_cast<a3_pingpong::PpDockController*>(dock); }
+void dock_begin(void* dock, double now) { static_cast<a3_pingpong::PpDockController*>(dock)->Begin(now); }
+
+// Same tick order as DOCK: observe phase and pose, choose velocity, then step
+// HumanLike. Each probe owns its own controller, handoff and actor.
+int dock_control_step(void* dock, void* probe, void* actor, double now, double elapsed,
+                      const double* packet, const double* state, double* cmd, double* out) {
+  try {
+    auto& control = *static_cast<a3_pingpong::PpDockController*>(dock);
+    auto& entry = static_cast<Probe*>(probe)->teleop_entry;
+    auto& walk = *static_cast<a3_pingpong::PpHumanLikePolicy*>(actor);
+    const auto robot = State(state);
+    const a3_pingpong::DockPose pose{packet[0], packet[1], packet[2], packet[3], packet[4] != 0, packet[5] != 0};
+    const bool quiet = robot.dq.cwiseAbs().maxCoeff() < 0.5 && robot.imu_gyro.norm() < 0.15;
+    const auto step = control.Update(now, pose, entry.active(), walk.settled(), quiet, walk.gait_phase());
+    Write(entry.Step(elapsed, robot, walk, step.velocity, step.distance <= control.config().reopen_position_m), cmd);
+    Eigen::Map<Eigen::Vector3d> velocity(out);
+    velocity = step.velocity;
+    out[3] = static_cast<int>(step.phase);
+    out[4] = step.attempt;
+    out[5] = step.error_x;
+    out[6] = step.error_y;
+    out[7] = step.error_yaw;
+    out[8] = step.distance;
+    out[9] = step.elapsed_s;
+    out[10] = static_cast<int>(step.result);
+    out[11] = static_cast<int>(step.reason);
+    return entry.active() ? 1 : 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
     return -1;

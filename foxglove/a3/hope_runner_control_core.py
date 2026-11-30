@@ -33,6 +33,8 @@ ACTION_CODES = {
     "ENTER_TELEOP": 13,
     "ENTER_DOCK": 14,
     "ENTER_WALK_STAND": 15,
+    "ENTER_RIGID_PD_STAND": 16,
+    "RESTORE_STAND_ARMS": 17,
 }
 ACTION_NAMES = {value: key for key, value in ACTION_CODES.items()}
 ACTION_NAMES[0] = "NONE"

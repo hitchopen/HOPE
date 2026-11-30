@@ -357,6 +357,13 @@ struct PpPolicyConfig {
   // for a model actually trained with midswing_resample_prob > 0.
   bool stream_target = false;           // 110-D models only; other contracts keep the lock
   double stream_tts_floor_s = 0.30;     // freeze the target inside the last 0.3 s before strike
+  // Stream for a shared session HOME too (revisions of the swinging flight only), and let the swing clock
+  // follow the revision's strike time: for a policy trained on a streamed target and a packetizer that
+  // keeps sending the flight (adaptive_stream_period_s). HOPE_STREAM_FLOOR_S=<s> in the environment turns
+  // all three on with that floor (Gate3 has no way to pass a Runner flag).
+  bool stream_shared_home = false;
+  bool stream_time = false;
+  double stream_time_max_shift_s = 0.06;
   // DEMO-ROBUSTNESS velocity mode (--demo; --vel-box-center is a compatibility alias):
   // command the per-clip
   // TRAINED BOX-CENTER velocity (== the reference swing's strike velocity, the manifold
@@ -454,6 +461,12 @@ class PpPolicy {
         legs_passive_(cfg.legs_passive), waist_passive_(cfg.waist_passive),
         leg_clamp_rad_(cfg.leg_clamp_rad), leg_smooth_alpha_(cfg.leg_smooth_alpha),
         last_action_(Eigen::VectorXd::Zero(kNumJoints)) {
+    if (const char* stream_floor = std::getenv("HOPE_STREAM_FLOOR_S")) {
+      cfg_.stream_target = cfg_.stream_shared_home = cfg_.stream_time = true;
+      cfg_.stream_tts_floor_s = std::atof(stream_floor);
+      std::fprintf(stderr, "[pp] target stream on: revisions of the swinging flight move the target and the "
+                           "swing clock until %.3f s before the strike\n", cfg_.stream_tts_floor_s);
+    }
     if ((cfg_.loc_mode == LocMode::kKernelImuLocal) != cfg_.kernel_mode ||
         (cfg_.kernel_mode && (!cfg_.planner_mode || !cfg_.policy_native)))
       throw std::invalid_argument("kernel mode requires the dedicated IMU-local policy-native test configuration");
@@ -1270,7 +1283,7 @@ class PpPolicy {
   // Runtime swing level: 0 = hold wind-up (quasi-stand), 1 = periodic forehand.
   // Any EXTERNAL level change (keyboard, safety guard) cancels a pending swing-rest
   // auto re-arm — a guard trip must never re-enter the swing on its own.
-  void set_level(int lvl) { rest_rearm_armed_.store(false); level_.store(lvl); }
+  void set_level(int lvl) { rest_rearm_armed_.store(false); natural_recovery_active_.store(false); level_.store(lvl); }
   int level() const { return level_.load(); }
 
   // Live swing-speed tuning (real-time stretch; <1.0 slower). Clamped to a sane range.
@@ -1290,6 +1303,7 @@ class PpPolicy {
   // QUEUED and applied at the next safe boundary (level 0, or the next windup start
   // of the periodic/single-swing clock) in ComputeCommand.
   void set_swing_dir(int d) {
+    if (level_.load() == 0) natural_recovery_active_.store(false);
     const int want = d >= 0 ? 1 : -1;
     if (level_.load() == 1 && swing_dir_.load() != want) {
       pending_swing_dir_.store(want);
@@ -1325,6 +1339,7 @@ class PpPolicy {
     const RuntimeHandoffReset handoff =
         runtime_handoff_reset(onnx_.has_bounded_qdes_contract());
     last_action_.setZero();
+    onnx_.reset_obs_history();
     affine_handoff_feedback_.setZero();
     core_action_shadow_owned_.setZero();
     // v12 slew: the executed-target integrator restarts from default_q on every
@@ -1377,6 +1392,7 @@ class PpPolicy {
       planner_current_producer_epoch_ = 0;
       planner_frozen_producer_epoch_ = 0;
       planner_frozen_flight_id_ = 0;
+      natural_recovery_active_.store(false);
       planner_frozen_revision_id_ = 0;
       planner_schema22_cold_coverage_reported_producer_epoch_ = 0;
       planner_schema22_cold_coverage_reported_flight_id_ = 0;
@@ -1472,7 +1488,7 @@ class PpPolicy {
     const std::uint64_t origin = swing_clock_origin_.load();
     const double t = planner_swing_elapsed_s(
         tick_idx, origin, cfg_.dt, swing_speed_.load());
-    if (level_.load() == 0) {
+    if (level_.load() == 0 && !natural_recovery_active_.load()) {
       // New HitterPingPong policies use the same side-neutral WAIT sentinel as training.
       // Metadata-less/model_21800 exports retain the historical value and clamp below.
       if (onnx_.uses_late_reveal_raw_tts_contract()) {
@@ -1569,6 +1585,7 @@ class PpPolicy {
       const int pend = pending_swing_dir_.load();
       if (pend != 0 && (level_.load() == 0 || last_tts_at_windup_)) {
         pending_swing_dir_.store(0);
+        natural_recovery_active_.store(false);
         swing_dir_.store(pend);
         std::fprintf(stderr, "[pp] queued swing dir applied -> %s\n",
                      pend > 0 ? "FOREHAND" : "BACKHAND");
@@ -1666,6 +1683,9 @@ class PpPolicy {
           set_planner_status_("native_completion_ledger");
         }
         level_.store(0);
+        // Natural recovery: the old ball's frozen target and its clock stay visible (down to the
+        // clip's last frame) until the next ball arrives, as in training.
+        natural_recovery_active_.store(cfg_.planner_mode && onnx_.continue_recovery_reference());
         // Completion occurs after the edge cache was sampled above. Keep the cache consistent
         // immediately so a same-side next flight cannot masquerade as a 1->1 continuation.
         planner_sync_completion_cache(swing_level_prev_);
@@ -1732,7 +1752,7 @@ class PpPolicy {
     // (the Gate 2.5 P2 3-5 s bare-hold tip). Training now zeroes the reference joint
     // velocities on held envs (commands.py joint_vel); mirror it in every policy-hold
     // state (level 0 = scripted hold AND the planner post-swing recovery hold).
-    if (level_.load() == 0) {
+    if (level_.load() == 0 && !natural_recovery_active_.load()) {
       refs.joint_vel.setZero();
       // ...and the hold JOINT reference is the READY STAND, not the windup crouch
       // (2026-07-05 lockstep with training commands.joint_pos): frame 0 is an
@@ -2122,7 +2142,7 @@ class PpPolicy {
                        st.base_quat_w[3] * st.base_quat_w[3]));
       const bool near_heading =
           std::fabs(hold_yaw) < cfg_.static_handoff_yaw_max_deg * M_PI / 180.0;
-      const bool post_recovery = planner_have_hold_ && near_station && near_heading &&
+      const bool post_recovery = !natural_recovery_active_.load() && planner_have_hold_ && near_station && near_heading &&
           base_settled &&
           ((t_since > cfg_.hold_recover_s && upright_still) ||
            t_since > cfg_.hold_recover_s + 3.0);
@@ -2180,6 +2200,7 @@ class PpPolicy {
           const RuntimeHandoffReset handoff =
               runtime_handoff_reset(onnx_.has_bounded_qdes_contract());
           last_action_.setZero();
+          onnx_.reset_obs_history();
           core_action_shadow_owned_.setZero();
           // v12 slew: the STATIC stand holds nominal (= default_q); the policy resumes
           // from q_hat_prev = default_q exactly like a training reset.
@@ -2218,7 +2239,8 @@ class PpPolicy {
     // during the hold — the wbc_runner rest-hold semantics). Untouched when not planner_mode.
     if (cfg_.planner_mode) {
       if (hitter_optional_reach_active_flight(
-              planner_engaged_, level_.load())) {
+              planner_engaged_, level_.load()) ||
+          natural_recovery_active_.load()) {   // retain the visible old-ball recovery target
         // Active swing -> frozen world target. A safety/guard transition to
         // level 0 invalidates the active-flight view immediately even if the
         // lifecycle cleanup runs on the following control tick.
@@ -5012,12 +5034,14 @@ class PpPolicy {
           ? Vec2(base_pos[0], base_pos[1]) : station_session_origin_w_;
       const Vec2 relative_target = Vec2(pos_w[0], pos_w[1]) - support_reference;
       constexpr double kFixedTargetToleranceM = 0.030;
-      const auto& pos_box = onnx_.hp_pos_boxes()[eng_clip];
+      const auto& pos_box = onnx_.hp_pos_support_boxes()[eng_clip];
       const bool x_supported = onnx_.is_fixed_home_contract()
           ? (relative_target[0] >= pos_box[0] && relative_target[0] <= pos_box[1])
           : std::fabs(relative_target[0] - reach_offset_clip_[eng_clip][0]) <= kFixedTargetToleranceM;
       const double y_margin = onnx_.is_fixed_home_contract() ? 0. : kFixedTargetToleranceM;
-      const auto effective_y = EffectiveLateralSupport(cfg_.empirical_lateral_support, eng_clip, {hp_y_band_[eng_clip][0], hp_y_band_[eng_clip][1]});
+      const Vec2 y_band = onnx_.has_qualified_position_support()
+          ? Vec2(pos_box[2], pos_box[3]) : hp_y_band_[eng_clip];
+      const auto effective_y = EffectiveLateralSupport(cfg_.empirical_lateral_support, eng_clip, {y_band[0], y_band[1]});
       const bool y_supported =
           relative_target[1] >= effective_y[0] - y_margin &&
           relative_target[1] <= effective_y[1] + y_margin;
@@ -5661,10 +5685,17 @@ class PpPolicy {
   void StreamTargetStep_(std::uint64_t tick_idx) {
     // Shared-reference Planner sends one immutable target per ball. A newer
     // flight or UI mode must never move the in-progress swing's target.
-    if (cfg_.shared_session_home || cfg_.target_frame == PpTargetFrame::kBodyOnce ||
-        !racket_in_) return;
+    if ((cfg_.shared_session_home && !cfg_.stream_shared_home) ||
+        cfg_.target_frame == PpTargetFrame::kBodyOnce || !racket_in_) return;
     const auto snap = racket_in_->Latest();
     if (cfg_.shared_session_home && !SharedHomeCommandMatches_(snap.cmd)) return;
+    if (cfg_.shared_session_home &&
+        (snap.producer_epoch != planner_frozen_producer_epoch_ ||
+         snap.cmd.flight_id != planner_frozen_flight_id_ ||
+         snap.cmd.revision_id <= planner_frozen_revision_id_ ||
+         snap.cmd.command_seq == planner_stream_command_seq_ ||
+         snap.cmd.swing_sign * planner_frozen_sign_ < 0.0))
+      return;  // only new revisions of the ball being swung at, on the side it was committed to
     planner_current_msg_seq_ = snap.seq;
     planner_current_producer_epoch_ = snap.producer_epoch;
     if (!snap.has_valid || snap.invalid_after) return;
@@ -5702,9 +5733,35 @@ class PpPolicy {
     // Same trained-vel-box membership as engage: a mid-swing refinement must not drag the
     // velocity command out of the trained envelope (keep the engage-gated value instead).
     if (!cfg_.vel_cmd_box_center && hp_vel_box_set_ && !vel_in_hp_box_(c, vel_w)) return;
+    const Vec3 stream_shift_w = pos_w - planner_frozen_pos_w_;
     planner_frozen_pos_w_ = pos_w;
     if (!cfg_.vel_cmd_box_center) planner_frozen_vel_w_ = vel_w;  // box-center mode: vel stays pinned
+    planner_stream_command_seq_ = snap.cmd.command_seq;
+    double clock_shift = 0.0;
+    if (cfg_.stream_time && std::isfinite(snap.control_time_to_strike_s) &&
+        snap.control_time_to_strike_s > 0.0) {
+      // WHEN follows the revision: both clocks move by the same amount, bounded per revision.
+      const double now_tts = (onnx_.uses_late_reveal_raw_tts_contract()
+                                  ? planner_actor_tts0_ : planner_tts0_) - t;
+      clock_shift = std::clamp(snap.control_time_to_strike_s - now_tts,
+                               -cfg_.stream_time_max_shift_s, cfg_.stream_time_max_shift_s);
+      planner_tts0_ += clock_shift;
+      planner_actor_tts0_ += clock_shift;
+      planner_frozen_strike_time_ = snap.cmd.strike_time;
+      planner_consumed_strike_time_ = snap.cmd.strike_time;
+    }
+    ++planner_stream_revisions_;
+    if (planner_stream_debug_ > 0) {
+      --planner_stream_debug_;
+      std::fprintf(stderr, "[pp stream] seq=%llu rev=%llu tts=%.3f shift=(%+.3f %+.3f %+.3f) m clock %+.1f ms\n",
+                   static_cast<unsigned long long>(snap.cmd.command_seq),
+                   static_cast<unsigned long long>(snap.cmd.revision_id), planner_tts0_ - t,
+                   stream_shift_w[0], stream_shift_w[1], stream_shift_w[2], 1000.0 * clock_shift);
+    }
   }
+  std::uint64_t planner_stream_command_seq_ = 0;
+  std::uint64_t planner_stream_revisions_ = 0;
+  int planner_stream_debug_ = std::getenv("HOPE_STREAM_DEBUG") ? 60 : 0;
 
   // Station inversion for a racket target (110-D hitter_pure). Legacy semantics: station =
   // target − per-clip (plane_x, band_CENTER_y) — every serve re-centers the ball in the band,
@@ -6205,6 +6262,9 @@ class PpPolicy {
   Vec4 last_external_base_quat_w_ = Vec4(1.0, 0.0, 0.0, 0.0);
   std::uint64_t base_warn_tick_ = 0;    // repeat the stale-mocap warning every ~2 s
   std::uint64_t gate_warn_tick_ = 0;    // throttle the target-gate rejection detail print
+  // Fixed-HOME natural recovery (old_ball_tail_until_arrival_v1): level 0 after the follow-through,
+  // but the finished ball's target and clock stay in the observation until the next engage.
+  std::atomic<bool> natural_recovery_active_{false};
   bool planner_engaged_ = false;        // a planner swing is active (frozen target in flight)
   bool planner_pending_station_active_ = false;  // Final: level-0 move/settle before clock release
   Vec2 planner_pending_station_w_ = Vec2::Zero();

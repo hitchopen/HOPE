@@ -150,6 +150,14 @@ enum class SpinPhysicsMode {
   kNakashimaBounceAndMagnus,
   kVenueGripBounce,
   kVenueGripBounceAndMagnus,
+  // Magnus force with the given spin until the first table contact; that
+  // contact, and everything after it, exactly as kVenueGripBounceAndMagnus
+  // does for a ball without spin. For a spin fitted to the flight
+  // (flight_spin.hpp): the table coefficients were fitted on balls predicted
+  // without spin, and putting the fitted spin into the contact as well made
+  // the recorded human balls worse (miss 6.0 cm with the flight only, 6.9 cm
+  // with both, 9.5 cm with the contact only, 8.7 cm with neither).
+  kVenueGripBounceFlightSpin,
 };
 
 struct BallState {

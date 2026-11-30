@@ -302,10 +302,14 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
   const double table_y_lo = table_.y_max - table_.width;
   const bool use_magnus =
       mode == SpinPhysicsMode::kNakashimaBounceAndMagnus ||
-      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus;
+      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus ||
+      mode == SpinPhysicsMode::kVenueGripBounceFlightSpin;
   const bool use_venue_grip =
       mode == SpinPhysicsMode::kVenueGripBounce ||
-      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus;
+      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus ||
+      mode == SpinPhysicsMode::kVenueGripBounceFlightSpin;
+  // The spin bends the flight only; the table meets the ball as if it had none.
+  bool flight_spin_pending = mode == SpinPhysicsMode::kVenueGripBounceFlightSpin;
 
   Vec3 position = state.position;
   Vec3 velocity = state.velocity;
@@ -344,6 +348,10 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
         bounce_position.z() = contact_z;
         const double bounce_dt = fraction * dt;
         const Vec3 velocity_at_bounce = velocity + acceleration * bounce_dt;
+        if (flight_spin_pending) {
+          omega.setZero();
+          flight_spin_pending = false;
+        }
         Vec3 post_omega = omega;
         if (use_venue_grip) {
           apply_venue_grip_bounce(

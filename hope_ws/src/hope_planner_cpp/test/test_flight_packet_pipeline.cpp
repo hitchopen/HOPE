@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <tuple>
+#include <sstream>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -120,6 +121,14 @@ TEST_P(FlightPacketPipeline, ThreeTransmitsProduceOnePlannerCommand) {
   rclcpp::NodeOptions planner_options;
   planner_options.arguments({"--ros-args", "--params-file",
                              std::string(HOPE_PLANNER_CONFIG_DIR) + "/return_physics.yaml"});
+  const auto spin_audit_path = std::filesystem::temp_directory_path() /
+      ("hope-return-spin-test-" + std::to_string(::getpid()) + "-" +
+       std::to_string(std::get<0>(GetParam())) + std::to_string(std::get<1>(GetParam())) +
+       std::to_string(std::get<2>(GetParam())) + ".csv");
+  std::filesystem::remove(spin_audit_path);
+  planner_options.append_parameter_override("debug_csv_path", spin_audit_path.string());
+  planner_options.append_parameter_override("return_spin_v1_enabled", true);
+  planner_options.append_parameter_override("future_contact_magnus_enabled", std::get<1>(GetParam()));
   planner_options.append_parameter_override("flight_packet_input_enabled", true);
   planner_options.append_parameter_override("post_net_one_shot_enabled", true);
   planner_options.append_parameter_override("spin_shadow_enabled", false);
@@ -248,6 +257,24 @@ TEST_P(FlightPacketPipeline, ThreeTransmitsProduceOnePlannerCommand) {
   packet_subscription.reset();
   io_node.reset();
   planner.reset();
+  // The stage-3 audit records the actual path taken by the live packet subscriber.
+  std::ifstream spin_audit(spin_audit_path);
+  std::string header, data;
+  EXPECT_TRUE(std::getline(spin_audit, header));
+  EXPECT_TRUE(std::getline(spin_audit, data));
+  std::istringstream names(header), values(data);
+  std::string key, value;
+  bool found = false;
+  while (std::getline(names, key, ',') && std::getline(values, value, ',')) {
+    if (key == "return_spin_v1_mode") {
+      found = true;
+      if (std::get<1>(GetParam())) EXPECT_TRUE(value == "1" || value == "2") << data;
+      else EXPECT_EQ(value, "0");
+    }
+  }
+  EXPECT_TRUE(found);
+  std::filesystem::remove(spin_audit_path);
+  std::filesystem::remove(spin_audit_path.string() + ".flight_packets.csv");
   packetizer.reset();
   rclcpp::shutdown();
 }

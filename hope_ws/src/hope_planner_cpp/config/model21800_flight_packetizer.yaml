@@ -3,14 +3,14 @@
 # Both nodes use the same Magnus and capped slip/contact model.
 hope_ball_flight_packetizer:
   ros__parameters:
-    spin_window_s: 0.18 
-    future_contact_magnus_enabled: true 
-    table_friction_cap_mu: 0.218520906499864 
-    magnus_k: 0.00399279130564425 
-    future_contact_spin_enabled: true 
-    future_contact_spin_tangential_gain: 0.41642144985036184 
-    future_contact_spin_omega_scale: 1.0 
-    future_contact_spin_min_coherence: 0.4 
+    spin_window_s: 0.18
+    future_contact_magnus_enabled: true
+    table_friction_cap_mu: 0.218520906499864
+    magnus_k: 0.00399279130564425
+    future_contact_spin_enabled: true
+    future_contact_spin_tangential_gain: 0.41642144985036184
+    future_contact_spin_omega_scale: 1.0
+    future_contact_spin_min_coherence: 0.4
     # Field policy: uncertain spin uses the physical prior without delaying a shot.
     future_contact_require_spin: false
     input_pose_topic: "/poses/planner_full"
@@ -66,9 +66,9 @@ hope_ball_flight_packetizer:
     adaptive_scheduling_x_hit: 0.15
     adaptive_hit_plane_topic: "/hope/planner/hit_plane"
 
-    drag_k: 0.12453915600992894 
-    restitution_h: 0.5835785501496382 
-    restitution_v: 0.9373319241133231 
-    table_tangential_gain: 0.41642144985036184 
-    post_net_future_bounce_tangential_gain: 0.41642144985036184 
-    post_net_future_bounce_restitution_v: 0.9373319241133231 
+    drag_k: 0.12453915600992894
+    restitution_h: 0.5835785501496382
+    restitution_v: 0.9373319241133231
+    table_tangential_gain: 0.41642144985036184
+    post_net_future_bounce_tangential_gain: 0.41642144985036184
+    post_net_future_bounce_restitution_v: 0.9373319241133231

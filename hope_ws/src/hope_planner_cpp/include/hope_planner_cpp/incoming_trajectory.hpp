@@ -3,6 +3,9 @@
 #include "hope_planner_cpp/post_net_one_shot.hpp"
 #include "hope_planner_cpp/types.hpp"
 #include "hope_planner_cpp/adaptive_commit_config.hpp"
+#include "hope_planner_cpp/first_bounce_spin.hpp"
+#include "hope_planner_cpp/flight_spin.hpp"
+#include "hope_planner_cpp/own_bounce_spin.hpp"
 
 #include <array>
 #include <atomic>
@@ -28,6 +31,13 @@ const char* incoming_phase_name(IncomingPhase phase) noexcept;
 
 struct IncomingTrajectoryConfig {
   double net_x = 1.37;
+  // Where a commit may first be considered, if not at the net (NaN = net_x). A fast
+  // ball needs 0.22-0.30 s from the net to the strike plane: gated at the net it can
+  // never get the 0.405 s reserve. With a finite gate the flight is eligible as soon
+  // as it is inside it (a ball first seen inside passes at once); net_x keeps deciding
+  // what the opponent's side is. The hit-deadline clock is unchanged, so slow balls
+  // are committed exactly when they were.
+  double commit_gate_x = std::numeric_limits<double>::quiet_NaN();
   double estimator_window_s = 0.18;
   double estimator_max_sample_gap_s = 0.0;
   double commit_delay_s = 0.05;
@@ -39,6 +49,18 @@ struct IncomingTrajectoryConfig {
   std::size_t direction_confirmations = 2;
   std::size_t pre_roll_samples = 24;
   AdaptiveCommitConfig adaptive;
+  // The spin a served ball gets at its bounce on the sender's half, carried
+  // into the prediction of the bounce on our half (first_bounce_spin.hpp).
+  // Disabled = unchanged. net_x is copied from above.
+  CarriedSpinConfig carried_spin;
+  // Top / back spin fitted to the bend of the incoming flight (flight_spin.hpp),
+  // carried into the prediction the same way when no first-bounce spin was
+  // measured. Disabled = unchanged. net_x is copied from above.
+  FlightSpinConfig flight_spin;
+  // The spin the ball leaves OUR half with, measured from the velocity change at
+  // that bounce (own_bounce_spin.hpp) and given to the fit and the prediction of
+  // the flight after it. Disabled = unchanged. net_x is copied from above.
+  OwnBounceSpinConfig own_bounce_spin;
 };
 
 // Immutable, source-time-causal input to the one-shot solver. The callback
@@ -57,6 +79,12 @@ struct TrajectorySnapshot {
   PostNetOneShotEvent one_shot;
   FlightPacketMetadata packet;
   std::string commit_reason = "fixed_post_net";
+  // Spin measured at the bounce on the sender's half, if there was one.
+  CarriedSpin carried_spin;
+  // A table contact on the sender's half seen in this flight (NaN: none). The
+  // deadline estimator follows one contact per flight, which must be ours: it
+  // is fed the samples after this one only.
+  double sender_bounce_source_time_s = std::numeric_limits<double>::quiet_NaN();
 
   const BallSample* latest_sample() const noexcept {
     return sample_count == 0 ? nullptr : &samples[sample_count - 1];
@@ -88,6 +116,8 @@ class IncomingTrajectory {
   IncomingTrajectoryUpdate observe(const BallSample& sample) noexcept;
   IncomingTrajectoryUpdate poll(double wall_time_s) noexcept;
   void set_prediction_x_hit(double x_hit) noexcept;
+  void queue_features(IncomingTrajectoryConfig config, CommitPredictionConfig prediction);
+  unsigned feature_mask() const noexcept;
   void reset_phase(bool keep_epoch = true) noexcept;
 
   IncomingPhase phase() const noexcept { return phase_; }
@@ -112,9 +142,15 @@ class IncomingTrajectory {
   void make_snapshot(IncomingTrajectoryUpdate& update) noexcept;
   TrajectorySnapshot candidate_snapshot() const noexcept;
   void finish_snapshot(TrajectorySnapshot snapshot, IncomingTrajectoryUpdate& update) noexcept;
+  void leave_flight() noexcept;
 
+  void adopt_features() noexcept;
+  std::unique_ptr<IncomingTrajectory> pending_features_;
   IncomingTrajectoryConfig config_;
   std::unique_ptr<AdaptiveFlightCommit> adaptive_commit_;
+  std::unique_ptr<FirstBounceSpin> first_bounce_;
+  std::unique_ptr<FlightSpin> flight_spin_;
+  std::unique_ptr<OwnBounceSpin> own_bounce_;
   IncomingPhase phase_ = IncomingPhase::kSeekIncoming;
   std::array<BallSample, kMaxEstimatorSamples> pre_roll_{};
   std::size_t pre_roll_count_ = 0;
@@ -124,6 +160,7 @@ class IncomingTrajectory {
   std::size_t outgoing_confirmations_ = 0;
   std::uint64_t trajectory_epoch_ = 0;
   std::uint64_t snapshot_sequence_ = 0;
+  std::uint64_t stream_revision_ = 0;  // revisions of the committed flight sent so far
   double last_source_time_s_ =
       -std::numeric_limits<double>::infinity();
   double net_cross_source_time_s_ =

@@ -4,11 +4,11 @@
 hope_planner:
   ros__parameters:
     wire_identity_state_file: "/var/lib/hope-lifecycle/planner_wire_identity.state"
-    future_contact_magnus_enabled: true 
-    future_contact_spin_enabled: true 
-    future_contact_spin_tangential_gain: 0.41642144985036184 
-    future_contact_spin_omega_scale: 1.0 
-    future_contact_spin_min_coherence: 0.4 
+    future_contact_magnus_enabled: true
+    future_contact_spin_enabled: true
+    future_contact_spin_tangential_gain: 0.41642144985036184
+    future_contact_spin_omega_scale: 1.0
+    future_contact_spin_min_coherence: 0.4
     # Field policy: uncertain spin uses the physical prior without delaying a shot.
     future_contact_require_spin: false
     use_kalman: false
@@ -26,8 +26,8 @@ hope_planner:
     incoming_direction_confirmations: 2
     incoming_pre_roll_samples: 24
     incoming_source_gap_reset_s: 0.25
-    post_net_future_bounce_tangential_gain: 0.41642144985036184 
-    post_net_future_bounce_restitution_v: 0.9373319241133231 
+    post_net_future_bounce_tangential_gain: 0.41642144985036184
+    post_net_future_bounce_restitution_v: 0.9373319241133231
     net_x: 1.37
 
     batch_max_sample_gap_s: 0.02
@@ -69,13 +69,13 @@ hope_planner:
     swing_side_fh_y_range: [-0.83, -0.05]
     swing_side_bh_y_range: [-0.48, 0.30]
 
-    drag_k: 0.12453915600992894 
-    restitution_h: 0.5835785501496382 
-    restitution_v: 0.9373319241133231 
-    magnus_k: 0.00399279130564425 
+    drag_k: 0.12453915600992894
+    restitution_h: 0.5835785501496382
+    restitution_v: 0.9373319241133231
+    magnus_k: 0.00399279130564425
     nakashima_friction_mu: 0.25
-    table_tangential_gain: 0.41642144985036184 
-    table_friction_cap_mu: 0.218520906499864 
+    table_tangential_gain: 0.41642144985036184
+    table_friction_cap_mu: 0.218520906499864
     restitution_racket: 0.654
     dt_integrate: 0.001
     max_predict_time: 2.0
@@ -92,7 +92,7 @@ hope_planner:
 
     spin_shadow_enabled: true
     spin_shadow_mode: "venue_grip_magnus"
-    spin_window_s: 0.18 
+    spin_window_s: 0.18
     spin_min_span_s: 0.05
     spin_max_gap_s: 0.05
     spin_max_rev_s: 20.0
