@@ -43,3 +43,42 @@ def test_shifted_flights_intersect_at_distinct_positions_and_misses_remain_visib
     _, _, _, hit = ball.evaluate(t, offset, nn)
     assert not hit.any()
     assert np.linalg.norm(ball.residual(t, offset, nn)) > np.linalg.norm(ball.residual(t, p, nn))
+
+
+def test_policy_cost_backpropagates_through_follow_through_and_skips_broken_clocks():
+    from types import SimpleNamespace
+    from supermimic_hope.core.landing_timing import trajectory_penalties
+
+    task = SimpleNamespace(
+        dt=0.02,
+        cfg=SimpleNamespace(landing_timing_weight=2.0, landing_timing_drift_m=0.1, landing_timing_aim_m=0.3),
+        kin=lambda s: s,
+        racket=lambda s, sign: (s[:, :3], None, s[:, 3:]),
+    )
+    t = torch.arange(12, dtype=torch.double) * task.dt - 0.04
+    pos = torch.tensor([0.0, 0.0, 1.1], dtype=t.dtype)
+    vel = torch.tensor([2.0, 0.0, 0.0], dtype=t.dtype)
+    n = torch.tensor([1.0, 0.0, 0.0], dtype=t.dtype)
+    vin = torch.tensor([-3.0, 0.5, 1.0], dtype=t.dtype)
+    p = pos + t[:, None] * vel
+    p[:, 2] += 3 * t.square()
+    states = torch.cat((p, n.expand_as(p)), -1).repeat(2, 1, 1).requires_grad_()
+    clock = -t.repeat(2, 1)
+    clock[:, 7:] = clock[:, :5].clone()
+    tape = dict(
+        tts=clock,
+        family=torch.zeros_like(clock),
+        in_hold=torch.zeros_like(clock),
+        sign=torch.ones_like(clock),
+    )
+    tape["in_hold"][1, 2] = 1
+    for key, val in (("tpos", pos), ("tvel", vel), ("vin", vin), ("spin", vel * 0)):
+        tape[key] = val.expand(2, len(t), 3)
+    penalty = trajectory_penalties(task, states, tape)
+    torch.testing.assert_close(penalty, trajectory_penalties(task, states, tape, compact=True))
+    assert penalty.nonzero().tolist() == [[0, 3], [0, 10], [1, 10]]
+    early, late = torch.autograd.grad(penalty[0, 3], states)[0][0, [0, 4], :3]
+    assert torch.isfinite(early).all() and torch.isfinite(late).all()
+    assert early.norm() > 0 and late.norm() > 0
+    # One incomplete window at either boundary is excluded from both learner and collector.
+    assert not trajectory_penalties(task, states[:, :4], {k: v[:, :4] for k, v in tape.items()}).any()

@@ -529,6 +529,10 @@ class TaskCfg:
     # of the commanded stroke, which is the Planner's landing target up to its own 0.1 m residual. Two
     # scales again: the wide one pulls a ball that would leave the table back, the narrow one centres it.
     landing: float = 2.0
+    landing_timing_weight: float = 0.0  # event cost on the executed early/nominal/late trajectory
+    landing_timing_drift_m: float = 0.10
+    landing_timing_aim_m: float = 0.30
+    landing_timing_direct_aim_xy: tuple = ()  # optional station-relative landing for extra banks
     landing_std: float = 0.40
     landing_fine_std: float = 0.12
     # Steady face (2026-11-27). The racket's face direction should not be turning while the ball can arrive. A stroke
@@ -647,7 +651,12 @@ def flight_landing(p0, v, w, table_z=0.78, steps=36, dt=0.03, drag=0.12453915600
         cross = (~landed) & (p_next[:, 2] <= table_z) & (v_next[:, 2] < 0)
         # inside the step the ball follows p + v tau + a tau^2 / 2: solve its height for the table
         h = (p[:, 2] - table_z).clamp_min(0.0)
-        tau = ((-v[:, 2] - (v[:, 2].square() - 2 * a[:, 2] * h).clamp_min(0.0).sqrt()) / a[:, 2]).clamp(0.0, dt)
+        # Bound the inactive square-root derivative for backpropagation through flight,
+        # and use the linear solution in a step with negligible vertical acceleration.
+        root = (v[:, 2].square() - 2 * a[:, 2] * h).clamp_min(1e-12).sqrt()
+        curved = a[:, 2].abs() > 1e-8
+        tau = torch.where(curved, (-v[:, 2] - root) / torch.where(curved, a[:, 2], 1.),
+                          h / (-v[:, 2]).clamp_min(1e-8)).clamp(0.0, dt)
         where = torch.where(cross[:, None], p[:, :2] + v[:, :2] * tau[:, None] + 0.5 * a[:, :2] * tau[:, None].square(), where)
         landed = landed | cross
         p, v = p_next, v_next
@@ -761,6 +770,17 @@ class FourStrokeTask:
         self.q_dq = torch.tensor(adapter["delta_q"][keep], **f32)
         self.q_ddq = torch.tensor(adapter["delta_dq"][keep], **f32)
         self.q_family = torch.tensor(family, device=dev)
+        self.timing_aim = None
+        if not math.isfinite(cfg.landing_timing_weight) or cfg.landing_timing_weight < 0:
+            raise ValueError("landing_timing_weight must be finite and nonnegative")
+        if cfg.landing_timing_weight > 0:
+            if not all(math.isfinite(v) and v > 0 for v in (cfg.landing_timing_aim_m, cfg.landing_timing_drift_m)):
+                raise ValueError("landing timing cost scales must be finite and positive")
+            if cfg.landing_timing_direct_aim_xy and (len(cfg.landing_timing_direct_aim_xy) != 2
+                    or not all(map(math.isfinite, cfg.landing_timing_direct_aim_xy))):
+                raise ValueError("landing_timing_direct_aim_xy must contain two finite coordinates")
+            aim = bank["intended_landing_xy"][keep] if "intended_landing_xy" in bank else np.full((len(keep), 2), np.nan)
+            self.timing_aim = torch.tensor(aim, **f32)
         plane = (pos[:, 0] >= cfg.plane_x[0]) & (pos[:, 0] <= cfg.plane_x[1])
         low = pos[:, 2] <= cfg.low_z_max
         high = pos[:, 2] >= cfg.high_z_min
@@ -813,6 +833,17 @@ class FourStrokeTask:
                 raise ValueError("extra question bank is too small")
             cat = lambda t, v: torch.cat((t, torch.tensor(v[rows], **f32)))  # noqa: E731
             self.extra = torch.arange(len(self.q_pos), len(self.q_pos) + len(rows), device=dev)
+            if self.timing_aim is not None:
+                aims = []
+                for f in files:
+                    size = len(f["qualified"])
+                    if cfg.landing_timing_direct_aim_xy:
+                        aims.append(np.broadcast_to(cfg.landing_timing_direct_aim_xy, (size, 2)))
+                    elif "intended_landing_xy" in f:
+                        aims.append(f["intended_landing_xy"])
+                    else:
+                        aims.append(np.full((size, 2), np.nan))
+                self.timing_aim = cat(self.timing_aim, np.concatenate(aims))
             self.q_pos, self.q_vel = cat(self.q_pos, x["target_position_offset"]), cat(self.q_vel, x["target_velocity"])
             self.q_vin, self.q_spin = cat(self.q_vin, x["incoming_velocity"]), cat(self.q_spin, x["incoming_spin"])
             pad = torch.zeros(len(rows), self.q_dq.shape[1], **f32)  # no clip adapter: these rows have a strike pose
@@ -1418,6 +1449,8 @@ class FourStrokeTask:
                 handoff=torch.where(self.entry >= 0, handoff_weight(
                     self.entry.float() * self.dt, self.cfg.entry_handoff_s), torch.zeros_like(tts)),
             )
+            if self.timing_aim is not None:
+                self._tape["timing_aim"] = self.timing_aim[row]
         return self._tape
 
     def timed_out(self):

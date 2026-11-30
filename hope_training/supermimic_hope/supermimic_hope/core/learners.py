@@ -14,6 +14,7 @@ import torch
 from torch import nn
 
 from .dynamics import state_loss
+from .landing_timing import trajectory_penalties
 
 
 @dataclass
@@ -227,6 +228,8 @@ class PolicyLearner:
         ret = torch.zeros(s.shape[0], device=s.device)
         survival = torch.ones_like(ret)
         feats, rewards, dones = [], [], []
+        timing = task.cfg.landing_timing_weight > 0
+        states, discounts = [s], []
         # Reference kinematics of the whole window in one batched pass.
         ref_bodies = task.reference_bodies(b["tape"]["ref"])
         # Entry handoff: inside it the model is driven by the blended command (task.handoff).
@@ -247,17 +250,25 @@ class PolicyLearner:
             r = task.reward(s, a, a_prev, nxt, ref_bodies=tuple(x[:, t + 1] for x in ref_bodies), a_prev2=a_prev2,
                             s_prev=s_prev, q_exec=q_exec)
             d = task.term_prob(s, nxt)
+            if timing:
+                states.append(s)
+                discounts.append(cfg.gamma ** t * survival)
             ret = ret + cfg.gamma ** t * survival * r
             survival = survival * (1 - d)
             rewards.append(r.detach())
             dones.append(d.detach())
             history = torch.cat((history[:, 1:], frame[:, None].detach()), 1) if history.shape[1] else history
             a_prev2, a_prev, q_prev = a_prev, a, q_cmd
+        rewards = torch.stack(rewards)
+        if timing:
+            penalty = trajectory_penalties(task, torch.stack(states, 1), b["tape"]).T
+            ret = ret - (torch.stack(discounts) * penalty).sum(0)
+            rewards = rewards - penalty.detach()
         last = {k: v[:, H] for k, v in b["tape"].items()}
         last_feat = task.critic_obs(s, a_prev, last, ctx)
         value = self.critic(last_feat).clamp(max=self.v_max)
         ret = ret + cfg.gamma ** H * survival * value
-        return ret, torch.stack(feats), torch.stack(rewards), torch.stack(dones), last_feat.detach(), survival.detach()
+        return ret, torch.stack(feats), rewards, torch.stack(dones), last_feat.detach(), survival.detach()
 
     def update(self, b):
         return self._update(b)

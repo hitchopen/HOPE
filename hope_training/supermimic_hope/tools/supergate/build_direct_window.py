@@ -102,6 +102,8 @@ def main():
     p.add_argument("--assets", type=Path, default=ASSETS)
     p.add_argument("--notices", nargs="+", type=float, default=[0.3, 0.4])
     p.add_argument("--per-family", type=int)
+    p.add_argument("--drift-m", type=float, default=0.10)
+    p.add_argument("--aim-m", type=float, default=0.30)
     p.add_argument("--seed", type=int, default=811)
     p.add_argument("--objective", choices=["landing", "kinematic"], default="landing")
     p.add_argument(
@@ -111,6 +113,10 @@ def main():
         help="landing aim in station coordinates; default is the commissioned shot",
     )
     args = p.parse_args()
+    if not all(np.isfinite(v) and v > 0 for v in (args.drift_m, args.aim_m)):
+        p.error("landing cost scales must be finite and positive")
+    if args.aim_xy and not np.isfinite(args.aim_xy).all():
+        p.error("--aim-xy must contain finite coordinates")
     ticks = np.unique(np.round(np.asarray(args.notices) / 0.02).astype(int))
     if (
         len(ticks) != len(args.notices)
@@ -120,6 +126,7 @@ def main():
     ):
         p.error("notices must be distinct control ticks from 0.24 seconds")
     z = np.load(args.bank)
+    aims = z["intended_landing_xy"] if "intended_landing_xy" in z else None
     rows = np.flatnonzero(z["qualified"])
     fam = z["family"][rows]
     if args.per_family:
@@ -161,7 +168,9 @@ def main():
                         v / np.linalg.norm(v),
                         task.q_vin[row].numpy(),
                         task.q_spin[row].numpy(),
-                        args.aim_xy,
+                        args.aim_xy if args.aim_xy is not None or aims is None else aims[rows[seg[i]]],
+                        args.drift_m,
+                        args.aim_m,
                     )
                     balls.append(ball)
                 out[start + i, j] = ik.solve(
@@ -196,6 +205,9 @@ def main():
         coeff=out,
         accepted=accepted,
         objective=args.objective,
+        drift_m=args.drift_m,
+        aim_m=args.aim_m,
+        aim_xy=np.asarray(args.aim_xy if args.aim_xy is not None else [], dtype=float),
         clock=direct_clock(task.cfg),
         bank_hashes=[hashlib.sha256(args.bank.read_bytes()).hexdigest()],
         seed=args.seed,

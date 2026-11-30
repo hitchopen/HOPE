@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import copy
 import json
 import math
@@ -12,6 +13,7 @@ from pathlib import Path
 import torch
 
 from .dynamics import Dynamics
+from .landing_timing import TIMING_FIELDS, trajectory_penalties
 from .learners import LearnCfg, PolicyLearner, WorldModelLearner, cosine_lr
 from .nets import Actor, Critic
 from .replay import Tape
@@ -75,6 +77,7 @@ class Trainer:
         self.actor_ema = copy.deepcopy(self.actor).requires_grad_(False)
         self.wm = WorldModelLearner(self.f, cfg.learn, cfg.capture)
         self.pi = PolicyLearner(self.actor, self.critic, self.f, self.task, cfg.learn, cfg.capture)
+        self._timing_window = deque(maxlen=5)
         self.tape = Tape(cfg.buffer_steps, cfg.num_envs, dev)
         self.iteration = 0
         self.resumed_at = 0
@@ -136,6 +139,17 @@ class Trainer:
                     kick[:, 5] *= tc.push_yaw
                     sim.qvel[ids, :6] += kick
                     self.pushes += len(ids)
+            if tc.landing_timing_weight > 0:
+                sample = {key: nxt[key].clone() for key in (*TIMING_FIELDS, "timing_aim") if key in nxt}
+                # Mark real episode and push boundaries before any subsequent window can use them.
+                sample["in_hold"] = torch.maximum(sample["in_hold"], (done | pushed).float())
+                self._timing_window.append((s_next.clone(), sample))
+                if len(self._timing_window) == 5:
+                    states, frames = zip(*self._timing_window)
+                    context = {k: torch.stack([f[k] for f in frames], 1) for k in sample}
+                    penalty = trajectory_penalties(task, torch.stack(states, 1), context, compact=True)[:, -1]
+                    reward = reward - penalty
+                    terms["terms"]["landing_timing"] = -penalty / task.dt
             self.tape.add(record, done | pushed)
             task.observe(s_next, nxt, reward, terms, terminated, truncated)
             self.a_prev2, self.a_prev, self.q_prev = self.a_prev, a, q_cmd
