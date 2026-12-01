@@ -18,6 +18,10 @@ class AdaptiveFlightCommit {
                 double now_s, TrajectorySnapshot& output) noexcept;
   bool poll(double now_s, TrajectorySnapshot& output) noexcept;
   void set_x_hit(double x_hit) noexcept;
+  // After the commit, while revisions of the same flight are still being sent.
+  bool streaming() const noexcept { return streaming_; }
+  // The stream reached its floor: the caller leaves the flight (cleared by reset()).
+  bool stream_finished() const noexcept { return stream_finished_; }
 
  private:
   bool evaluate(double now_s, bool force, TrajectorySnapshot& output) noexcept;
@@ -33,6 +37,11 @@ class AdaptiveFlightCommit {
   double deadline_s_ = std::numeric_limits<double>::infinity();
   double last_evaluation_s_ = -std::numeric_limits<double>::infinity();
   double last_pushed_s_ = -std::numeric_limits<double>::infinity();
+  bool streaming_ = false;
+  bool stream_finished_ = false;
+  double next_stream_s_ = std::numeric_limits<double>::infinity();
+  double saved_strike_s_ = std::numeric_limits<double>::quiet_NaN();
+  double sender_bounce_s_ = std::numeric_limits<double>::quiet_NaN();  // already applied
 };
 
 }  // namespace hope_planner_cpp

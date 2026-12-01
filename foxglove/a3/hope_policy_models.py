@@ -9,13 +9,29 @@ import sys
 from hope_field_assets import atomic_write
 
 LEGACY_MODELS = {'model14600', 'model11999', 'model12600'}
-MODELS = LEGACY_MODELS | {'model17400', 'model12000'}
-MOCAP_MODELS = MODELS - {'model14600'}
+MODELS = LEGACY_MODELS | {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra', 'model14200', 'model14200fusion', 'model15200body', 'model14200best', 'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000'}
+# Receivers without a matched serve trajectory (19000 GRU, 26500): OptiTrack receive only.
+RECEIVE_ONLY_MODELS = {'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000'}
+# Bundles whose catalog entry must declare PPQ004 (matched serve bundles and the receivers above).
+PPQ004_MODELS = {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra',
+                 'model14200', 'model14200fusion', 'model14200best', 'model15200body'} | RECEIVE_ONLY_MODELS
+# Models refused in KERNEL mode. 14200 Best shares 14600's observation interface and is approved for
+# Kernel debugging (operator decision 2026-11-14); every other model still requires OptiTrack.
+MOCAP_MODELS = MODELS - {'model14600', 'model14200best'}
 SERVE_CSV_NAMES = {
+    'model400center3': 'v23-400-center3.csv',
+    'model400': 'v23-400.csv',
+    'model14200': 'v23-14200.csv',
+    'model14200fusion': 'v23-14200-fusion.csv',
+    'model15200body': 'v23-15200-body.csv',
+    'model14200best': 'v23-14200-best.csv',
     'model14600': 'a3p_op3_serve025_v23_branch110_model14600.csv',
     'model12600': 'v23-12600.csv',
     'model17400': 'v23-17400.csv',
     'model12000': 'v23-12000.csv',
+    'model13800': 'v23-13800.csv',
+    'modelfusion': 'v23-fusion.csv',
+    'model13800astra': 'v23-13800-astra.csv',
 }
 
 def catalog_installed(root):
@@ -30,25 +46,32 @@ def catalog_installed(root):
         return False
     return True
 
-def inspect(root, model=None):
+def catalog_models(root):
     catalog = json.loads((root / 'catalog.json').read_text())
     # Fresh robots may install one reviewed bundle; never fabricate legacy entries.
     if (catalog.get('version') != 1 or not isinstance(catalog.get('models'), dict)
             or not catalog['models'] or not set(catalog['models']) <= MODELS):
         raise ValueError('invalid policy catalog')
+    return catalog['models']
+
+def inspect(root, model=None):
+    models = catalog_models(root)
     selected = json.loads((root / 'selected.json').read_text())['model'] if (root / 'selected.json').exists() else 'model14600'
     if selected not in MODELS or (model is not None and model not in MODELS):
         raise ValueError('unknown policy model')
     name = selected if model is None else model
-    if name not in catalog['models']:
+    if name not in models:
         raise ValueError(f'policy bundle not installed: {name}')
-    entry = catalog['models'][name]
+    entry = models[name]
     if name == 'model17400' and entry.get('required_ball_model') != 'ppq004':
         raise ValueError('model17400 requires PPQ004')
+    if name in RECEIVE_ONLY_MODELS and (entry.get('receive_only') is not True or entry.get('serve_csv') is not None
+                                        or entry.get('required_ball_model') != 'ppq004'):
+        raise ValueError(f'{name} is a receive-only PPQ004 bundle without a serve CSV')
     legacy_receive = name == 'model17400' and entry.get('receive_only') is True
     if legacy_receive and entry.get('serve_csv') is not None:
         raise ValueError('receive-only model17400 must not carry a serve CSV')
-    if name == 'model12000' or (name == 'model17400' and not legacy_receive) or (
+    if name in {'model400center3', 'model400', 'model12000', 'model13800', 'modelfusion', 'model13800astra', 'model14200', 'model14200fusion', 'model14200best', 'model15200body'} or (name == 'model17400' and not legacy_receive) or (
             name in SERVE_CSV_NAMES and entry.get('receive_only') is False):
         serve = entry.get('serve_csv')
         if (entry.get('required_ball_model') != 'ppq004' or entry.get('receive_only') is not False
@@ -74,7 +97,7 @@ def handle(root, request):
     op = request.get('op')
     if op == 'list_policy_models':
         models = {}
-        for name in sorted(MODELS):
+        for name in sorted(catalog_models(root)):
             try:
                 models[name] = {**inspect(root, name), 'available': True, 'reason': ''}
             except (OSError, ValueError, KeyError, TypeError) as exc:

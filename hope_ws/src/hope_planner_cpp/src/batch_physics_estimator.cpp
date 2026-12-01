@@ -59,6 +59,7 @@ BatchPhysicsEstimator::BatchPhysicsEstimator(
 
 void BatchPhysicsEstimator::reset() noexcept {
   sample_count_ = 0;
+  free_flight_spin_valid_ = false;
   begin_flight();
 }
 
@@ -68,6 +69,17 @@ void BatchPhysicsEstimator::begin_flight() noexcept {
   bounce_detected_ = false;
   flight_bounce_seen_ = false;
   post_bounce_only_ = false;
+  spin_after_contact_valid_ = false;
+}
+
+void BatchPhysicsEstimator::set_spin_after_contact(const Vec3& omega_rad_s) noexcept {
+  spin_after_contact_valid_ = omega_rad_s.allFinite();
+  if (spin_after_contact_valid_) spin_after_contact_ = omega_rad_s;
+}
+
+void BatchPhysicsEstimator::set_free_flight_spin(const Vec3& omega_rad_s) noexcept {
+  free_flight_spin_valid_ = omega_rad_s.allFinite();
+  if (free_flight_spin_valid_) free_flight_spin_ = omega_rad_s;
 }
 
 bool BatchPhysicsEstimator::bounce_transition_active() const noexcept {
@@ -367,6 +379,12 @@ bool BatchPhysicsEstimator::simulate_positions(
     State6* latest_state, Vec3* latest_spin) const noexcept {
   State6 state = initial;
   Vec3 omega = pre_spin_.omega_rad_s;
+  // No spin from the orientation, one free flight in the window, and its spin
+  // known from the contact before it.
+  if (config_.spin_enabled && !pre_spin_.valid && free_flight_spin_valid_ &&
+      !bounce_transition_active()) {
+    omega = free_flight_spin_;
+  }
   positions[0] = state.head<3>();
   double current_t = samples_[0].source_time_s;
   for (std::size_t i = 1; i < sample_count_; ++i) {
@@ -424,6 +442,7 @@ BallState BatchPhysicsEstimator::estimate() noexcept {
       post_config.post_bounce_min_span_s = 0.0;  // no recursive contact fit
       BatchPhysicsEstimator post(physics_, post_config, spin_config_);
       for (std::size_t i = first; i < sample_count_; ++i) post.push(samples_[i]);
+      if (spin_after_contact_valid_) post.set_free_flight_spin(spin_after_contact_);
       BallState measured = post.estimate();
       if (measured.valid && !measured.bounce_epoch_active) {
         measured.bounce_epoch_active = true;
@@ -554,6 +573,9 @@ BallState BatchPhysicsEstimator::estimate() noexcept {
   output.physics_spin.omega_rad_s = latest_spin;
   if (bounce_transition_active() && !post_spin_.valid && pre_spin_.valid)
     output.physics_spin.reason = "spin_propagated_through_observed_contact";
+  if (config_.spin_enabled && !pre_spin_.valid && free_flight_spin_valid_ &&
+      !bounce_transition_active())
+    output.physics_spin.reason = "spin_from_velocity_change_at_contact";
   output.source_time_s = samples_[sample_count_ - 1].source_time_s;
   output.residual_rms_m = std::sqrt(squared_sum / static_cast<double>(sample_count_));
   output.residual_max_m = residual_max;

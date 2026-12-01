@@ -4,6 +4,7 @@ Runtime workflow ported from the October 11–13 updates and adapted to the
 public `main` layout and package builder. New-robot baseline acceptance is described below. The Laptop installation guide is
 [DISTROBOX_SETUP.md](../DISTROBOX_SETUP.md). Commands below build/package or
 inspect locally; simulation and hardware operations are identified separately.
+For the field profiles, both commissioning paths and the daily checks, use the [field setup checklist](field_setup_checklist.md).
 The native deployment project in this checkout is `a3_deploy/a3_deploy_example/`.
 
 ## 0. 怎样才算成功
@@ -39,8 +40,8 @@ test -s "$HOPE_POLICY_DIR/params/deploy.yaml"
 test -s "$HOPE_POLICY_DIR/exported/policy.onnx"
 ```
 
-Both files come from the same export. For the bundled public policy, use
-`a3_deploy/a3_deploy_example/models/model_21800/policy`. Export instructions for
+Both files come from the same export. For the bundled FT48 policy, use
+`a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/policy`. FT89 uses the sibling `model159000/ft89_159000/policy` under `foxglove_policies/`. Export instructions for
 other policies remain in [the public quickstart](../../QUICKSTART_A3_ISAAC.md). A training checkpoint alone is not a
 deployable package. Keep the exported metadata and motion identity; a new
 policy does not require editing C++ or changing the observation recipe by hand.
@@ -94,9 +95,9 @@ distrobox enter hope -- env HOPE_ROOT="$HOPE_ROOT" bash -lc '
   set -eo pipefail
   source /opt/ros/jazzy/setup.bash
   cd "$HOPE_ROOT/hope_ws"
-  rosdep install --from-paths src --ignore-src --rosdistro jazzy -r -y
+  rosdep install --from-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src --ignore-src --rosdistro jazzy -r -y
   colcon build --symlink-install \
-    --base-paths src ../NatNet2ROS2/src \
+    --base-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src \
     --packages-up-to hope_msgs hope_bringup hope_planner_cpp motion_capture_tracking \
     --cmake-args -DBUILD_TESTING=OFF \
       -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3
@@ -277,8 +278,7 @@ manual recording steps are not the default current workflow.
 HDU Planner 与 MDU Runner 是两个独立产物；x86 ELF 不能复制去冒充 ARM 程序。
 
 选择新 MDU slot 前保存旧目标与 SHA，机器人可靠支撑并进入 PASSIVE，再由既有 lifecycle 停止会话。
-在 **MDU helper 实际读取的** `~/.config/hope-foxglove/lifecycle.env` 中维护 `HOPE_MDU_DEPLOY`，
-或按已安装的固定部署链接选择新 slot；只改 Laptop 同名文件不等于 MDU 已切换。
+使用 catalog 的 MDU 从 `/agibot/hope-policy-models/selected.json` 解析已校验的部署槽位；HDU 的选中项须匹配。仅无 catalog 的旧部署使用 helper 的 `HOPE_MDU_DEPLOY` 回退路径。按[新机验收](new_robot_commissioning.md)核对实际选择、路径与 SHA。
 同时按本次版本更新 HDU Planner 和 Laptop 球包器；不要覆盖正在运行的二进制。
 启动后核对 `/proc/<PID>/exe`、进程参数、策略 SHA 和运行时参数，再记录采用结果。
 回退也经过相同的受支撑/PASSIVE→停止→旧 slot→PASSIVE 流程，保留失败会话数据。

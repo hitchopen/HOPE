@@ -1,6 +1,6 @@
 # a3_deploy / a3_deploy_example
 
-> Current deployment: **model17400 + PPQ004**, receive-only. See [bundle staging](../../docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment).
+> The [field setup checklist](../../docs/operations/field_setup_checklist.md) covers the computer, HDU, MDU and FT48/FT89 receive-only packages. The October [model17400 staging example](../../docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment) is retained below.
 > For the shared real-ball coefficients, see [ball physics](../../docs/operations/ball_physics_calibration.md).
 > Runner mode transitions and terminal serve recovery: [control contract](../../docs/operations/foxglove_runner_control_contract.md).
 > Staging a package does not activate the robot.
@@ -69,7 +69,7 @@ The 110-D observation, in order:
 There is no swing-side observation — the side travels on the wire as
 `swing_sign` and is consumed by the runner's engage logic, never by the actor.
 
-## Current deployment bundle
+## Model17400 receive-only reference bundle
 
 Build a complete target-matched Runner distribution, then stage the model17400
 export without editing its metadata or deploy parameters:

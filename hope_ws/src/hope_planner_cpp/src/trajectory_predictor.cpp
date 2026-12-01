@@ -170,7 +170,8 @@ StrikeTarget TrajectoryPredictor::predict(
       output.ball_velocity = Vec3(vx_cross, vy_cross, vz_cross);
       output.strike_source_time_s = t_cross;
       output.predicted_bounces = bounces - (crossing_before_bounce ? 1 : 0);
-      // Reach admission is separate from the geometric crossing prediction.
+      // Interception geometry is independent of an old policy's minimum height.
+      // A low descending crossing can still occur before table contact.
       output.valid = true;
       output.reason = "prediction_valid";
       return output;
@@ -277,6 +278,7 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
   StrikeTarget output;
   output.ball_position = state.position;
   output.ball_velocity = state.velocity;
+  output.ball_spin_rad_s = omega_rad_s;
   output.strike_source_time_s = state.source_time_s;
   output.reason = "prediction_running";
   if (!state.valid || !state.position.allFinite() || !state.velocity.allFinite() ||
@@ -300,10 +302,14 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
   const double table_y_lo = table_.y_max - table_.width;
   const bool use_magnus =
       mode == SpinPhysicsMode::kNakashimaBounceAndMagnus ||
-      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus;
+      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus ||
+      mode == SpinPhysicsMode::kVenueGripBounceFlightSpin;
   const bool use_venue_grip =
       mode == SpinPhysicsMode::kVenueGripBounce ||
-      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus;
+      mode == SpinPhysicsMode::kVenueGripBounceAndMagnus ||
+      mode == SpinPhysicsMode::kVenueGripBounceFlightSpin;
+  // The spin bends the flight only; the table meets the ball as if it had none.
+  bool flight_spin_pending = mode == SpinPhysicsMode::kVenueGripBounceFlightSpin;
 
   Vec3 position = state.position;
   Vec3 velocity = state.velocity;
@@ -314,6 +320,7 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
   for (int step = 0; step < max_steps; ++step) {
     const Vec3 previous_position = position;
     const Vec3 previous_velocity = velocity;
+    const Vec3 previous_omega = omega;
     const Vec3 acceleration = flight_acceleration(velocity, omega, use_magnus);
     Vec3 velocity_new = velocity + acceleration * dt;
     Vec3 position_new = position + velocity * dt + 0.5 * acceleration * dt * dt;
@@ -341,6 +348,10 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
         bounce_position.z() = contact_z;
         const double bounce_dt = fraction * dt;
         const Vec3 velocity_at_bounce = velocity + acceleration * bounce_dt;
+        if (flight_spin_pending) {
+          omega.setZero();
+          flight_spin_pending = false;
+        }
         Vec3 post_omega = omega;
         if (use_venue_grip) {
           apply_venue_grip_bounce(
@@ -408,9 +419,11 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
       crossing_position.x() = x_hit;
       output.ball_position = crossing_position;
       output.ball_velocity = crossing_velocity;
+      output.ball_spin_rad_s = crossing_before_bounce ? previous_omega : omega;
       output.strike_source_time_s = crossing_time;
       output.predicted_bounces = bounces - (crossing_before_bounce ? 1 : 0);
-      // A low descending crossing can still precede physical table contact.
+      // Keep low descending crossings; bounce ordering and reach admission are
+      // separate from this trajectory prediction, with no fixed 5-cm cutoff.
       output.valid = true;
       output.reason = "prediction_valid";
       return output;
@@ -422,6 +435,7 @@ StrikeTarget TrajectoryPredictor::predict_with_spin(
 
   output.ball_position = position;
   output.ball_velocity = velocity;
+  output.ball_spin_rad_s = omega;
   output.strike_source_time_s = time_s;
   output.predicted_bounces = bounces;
   if (state.position.x() <= x_hit) {

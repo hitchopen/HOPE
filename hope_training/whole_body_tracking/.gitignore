@@ -59,7 +59,6 @@ artifacts/
 
 # Keep the selected model_14600 baseline export at the requested stable path.
 !checkpoints/
-!checkpoints/policy.onnx
 
 # Published PPQ004 / 3star question bank used by HOPEPingPongStationaryRally.
 !/assets/

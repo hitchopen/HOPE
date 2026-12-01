@@ -13,7 +13,7 @@ Options:
   --runtime-cfg PATH   Source A3 runtime YAML. Defaults to the repo A3 config.
   --policy-dir PATH    Unitree-style ping-pong policy directory containing
                        params/deploy.yaml and exported/policy.onnx. Defaults to
-                       the published model_21800 bundle.
+                       the FT48-137000 receive bundle.
   --smpl-zmq-host HOST Override packaged smpl_zmq.host. By default x86_64 uses
                        localhost, while rockchip and thor use the fixed HDU
                        address 10.42.10.10 when the source config still has a
@@ -61,7 +61,7 @@ THIRDPARTY_ROOT="${VENDOR_PAYLOAD_ROOT}/thirdparty"
 
 ARCH=""
 RUNTIME_CFG="${GEAR_ROOT}/src/a3/a3_deploy_onnx_ref/config/a3_runtime_config.yaml"
-POLICY_DIR="${A3_PINGPONG_POLICY_DIR_SOURCE:-${HOPE_RUNNER_ROOT}/models/model_21800/policy}"
+POLICY_DIR="${A3_PINGPONG_POLICY_DIR_SOURCE:-${HOPE_RUNNER_ROOT}/models/foxglove_policies/model137000/ft48_137000/policy}"
 PINGPONG_RUNTIME_CFG="${HOPE_RUNNER_ROOT}/src/a3/a3_deploy_onnx_ref/config/a3_runtime_config.pingpong.hitter_pingpong.yaml"
 SMPL_ZMQ_HOST_OVERRIDE=""
 INSIDE_DOCKER=0
@@ -1114,8 +1114,20 @@ stage_pingpong_runtime_and_policy() {
     "${pingpong_cfg_dir}/a3_aimrt_config.pingpong_iceoryx.yaml" \
     "${pingpong_cfg_dir}/a3_aimrt_config.pingpong_ros2body.yaml" \
     "${PKG_DIR}/config/"
+  local receive_marker="${POLICY_DIR}/../receive_only.policy_sha256"
+  if [[ -f "${receive_marker}" ]]; then
+    if [[ "$(cat "${receive_marker}")" != "$(sha256sum "${policy_onnx}" | cut -d' ' -f1)" ]]; then
+      echo "receive-only marker does not match the packaged policy" >&2
+      exit 1
+    fi
+  fi
   install -m 0644 "${policy_deploy}" "${PKG_DIR}/policy/params/deploy.yaml"
   install -m 0644 "${policy_onnx}" "${PKG_DIR}/policy/exported/policy.onnx"
+  if [[ -f "${receive_marker}" ]]; then
+    install -m 0644 "${receive_marker}" "${PKG_DIR}/receive_only.policy_sha256"
+  else
+    rm -f -- "${PKG_DIR}/receive_only.policy_sha256"
+  fi
 }
 
 stage_body_drive_debug_files() {
@@ -1413,7 +1425,7 @@ verify_pingpong_package() {
   done
   if [[ ! -x "${PKG_DIR}/a3_deploy_onnx_ref_pingpong" ||
         ! -x "${PKG_DIR}/run_a3_pingpong.sh" ]]; then
-    echo "model_21800 Runner entrypoints are not executable" >&2
+    echo "ping-pong Runner entrypoints are not executable" >&2
     exit 1
   fi
 
@@ -1434,9 +1446,9 @@ if not expected:
     raise SystemExit("missing provenance.policy_sha256 in packaged deploy.yaml")
 if actual != expected:
     raise SystemExit(
-        f"packaged model_21800 policy SHA mismatch: expected={expected} actual={actual}"
+        f"packaged ping-pong policy SHA mismatch: expected={expected} actual={actual}"
     )
-print(f"model_21800 policy SHA256 verified: {actual}")
+print(f"ping-pong policy SHA256 verified: {actual}")
 PY
 }
 

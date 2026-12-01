@@ -1,0 +1,10 @@
+hope_ball_flight_packetizer:
+  ros__parameters:
+    commit_gate_x: 2.2
+    adaptive_policy_lead_s: 0.35
+    adaptive_scheduling_x_hit: 0.0
+    adaptive_stream_period_s: 0.02
+    adaptive_stream_floor_s: 0.04
+    first_bounce_spin_enabled: true
+    flight_spin_enabled: true
+    own_bounce_spin_enabled: false

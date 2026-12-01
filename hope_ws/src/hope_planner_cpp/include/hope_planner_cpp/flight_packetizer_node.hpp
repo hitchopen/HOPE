@@ -5,12 +5,15 @@
 #include "hope_planner_cpp/local_play_state_status.hpp"
 #include "hope_planner_cpp/batch_physics_estimator.hpp"
 #include "hope_planner_cpp/spin_estimator.hpp"
+#include "hope_planner_cpp/flight_packet_qos.hpp"
 
 #include <geometry_msgs/msg/pose_array.hpp>
 #include <hope_msgs/msg/ball_flight_packet.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 
+#include <std_srvs/srv/set_bool.hpp>
+#include <std_msgs/msg/u_int8_multi_array.hpp>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -28,6 +31,7 @@ class FlightPacketizerNode final : public rclcpp::Node {
  public:
   explicit FlightPacketizerNode(
       const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
+  ~FlightPacketizerNode() override;
 
   int local_status_port() const { return local_status_ ? local_status_->port() : 0; }
 
@@ -57,6 +61,14 @@ class FlightPacketizerNode final : public rclcpp::Node {
   static std::int64_t steady_now_ns() noexcept;
   static std::int64_t wall_now_ns() noexcept;
 
+  void configure_feature_controls();
+  void apply_features(unsigned mask);
+  void publish_features();
+  std::string feature_state_file_;
+  unsigned requested_features_ = 0;
+  std::vector<rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr> feature_services_;
+  rclcpp::Publisher<std_msgs::msg::UInt8MultiArray>::SharedPtr feature_status_;
+  rclcpp::TimerBase::SharedPtr feature_timer_;
   IncomingTrajectoryConfig trajectory_config_;
   CommitPredictionConfig prediction_config_;
   IncomingTrajectory trajectory_;
@@ -81,6 +93,10 @@ class FlightPacketizerNode final : public rclcpp::Node {
   std::string producer_instance_id_;
   std::string packet_topic_;
   int ball_pose_index_ = 0;
+  // TEST ONLY (Gate3): drop the ball's orientation, as when the mocap gives no
+  // coherent rotation (served balls on the real table). The simulator's
+  // orientation is exact, so without this the Planner always has the spin.
+  bool test_ignore_ball_orientation_ = false;
   std::vector<std::int64_t> retransmit_delays_ms_;
   std::atomic<std::uint64_t> sample_sequence_{0};
   std::deque<PendingTransmit> pending_transmits_;
@@ -91,6 +107,7 @@ class FlightPacketizerNode final : public rclcpp::Node {
   rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr pose_subscription_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr hit_plane_subscription_;
   rclcpp::Publisher<hope_msgs::msg::BallFlightPacket>::SharedPtr packet_publisher_;
+  std::unique_ptr<BoundedFlightPacketSender> packet_sender_;
   std::unique_ptr<LocalPlayStateStatus> local_status_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr gated_pose_publisher_;
   rclcpp::TimerBase::SharedPtr retransmit_timer_;

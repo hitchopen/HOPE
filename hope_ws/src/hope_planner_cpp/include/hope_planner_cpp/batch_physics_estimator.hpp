@@ -26,6 +26,18 @@ class BatchPhysicsEstimator {
   void push(const BallSample& sample) noexcept;
   BallState estimate() noexcept;
 
+  // The spin the ball left the table with at the contact of this flight, measured
+  // elsewhere from the velocity change at that contact (own_bounce_spin.hpp). In
+  // single-flight mode the free flight after the observed contact is fitted with
+  // it when the orientation gives no spin; without it that flight is fitted as
+  // one of a ball that does not turn, and the fit ends with a velocity that is
+  // too slow (a rising top-spin ball is pushed on by the Magnus force). Cleared
+  // by reset() and begin_flight().
+  void set_spin_after_contact(const Vec3& omega_rad_s) noexcept;
+  // The same for a window that holds one free flight and no contact (a receiver
+  // that is sent the samples after the contact only). Cleared by reset().
+  void set_free_flight_spin(const Vec3& omega_rad_s) noexcept;
+
   std::size_t sample_count() const noexcept { return sample_count_; }
   double sample_span_s() const noexcept;
   bool bounce_detected() const noexcept { return bounce_detected_; }
@@ -66,6 +78,10 @@ class BatchPhysicsEstimator {
   bool bounce_detected_ = false;
   bool flight_bounce_seen_ = false;
   bool post_bounce_only_ = false;
+  Vec3 spin_after_contact_ = Vec3::Zero();
+  bool spin_after_contact_valid_ = false;
+  Vec3 free_flight_spin_ = Vec3::Zero();
+  bool free_flight_spin_valid_ = false;
 
   // Reused scratch space: seven trajectories = baseline + one forward
   // finite-difference trajectory per state component.

@@ -1,0 +1,16 @@
+aimrt:
+  plugin:
+    plugins:
+      - name: iceoryx_plugin
+        path: ./libaimrt_iceoryx_plugin.so
+        options:
+          shm_init_size: 2048
+  log:
+    core_lvl: Warn
+    backends: []
+  channel:
+    backends:
+      - type: iceoryx
+    sub_topics_options:
+      - topic_name: "/body_drive/(waist|leg|arm|neck)_joint_state"
+        enable_backends: [iceoryx]

@@ -60,24 +60,75 @@ IncomingTrajectory::IncomingTrajectory(IncomingTrajectoryConfig config,
     prediction.estimator.max_sample_gap_s = config_.estimator_max_sample_gap_s;
     adaptive_commit_ = std::make_unique<AdaptiveFlightCommit>(config_.adaptive, prediction);
   }
+  if (config_.carried_spin.enabled) {
+    config_.carried_spin.net_x = config_.net_x;
+    prediction.estimator.window_s = config_.estimator_window_s;
+    prediction.estimator.max_sample_gap_s = config_.estimator_max_sample_gap_s;
+    first_bounce_ = std::make_unique<FirstBounceSpin>(prediction.observed_physics,
+        prediction.estimator, prediction.spin_estimator, config_.carried_spin);
+  }
+  if (config_.flight_spin.enabled) {
+    config_.flight_spin.net_x = config_.net_x;
+    flight_spin_ = std::make_unique<FlightSpin>(prediction.observed_physics, config_.flight_spin);
+  }
+  if (config_.own_bounce_spin.enabled) {
+    config_.own_bounce_spin.net_x = config_.net_x;
+    prediction.estimator.window_s = config_.estimator_window_s;
+    prediction.estimator.max_sample_gap_s = config_.estimator_max_sample_gap_s;
+    own_bounce_ = std::make_unique<OwnBounceSpin>(prediction.observed_physics,
+        prediction.estimator, prediction.spin_estimator, config_.own_bounce_spin);
+  }
 }
 
 IncomingTrajectory::~IncomingTrajectory() = default;
 
+unsigned IncomingTrajectory::feature_mask() const noexcept {
+  return (config_.commit_gate_x > config_.net_x ? 1U : 0U)
+      | (config_.adaptive.stream_period_s > 0.0 ? 2U : 0U)
+      | (config_.carried_spin.enabled ? 4U : 0U) | (config_.flight_spin.enabled ? 8U : 0U);
+}
+
+void IncomingTrajectory::queue_features(IncomingTrajectoryConfig config, CommitPredictionConfig prediction) {
+  pending_features_ = std::make_unique<IncomingTrajectory>(std::move(config), std::move(prediction));
+  if (phase_ != IncomingPhase::kCollectIncoming && phase_ != IncomingPhase::kWaitCommit)
+    adopt_features();
+}
+
+void IncomingTrajectory::adopt_features() noexcept {
+  if (!pending_features_) return;
+  config_ = pending_features_->config_;
+  adaptive_commit_.swap(pending_features_->adaptive_commit_);
+  first_bounce_.swap(pending_features_->first_bounce_);
+  flight_spin_.swap(pending_features_->flight_spin_);
+  own_bounce_.swap(pending_features_->own_bounce_);
+  pending_features_.reset();
+}
+
 void IncomingTrajectory::set_prediction_x_hit(double x_hit) noexcept {
+  if (pending_features_) pending_features_->set_prediction_x_hit(x_hit);
   if (adaptive_commit_) adaptive_commit_->set_x_hit(x_hit);
 }
 
 IncomingTrajectoryUpdate IncomingTrajectory::poll(double wall_time_s) noexcept {
   IncomingTrajectoryUpdate update;
   TrajectorySnapshot selected;
-  if (phase_ == IncomingPhase::kWaitCommit && adaptive_commit_ &&
-      adaptive_commit_->poll(wall_time_s, selected)) finish_snapshot(std::move(selected), update);
+  if (phase_ == IncomingPhase::kWaitCommit && adaptive_commit_) {
+    if (adaptive_commit_->poll(wall_time_s, selected)) {
+      finish_snapshot(std::move(selected), update);
+    } else if (adaptive_commit_->stream_finished()) {
+      adaptive_commit_->reset();
+      leave_flight();
+    }
+  }
   return update;
 }
 
 void IncomingTrajectory::reset_phase(bool keep_epoch) noexcept {
+  adopt_features();
   if (adaptive_commit_) adaptive_commit_->reset();
+  if (first_bounce_) first_bounce_->reset();
+  if (flight_spin_) flight_spin_->reset();
+  if (own_bounce_) own_bounce_->reset();
   phase_ = IncomingPhase::kSeekIncoming;
   pre_roll_count_ = 0;
   history_count_ = 0;
@@ -194,7 +245,12 @@ std::size_t IncomingTrajectory::incoming_boundary_index() const noexcept {
 void IncomingTrajectory::start_incoming(
     const char* reason,
     IncomingTrajectoryUpdate& update) noexcept {
+  adopt_features();
   if (adaptive_commit_) adaptive_commit_->reset();
+  if (first_bounce_) first_bounce_->reset();
+  if (flight_spin_) flight_spin_->reset();
+  if (own_bounce_) own_bounce_->reset();
+  stream_revision_ = 0;
   const std::size_t boundary = incoming_boundary_index();
   history_count_ = 0;
   net_cross_source_time_s_ = std::numeric_limits<double>::quiet_NaN();
@@ -222,15 +278,16 @@ void IncomingTrajectory::collect_sample(
       sample.source_time_s <= history_[history_count_ - 1].source_time_s) {
     return;
   }
-  const bool crossing = history_count_ > 0 &&
-      history_[history_count_ - 1].position.x() > config_.net_x &&
-      sample.position.x() <= config_.net_x;
+  const bool gated = std::isfinite(config_.commit_gate_x);
+  const double gate_x = gated ? config_.commit_gate_x : config_.net_x;
+  const bool crossing = history_count_ > 0 && sample.position.x() <= gate_x &&
+      (gated || history_[history_count_ - 1].position.x() > gate_x);
   if (crossing && phase_ == IncomingPhase::kCollectIncoming) {
     const BallSample& previous = history_[history_count_ - 1];
     const double denominator = previous.position.x() - sample.position.x();
     const double fraction = denominator > 1.0e-12
         ? std::clamp(
-              (previous.position.x() - config_.net_x) / denominator,
+              (previous.position.x() - gate_x) / denominator,
               0.0, 1.0)
         : 1.0;
     net_cross_source_time_s_ = previous.source_time_s +
@@ -240,13 +297,20 @@ void IncomingTrajectory::collect_sample(
     update.net_crossed = true;
   }
   append_history(sample);
+  if (first_bounce_) first_bounce_->push(sample);
+  if (flight_spin_) flight_spin_->push(sample);
+  if (own_bounce_) own_bounce_->push(sample);
   if (phase_ == IncomingPhase::kWaitCommit && adaptive_commit_) {
     TrajectorySnapshot selected;
     const double now_s = sample.receipt_wall_ns > 0
         ? std::max(sample.source_time_s, static_cast<double>(sample.receipt_wall_ns) * 1e-9)
         : sample.source_time_s;
-    if (adaptive_commit_->consider(candidate_snapshot(), now_s, selected))
+    if (adaptive_commit_->consider(candidate_snapshot(), now_s, selected)) {
       finish_snapshot(std::move(selected), update);
+    } else if (adaptive_commit_->stream_finished()) {
+      adaptive_commit_->reset();
+      leave_flight();
+    }
     return;
   }
   if (phase_ == IncomingPhase::kWaitCommit &&
@@ -270,6 +334,33 @@ TrajectorySnapshot IncomingTrajectory::candidate_snapshot() const noexcept {
   snapshot.one_shot.flight_sequence = trajectory_epoch_;
   snapshot.one_shot.net_cross_source_time_s = net_cross_source_time_s_;
   snapshot.one_shot.commit_source_time_s = commit_source_time_s_;
+  if (first_bounce_)
+    snapshot.sender_bounce_source_time_s = first_bounce_->sender_bounce_source_time_s();
+  if (first_bounce_ && first_bounce_->valid()) {
+    snapshot.carried_spin.valid = true;
+    snapshot.carried_spin.omega_rad_s = first_bounce_->omega_rad_s();
+    snapshot.carried_spin.bounce_source_time_s = first_bounce_->bounce_source_time_s();
+  }
+  // No bounce measured: the top spin fitted to the flight stands in. It has no
+  // contact time, so a table contact the state fit reports supersedes it. The
+  // single-flight fit of this packetizer reports none for the bounce on our
+  // half (it starts again after it), so there the spin fitted before the bounce
+  // goes on to the strike: see FutureContactPredictor::predict.
+  if (!snapshot.carried_spin.valid && flight_spin_ && flight_spin_->valid()) {
+    snapshot.carried_spin.valid = true;
+    snapshot.carried_spin.flight_only = true;
+    snapshot.carried_spin.omega_rad_s = flight_spin_->omega_rad_s();
+  }
+  // The bounce on our half has been measured: from here on the ball has the spin
+  // it came with (as far as one was found) plus what that contact gave it, and
+  // the samples are those of the flight after it.
+  if (own_bounce_ && own_bounce_->valid()) {
+    const Vec3 before = snapshot.carried_spin.valid ? snapshot.carried_spin.omega_rad_s : Vec3::Zero();
+    snapshot.carried_spin = CarriedSpin{};
+    snapshot.carried_spin.valid = true;
+    snapshot.carried_spin.own_bounce = true;
+    snapshot.carried_spin.omega_rad_s = own_bounce_->omega_rad_s(before);
+  }
   return snapshot;
 }
 
@@ -280,14 +371,27 @@ void IncomingTrajectory::make_snapshot(IncomingTrajectoryUpdate& update) noexcep
 void IncomingTrajectory::finish_snapshot(
     TrajectorySnapshot snapshot, IncomingTrajectoryUpdate& update) noexcept {
   snapshot.snapshot_sequence = ++snapshot_sequence_;
+  const bool streaming = adaptive_commit_ && adaptive_commit_->streaming();
+  // A revision is its own packet of the same trajectory epoch: the epoch is the flight,
+  // the bits above 40 number the revision (the first packet is unchanged).
+  if (streaming && stream_revision_ > 0)
+    snapshot.one_shot.flight_sequence = trajectory_epoch_ | (stream_revision_ << 40);
   update.snapshot = std::move(snapshot);
   update.snapshot_ready = true;
+  if (streaming) {
+    ++stream_revision_;  // keep collecting this flight: revisions follow
+    return;
+  }
+  leave_flight();
+}
 
+void IncomingTrajectory::leave_flight() noexcept {
   if (history_count_ > 0) {
     previous_segment_last_source_time_s_ =
         history_[history_count_ - 1].source_time_s;
   }
   history_count_ = 0;
+  stream_revision_ = 0;
   phase_ = IncomingPhase::kWaitOutgoing;
   incoming_confirmations_ = 0;
   outgoing_confirmations_ = 0;

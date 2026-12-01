@@ -1,5 +1,7 @@
 # macOS development and operator setup
 
+For independent wired acquisition, recording and the field three-view Console on one Mac, follow the [Mac field operator guide](mac_field_operator.md).
+
 The Mac build includes both NatNet2ROS2 and VRPN2ROS2, selectable mocap capture,
 the field gripper catalogue, and checked Mac/Linux operator profiles. It does
 not change motion CSVs, Prepare/PD Stand timing, Planner admission or ELink scheduling.
@@ -104,7 +106,7 @@ performance guarantees.
 
 Follow the complete [Mac operator procedure](foxglove_lifecycle.md#macos-operator)
 for the container image, private configuration, trusted host keys, matching HDU
-supervisor/core and Console 1.8.15. The ready-to-install Console must come from
+supervisor/core and the field Console linked in the [Mac field guide](mac_field_operator.md). The ready-to-install Console must come from
 this same release; older bundled panels do not have the profile selector.
 
 Once prerequisites are complete and lifecycle is STOPPED:
@@ -112,6 +114,7 @@ Once prerequisites are complete and lifecycle is STOPPED:
 ```bash
 python3 scripts/macos/operator.py up
 python3 scripts/macos/operator.py bind
+# Field VM: first open the commissioning connection on the Mac (Mac field guide, step 3).
 python3 scripts/macos/operator.py select-mac
 python3 scripts/macos/operator.py status
 # Return session ownership to Linux before stopping the Mac helper:
@@ -130,7 +133,7 @@ automatically. Tunnel sockets are scoped to the HDU/account/port; an old venue's
 tunnel is never silently reused. `select-linux` remains usable without a healthy
 Mac container. The launcher uses only the configured checkout and user's saved
 Foxglove layout; it does not install a LaunchAgent.
-This release uses container contract 3 so a pre-`hope`-group image is not silently
+This release uses container contract 5 so a pre-`hope`-group image is not silently
 reused. Recreate only the named container during the stopped upgrade, keeping
 its home/state/build volumes; the tools never delete it automatically.
 
@@ -144,18 +147,18 @@ are made merely by cloning, building, or installing the Foxglove extension.
 The combined backend loads field schema 5 without losing `new_20261015`, V2/V4
 pants, mocap source, VRPN IP/port/units, table side, addresses or revision. Main's
 older Mac/Linux schema lineage is also accepted. A confirmed update writes schema
-6, adding the persistent `operator_profile`; never relabel an old schema-3 file
+8, retaining the operator profile and venue settings; never relabel an old schema-3 file
 as schema 5 or copy the old backend over an installed schema-5 deployment.
-The `select-mac`/`select-linux` scripts submit all twelve fields together and
+The `select-mac`/`select-linux` scripts submit the selected profile with the stored venue fields and
 refuse an older HDU backend before changing settings. Building this checkout
 does not upgrade the HDU. Keep an existing live schema-5 backend as-is until a
 separately approved, stopped deployment of the matching backend and Console.
 
-Mocap acquisition remains independently started. The 14-field Laptop helper
+Mocap acquisition remains independently started. The Laptop helper
 accepts the gripper, source, VRPN endpoint/units and pants selection; `vrpn`
 launches `avatar_pro_hope_bridge.launch.py`, not NatNet or its marker monitor.
 See [mocap setup](foxglove_mocap_setup.md) for the confirmed-config command and
-the guarded pelvis/world confirmations. The native and Python gripper release
+asset checks and the VRPN world-frame confirmation. The native and Python gripper release
 publishers use the same packaged catalogue and are wire-compared before Runner
 starts; the default remains `legacy`, and building does not select or actuate a gripper.
 
@@ -182,15 +185,15 @@ testing is complete. See the [release verification record](pr54_deployment_verif
 for the distinction between that field acceptance, automated local checks, and
 the separately controlled HDU backend upgrade.
 
-### Local ball-state display and intent (operator container contract 4)
+### Local ball-state display and intent
 
 The laptop C++ classifier and its Console display stay on the operator computer.
-Container contract 4 adds `127.0.0.1:8768:8768` for local ball-state HTTP
+In Docker bridge mode the operator publishes `127.0.0.1:8768:8768` for local ball-state HTTP
 status and button intents; the startup helper binds it inside Docker via `HOPE_BALL_STATUS_BIND`.
 Desktop imports the operator runtime's private pairing key once; see the
 [local access and pairing procedure](laptop_ball_states.md#local-buttons-and-display).
 Foreign web origins and unauthenticated opaque-origin requests are refused.
 No ball-state ROS topic, HDU bridge allowlist or A3 software change is required.
-Existing contract-3 containers must be recreated while stopped, preserving their
+Containers older than contract 5 must be recreated while stopped, preserving their
 volumes; `operator.py` rejects reuse with a missing or non-loopback status port.
 See [state deployment and tests](laptop_ball_states.md#build-and-install-on-the-operator-computer).

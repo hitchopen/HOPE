@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from hope_policy_models import MODELS, MOCAP_MODELS
+from hope_policy_models import MODELS, MOCAP_MODELS, PPQ004_MODELS
 from hope_field_assets import atomic_write, asset_name, calibration_metadata
 from hope_ball_models import PROFILES
 
@@ -111,8 +111,7 @@ class FieldOperations:
         self._ball_checked_at = None
         self._policy_checked_at = None
         self._policy_config_revision = None
-        self.policy_models = {name: {"available": False, "reason": "Waiting for installed model verification"}
-                              for name in sorted(MODELS)}
+        self.policy_models = {}
         self.calibration_sync = "NOT_CHECKED"
         self.error = ""
         try:
@@ -140,6 +139,7 @@ class FieldOperations:
                            None if self._ball_checked_at is None else time.monotonic() - self._ball_checked_at}
             return {**self._data, "ball_model_status": ball_status, "calibration_sync": self.calibration_sync,
                     "policy_models": self.policy_models,
+                    "policy_catalog": sorted(self.policy_models),
                     "policy_models_config_revision": self._policy_config_revision,
                     "policy_models_age_s": None if self._policy_checked_at is None else time.monotonic() - self._policy_checked_at,
                     "error": self.error, "recording": self.recorder.status()}
@@ -147,15 +147,21 @@ class FieldOperations:
     def refresh_policy_models(self, config) -> dict:
         """Verify both installed catalogs off the ROS publication path."""
         endpoints = {}
+        failures = {}
         for host in ("hdu", "mdu"):
             try:
                 endpoints[host] = self.exchange(host, config, {"op": "list_policy_models"})["models"]
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-                endpoints[host] = {name: {"available": False, "reason": str(exc)[-400:]} for name in MODELS}
+                endpoints[host] = {}
+                failures[host] = str(exc)[-400:]
         models = {}
-        for name in sorted(MODELS):
+        names = endpoints["hdu"].keys() | endpoints["mdu"].keys()
+        if failures:
+            with self._lock:
+                names.update(self.policy_models)
+        for name in sorted(names & MODELS):
             pair = [endpoints[host].get(name, {}) for host in ("hdu", "mdu")]
-            errors = [f"{host}: {entry.get('reason') or 'model not installed'}"
+            errors = [f"{host}: {failures.get(host) or entry.get('reason') or 'model not installed'}"
                       for host, entry in zip(("hdu", "mdu"), pair) if entry.get("available") is not True]
             if not errors:
                 keys = ("policy_sha256", "deploy_sha256", "receive_only", "required_ball_model")
@@ -229,7 +235,9 @@ class FieldOperations:
                 raise ValueError("choose an installed policy model")
             if model in MOCAP_MODELS and self._data["mode"] == "KERNEL":
                 raise ValueError("this policy requires OptiTrack receive mode")
-            availability = self.refresh_policy_models(config)["policy_models"][model]
+            availability = self.refresh_policy_models(config)["policy_models"].get(model)
+            if availability is None:
+                raise ValueError(f"policy bundle not installed: {model}")
             if not availability["available"]:
                 raise ValueError(availability["reason"])
             previous = {host: self.exchange(host, config, {"op":"read_policy_model"})["model"]
@@ -350,6 +358,8 @@ class FieldOperations:
             csv = self._data["csv"]
             saved_model = self._data["policy_model"]
             ball_model = self._data["ball_model"]
+        # The installed HDU/MDU selections are authoritative, also for a fresh or
+        # migrated state file: START never trusts a saved name without both bundles.
         installed = []
         for host in ("hdu", "mdu"):
             try:
@@ -364,6 +374,7 @@ class FieldOperations:
         receive_only = False
         required_ball_model = None
         if any(absent):
+            # Only an explicit legacy installation (no catalog on either endpoint) runs the default bundle.
             if not all(absent) or saved_model is not None:
                 raise ValueError("policy catalog missing on an endpoint; restore both catalogs or the legacy selection")
         else:
@@ -379,11 +390,11 @@ class FieldOperations:
                     raise ValueError("Runner and Planner policy bundles differ")
             for key in ("receive_only", "required_ball_model"):
                 if verified[0].get(key) != verified[1].get(key):
-                    raise ValueError("policy bundle capabilities differ across endpoints")
+                    raise ValueError(f"{model} bundle capabilities differ across endpoints")
             receive_only = verified[0].get("receive_only") is True
             required_ball_model = verified[0].get("required_ball_model")
-            if model in {"model17400", "model12000"} and required_ball_model != "ppq004":
-                raise ValueError("selected model requires PPQ004 bundle capabilities")
+            if model in PPQ004_MODELS and required_ball_model != "ppq004":
+                raise ValueError(f"{model} requires PPQ004 bundle capabilities")
             if required_ball_model is not None and required_ball_model not in PROFILES:
                 raise ValueError("policy bundle requires an unsupported ball model")
             if mode == "KERNEL" and (model in MOCAP_MODELS or receive_only):

@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "hope_planner_cpp/flight_packetizer_node.hpp"
 #include "hope_planner_cpp/local_control_key.hpp"
 #include "hope_planner_cpp/future_contact_parameters.hpp"
@@ -38,6 +39,8 @@ std::string default_instance_id(std::int64_t wall_ns) {
 IncomingTrajectoryConfig declare_trajectory_config(rclcpp::Node& node) {
   IncomingTrajectoryConfig config;
   config.net_x = node.declare_parameter<double>("net_x", 1.37);
+  config.commit_gate_x = node.declare_parameter<double>(
+      "commit_gate_x", std::numeric_limits<double>::quiet_NaN());
   config.estimator_window_s =
       node.declare_parameter<double>("flight_window_s", 0.18);
   config.estimator_max_sample_gap_s =
@@ -51,6 +54,17 @@ IncomingTrajectoryConfig declare_trajectory_config(rclcpp::Node& node) {
   config.adaptive.policy_tick_s = node.declare_parameter<double>("adaptive_policy_tick_s", 0.02);
   config.adaptive.max_sample_age_s = node.declare_parameter<double>("adaptive_max_sample_age_s", 0.05);
   config.adaptive.evaluation_period_s = node.declare_parameter<double>("adaptive_evaluation_period_s", 0.01);
+  config.adaptive.stream_period_s = node.declare_parameter<double>("adaptive_stream_period_s", 0.0);
+  config.adaptive.stream_floor_s = node.declare_parameter<double>("adaptive_stream_floor_s", 0.04);
+  config.carried_spin.enabled = node.declare_parameter<bool>("first_bounce_spin_enabled", false);
+  config.flight_spin.enabled = node.declare_parameter<bool>("flight_spin_enabled", false);
+  config.flight_spin.prior_rad_s = node.declare_parameter<double>("flight_spin_prior_rad_s", config.flight_spin.prior_rad_s);
+  config.flight_spin.min_span_s = node.declare_parameter<double>("flight_spin_min_span_s", config.flight_spin.min_span_s);
+  config.flight_spin.min_significance =
+      node.declare_parameter<double>("flight_spin_min_significance", config.flight_spin.min_significance);
+  config.own_bounce_spin.enabled = node.declare_parameter<bool>("own_bounce_spin_enabled", false);
+  config.own_bounce_spin.scale =
+      node.declare_parameter<double>("own_bounce_spin_scale", config.own_bounce_spin.scale);
   config.opponent_side_margin_m =
       node.declare_parameter<double>("incoming_opponent_side_margin_m", 0.05);
   config.incoming_speed_threshold_mps =
@@ -152,6 +166,7 @@ FlightPacketizerNode::FlightPacketizerNode(const rclcpp::NodeOptions& options)
   state_estimator_ = std::make_unique<BatchPhysicsEstimator>(
       prediction_config_.observed_physics, estimator, prediction_config_.spin_estimator);
   last_hit_plane_x_ = prediction_config_.planner.x_hit;
+  configure_feature_controls();
   const auto startup_wall_ns = wall_now_ns();
   session_id_ = declare_parameter<std::string>("session_id", "");
   if (session_id_.empty()) {
@@ -170,6 +185,8 @@ FlightPacketizerNode::FlightPacketizerNode(const rclcpp::NodeOptions& options)
   if (gated_pose_topic == pose_topic) throw std::invalid_argument("gated pose output must differ from classifier input");
   ball_pose_index_ = static_cast<int>(
       declare_parameter<int>("ball_pose_index", 0));
+  test_ignore_ball_orientation_ =
+      declare_parameter<bool>("test_ignore_ball_orientation", false);
   const int input_depth = std::clamp(
       static_cast<int>(declare_parameter<int>("input_qos_depth", 64)), 1, 1024);
   retransmit_delays_ms_ = declare_parameter<std::vector<std::int64_t>>(
@@ -208,10 +225,22 @@ FlightPacketizerNode::FlightPacketizerNode(const rclcpp::NodeOptions& options)
 
   const auto input_qos = rclcpp::QoS(rclcpp::KeepLast(input_depth))
                              .best_effort().durability_volatile();
-  const auto packet_qos = rclcpp::QoS(rclcpp::KeepLast(1))
-                              .best_effort().durability_volatile();
   packet_publisher_ = create_publisher<hope_msgs::msg::BallFlightPacket>(
-      packet_topic_, packet_qos);
+      packet_topic_, flight_packet_qos());
+  packet_sender_ = std::make_unique<BoundedFlightPacketSender>(
+      [this](hope_msgs::msg::BallFlightPacket output) {
+        try {
+          // Each write records its actual send time without refreshing the
+          // immutable freeze/source timestamps used to expire old flights.
+          output.publish_wall_unix_ns = wall_now_ns();
+          packet_publisher_->publish(output);
+          write_audit(output, output.transmit_index == 0 ? "publish" : "retry");
+        } catch (const std::exception& error) {
+          RCLCPP_ERROR(get_logger(), "flight packet send failed: %s", error.what());
+        } catch (...) {
+          RCLCPP_ERROR(get_logger(), "flight packet send failed");
+        }
+      }, &FlightPacketizerNode::wall_now_ns);
   if (!gated_pose_topic.empty()) gated_pose_publisher_ = create_publisher<geometry_msgs::msg::PoseArray>(
       gated_pose_topic, rclcpp::QoS(1).best_effort().durability_volatile());
   // Local display/button intent only, with no robot state subscriptions. Network I/O
@@ -278,11 +307,17 @@ FlightPacketizerNode::FlightPacketizerNode(const rclcpp::NodeOptions& options)
   RCLCPP_INFO(
       get_logger(),
       "Laptop Flight Packet producer started: input=%s output=%s session=%s "
-      "producer=%s window=%.3fs scheduling=%s legacy_net_delay=%.3fs retries=%zu QoS=best_effort/KeepLast(1)",
+      "producer=%s window=%.3fs scheduling=%s legacy_net_delay=%.3fs retries=%zu QoS=reliable/KeepLast(8)/lifespan100ms bounded_async",
       pose_topic.c_str(), packet_topic_.c_str(), session_id_.c_str(),
       producer_instance_id_.c_str(), trajectory_config_.estimator_window_s,
       trajectory_config_.adaptive.enabled ? "hit_deadline" : "fixed_post_net",
       trajectory_config_.commit_delay_s, retransmit_delays_ms_.size());
+}
+
+FlightPacketizerNode::~FlightPacketizerNode() {
+  if (retransmit_timer_) retransmit_timer_->cancel();
+  // Join before the publisher, audit stream, and logger are destroyed.
+  packet_sender_.reset();
 }
 
 void FlightPacketizerNode::pose_callback(
@@ -317,6 +352,8 @@ void FlightPacketizerNode::pose_callback(
   const double norm = orientation.norm();
   sample.orientation_valid = orientation.coeffs().allFinite() &&
       std::isfinite(norm) && norm >= 0.5 && norm <= 1.5;
+  // TEST ONLY: see flight_packetizer_node.hpp.
+  if (test_ignore_ball_orientation_) sample.orientation_valid = false;
   if (sample.orientation_valid) sample.orientation = orientation.normalized();
   sample.receipt_steady_ns = steady_now_ns();
   sample.receipt_wall_ns = receipt_wall_ns;
@@ -384,6 +421,60 @@ void FlightPacketizerNode::pose_callback(
   }
 }
 
+void FlightPacketizerNode::apply_features(unsigned mask) {
+  auto config = trajectory_config_;
+  config.commit_gate_x = (mask & 1U) ? 2.2 : config.net_x;
+  config.adaptive.stream_period_s = (mask & 2U) ? 0.02 : 0.0;
+  config.carried_spin.enabled = (mask & 4U) != 0;
+  config.flight_spin.enabled = (mask & 8U) != 0;
+  auto prediction = prediction_config_;
+  prediction.planner.x_hit = last_hit_plane_x_;
+  trajectory_.queue_features(config, prediction);
+  requested_features_ = mask;
+}
+
+void FlightPacketizerNode::publish_features() {
+  std_msgs::msg::UInt8MultiArray msg;
+  msg.data = {static_cast<uint8_t>(trajectory_.feature_mask()), static_cast<uint8_t>(requested_features_)};
+  feature_status_->publish(msg);
+}
+
+void FlightPacketizerNode::configure_feature_controls() {
+  feature_state_file_ = declare_parameter<std::string>("ft89_feature_state_file", "");
+  if (feature_state_file_.empty()) return;
+  requested_features_ = trajectory_.feature_mask();
+  if (std::filesystem::exists(feature_state_file_)) {
+    std::ifstream in(feature_state_file_);
+    unsigned stored; std::string extra;
+    if (!(in >> stored) || stored > 15 || in >> extra) throw std::runtime_error("Invalid FT89 feature state");
+    apply_features(stored);
+  }
+  feature_status_ = create_publisher<std_msgs::msg::UInt8MultiArray>("/hope/planner/ft89_features", 1);
+  const std::array<const char*, 4> names{"pre_net", "stream", "serve_spin", "flight_spin"};
+  for (unsigned i = 0; i < names.size(); ++i) {
+    auto cb = [this, i](const std_srvs::srv::SetBool::Request::SharedPtr request,
+                        std_srvs::srv::SetBool::Response::SharedPtr response) {
+      unsigned mask = request->data ? requested_features_ | (1U << i) : requested_features_ & ~(1U << i);
+      try {
+        if (mask != requested_features_) {
+          const auto parent = std::filesystem::path(feature_state_file_).parent_path();
+          if (!parent.empty()) std::filesystem::create_directories(parent);
+          std::string tmp = feature_state_file_ + ".tmp";
+          std::ofstream file(tmp, std::ios::trunc); file.exceptions(std::ios::failbit | std::ios::badbit);
+          file << mask << '\n'; file.close();
+          std::filesystem::rename(tmp, feature_state_file_);
+          apply_features(mask);
+        }
+        response->success = true;
+        response->message = trajectory_.feature_mask() == mask ? "applied" : "queued_for_next_ball";
+        publish_features();
+      } catch (const std::exception& err) { response->success = false; response->message = err.what(); }
+    };
+    feature_services_.push_back(create_service<std_srvs::srv::SetBool>(
+        std::string("/hope/planner/ft89_features/") + names[i], cb));
+  }
+  feature_timer_ = create_wall_timer(std::chrono::milliseconds(400), [this]() { publish_features(); });
+}
 void FlightPacketizerNode::publish_gated_pose(
     const geometry_msgs::msg::PoseArray& message, std::int64_t source_ns) {
   if (!play_state_.may_forward() || !gated_pose_publisher_ ||
@@ -405,6 +496,12 @@ void FlightPacketizerNode::prepare_snapshot(
         static_cast<unsigned long long>(snapshot.trajectory_epoch), snapshot.commit_reason.c_str(),
         snapshot.one_shot.commit_source_time_s - snapshot.one_shot.net_cross_source_time_s,
         static_cast<double>(wall_now_ns()) * 1e-9 - snapshot.latest_sample()->source_time_s);
+    if (snapshot.carried_spin.valid)
+      RCLCPP_INFO(get_logger(), "%s spin epoch=%llu wx=%.1f wy=%.1f rad/s",
+          snapshot.carried_spin.own_bounce ? "own-bounce"
+              : snapshot.carried_spin.flight_only ? "flight" : "first-bounce",
+          static_cast<unsigned long long>(snapshot.trajectory_epoch),
+          snapshot.carried_spin.omega_rad_s.x(), snapshot.carried_spin.omega_rad_s.y());
   }
   FlightPacketMetadata metadata;
   metadata.present = true;
@@ -441,6 +538,18 @@ void FlightPacketizerNode::prepare_snapshot(
   packet.publish_wall_unix_ns = metadata.freeze_wall_unix_ns;
   packet.transmit_count = static_cast<std::uint8_t>(
       retransmit_delays_ms_.size());
+  if (snapshot.carried_spin.valid) {
+    packet.first_bounce_spin_valid = true;
+    packet.first_bounce_spin_rad_s.x = snapshot.carried_spin.omega_rad_s.x();
+    packet.first_bounce_spin_rad_s.y = snapshot.carried_spin.omega_rad_s.y();
+    packet.first_bounce_spin_rad_s.z = snapshot.carried_spin.omega_rad_s.z();
+    // -2 = the spin after the bounce on our half (own_bounce_spin.hpp): the samples are that flight's;
+    // -1 = fitted to the flight (flight_spin.hpp): bends the flight only; 0 = contact time unknown
+    packet.first_bounce_exposure_unix_ns = snapshot.carried_spin.own_bounce ? -2
+        : snapshot.carried_spin.flight_only ? -1
+        : std::isfinite(snapshot.carried_spin.bounce_source_time_s)
+            ? seconds_to_ns(snapshot.carried_spin.bounce_source_time_s) : 0;
+  }
   packet.samples.reserve(snapshot.sample_count);
   for (std::size_t i = 0; i < snapshot.sample_count; ++i) {
     const BallSample& sample = snapshot.samples[i];
@@ -493,12 +602,7 @@ void FlightPacketizerNode::publish_copy(
   if (!play_state_.may_forward()) return;
   auto output = base;
   output.transmit_index = transmit_index;
-  // Transport metadata is per attempt and deliberately excluded from the
-  // immutable payload hash.  Keep the freeze timestamp fixed while recording
-  // the actual wall-clock send time of every retry.
-  output.publish_wall_unix_ns = wall_now_ns();
-  packet_publisher_->publish(output);
-  write_audit(output, transmit_index == 0 ? "publish" : "retry");
+  packet_sender_->enqueue(std::move(output), play_state_.generation());
 }
 
 void FlightPacketizerNode::retransmit_due() {
@@ -523,6 +627,8 @@ void FlightPacketizerNode::retransmit_due() {
 }
 
 bool FlightPacketizerNode::sync_play_state() {
+  if (packet_sender_) packet_sender_->set_gate(
+      play_state_.generation(), play_state_.may_forward());
   if (state_generation_ == play_state_.generation()) return false;
   state_generation_ = play_state_.generation();
   trajectory_.reset_phase();

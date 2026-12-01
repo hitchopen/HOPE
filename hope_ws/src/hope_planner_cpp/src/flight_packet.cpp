@@ -93,6 +93,12 @@ std::string flight_packet_payload_hash(
   hash.integer(seconds_to_ns(snapshot.previous_segment_last_source_time_s));
   hash.integer(seconds_to_ns(snapshot.one_shot.net_cross_source_time_s));
   hash.integer(seconds_to_ns(snapshot.one_shot.commit_source_time_s));
+  if (snapshot.carried_spin.valid) {  // hashed only when present: other packets keep their address
+    hash.floating(snapshot.carried_spin.omega_rad_s.x());
+    hash.floating(snapshot.carried_spin.omega_rad_s.y());
+    hash.floating(snapshot.carried_spin.omega_rad_s.z());
+    hash.integer(seconds_to_ns(snapshot.carried_spin.bounce_source_time_s));
+  }
   hash.integer<std::uint64_t>(snapshot.sample_count);
   for (std::size_t i = 0; i < snapshot.sample_count; ++i) {
     const BallSample& sample = snapshot.samples[i];
@@ -130,6 +136,12 @@ std::string flight_packet_message_payload_hash(
   hash.integer(packet.previous_segment_last_exposure_unix_ns);
   hash.integer(packet.net_cross_exposure_unix_ns);
   hash.integer(packet.commit_exposure_unix_ns);
+  if (packet.first_bounce_spin_valid) {
+    hash.floating(packet.first_bounce_spin_rad_s.x);
+    hash.floating(packet.first_bounce_spin_rad_s.y);
+    hash.floating(packet.first_bounce_spin_rad_s.z);
+    hash.integer(packet.first_bounce_exposure_unix_ns);
+  }
   hash.integer<std::uint64_t>(packet.samples.size());
   for (const auto& sample : packet.samples) {
     hash.integer(sample.exposure_unix_stamp_ns);

@@ -14,10 +14,7 @@
 > For the shared real-ball coefficients, see [ball physics](ball_physics_calibration.md).
 > Staging a package does not activate the robot.
 
-> Runtime update: use [Runner, Xbox and field operation](runtime_xbox.md) for
-> current Kernel Mode, Xbox, Serve-to-Ready, calibration-layout and package
-> instructions. The public checkpoint remains model_21800. The foundational
-> host/SSH setup below still applies; older UI labels are superseded by that guide.
+> 本版现场三视图和接球模型从[电脑与机器人 setup/checklist](field_setup_checklist.md)进入。下文 §4、§7 的 model21800 包和 §8、§9.3 的旧布局仅适用于对应配置。新机使用实际 catalog、当前 Console 和三视图。核对 HDU 的实际控制 owner 后再选择 §6 的安装方式。
 
 本文用于把当前 HOPE checkout 部署到一台 Laptop、一个 HDU 和一个 MDU，
 并完成第一次有人值守测试。完成“一次性部署”后，正常
@@ -30,19 +27,19 @@ Foxglove 不是远程终端。它只能确认四个 IP、启动/停止固定流�
 
 ## 0. 设置现场参数并确认执行环境
 
-先在 **Laptop HOST** 的仓库根目录执行下面的 block。把五个尖括号占位符换成
-现场真实地址；本文后续 Laptop 命令均复用这些变量：
+先在 **Laptop HOST** 的仓库根目录执行下面的 block。把下面的示例值换成
+现场真实地址，VRPN 场地的 Motive 两项留空；本文后续 Laptop 命令均复用这些变量：
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 export HOPE_ROOT="$PWD"
 export LAPTOP_USER="${USER}"
 export ROBOT_USER="${ROBOT_USER:-agi}"
-export LAPTOP_IP=<laptop-wifi-ip>
-export HDU_IP=<hdu-wifi-ip>
-export MDU_IP=<mdu-internal-ip>
-export MOTIVE_IP=<motive-ip>
-export MOTIVE_INTERFACE_IP=<laptop-motive-nic-ip>
+export LAPTOP_IP='填写采集机现场地址'
+export HDU_IP='填写HDU现场地址'
+export MDU_IP='填写MDU内部地址'
+export MOTIVE_IP='填写Motive地址（仅NatNet）'
+export MOTIVE_INTERFACE_IP='填写采集机Motive网卡地址（仅NatNet）'
 export ROS_DOMAIN_ID=232
 export DOWNLOAD_DIR="${XDG_DOWNLOAD_DIR:-$HOME/Downloads}"
 
@@ -113,13 +110,13 @@ git branch --show-current
 git status --short
 
 test -f foxglove/extensions/hope-a3-console/package.json
-test -f foxglove/layouts/model21800_console.json
+test -f foxglove/layouts/field_three_view.json
 ```
 
 部署前记录当前 commit。`git status` 非空时先确认改动来源；不要为了测试执行
 `git reset` 或盲目切换分支。
 
-当前 Laptop Host 不要求预装 Node.js。第一次使用或 UI 源码改变后，
+新装源码基线可直接使用 §9.2 的随库 .foxe。复制已部署的机器时，按该机回执核对扩展和 Runner。仅在 UI 源码改变、需要自行打包时，
 用隔离的 Node 22 容器构建当前扩展：
 
 ```bash
@@ -142,8 +139,7 @@ test -f "$FOXE"
 ls -lh "$FOXE"
 ```
 
-首次会拉取 Node 22 容器镜像。`.foxe` 是本地生成物，不随源码提交；安装时只使用
-上面 `$FOXE` 指向的当前版本。当前面板包含独立 Calibration/Refresh x_hit、
+首次构建会拉取 Node 22 容器镜像。发布包已随源码提交。手工重建时核对 package.json 的版本和新生成的文件名。当前面板包含独立 Calibration/Refresh x_hit、
 可重复 assert 的 E-stop，以及不依赖 Runner 模式的 `KILL ALL & COLLECT`。
 
 ---
@@ -180,14 +176,17 @@ distrobox list
 后面的内容是在 `hope` 容器里执行，不要再手工进入第二次：
 
 ```bash
-distrobox enter hope -- bash -lc '
+distrobox enter hope -- env HOPE_ROOT="$HOPE_ROOT" bash -lc '
   set -eo pipefail
   source /opt/ros/jazzy/setup.bash
   cd "$HOPE_ROOT/hope_ws"
+  sudo apt-get update
+  sudo apt-get install -y ros-jazzy-vrpn ros-jazzy-foxglove-bridge ros-jazzy-rosbag2-storage-mcap
+  rosdep install --from-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src --ignore-src --rosdistro jazzy -y
   /usr/bin/colcon build \
-    --base-paths src ../NatNet2ROS2/src \
+    --base-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src \
     --symlink-install \
-    --packages-up-to hope_bringup hope_planner_cpp \
+    --packages-up-to hope_bringup hope_planner_cpp motion_capture_tracking vrpn_mocap \
     --cmake-clean-cache \
     --cmake-args \
       -DBUILD_TESTING=OFF \
@@ -199,6 +198,7 @@ distrobox enter hope -- bash -lc '
   test -x install/motion_capture_tracking/lib/motion_capture_tracking/motion_capture_tracking_node
   test -x install/hope_planner_cpp/lib/hope_planner_cpp/hope_ball_flight_packetizer
   ros2 interface show hope_msgs/msg/BallFlightPacket >/dev/null
+  test -x install/vrpn_mocap/lib/vrpn_mocap/client_node
   ros2 pkg prefix motion_capture_tracking_interfaces
 '
 ```
@@ -218,6 +218,7 @@ cd "$HOPE_ROOT"
 sudo install -D -o root -g root -m 0755 \
   foxglove/helpers/hope-lifecycle \
   /usr/local/libexec/hope-lifecycle
+sudo install -m 0644 foxglove/helpers/{hope_collect_cleanup,hope_sim2real_control}.py /usr/local/libexec/
 
 install -d -m 0700 "$HOME/.config/hope-foxglove"
 printf 'HOPE_ROOT=%q\nHOPE_LAPTOP_USER=%q\nHOPE_ROBOT_USER=%q\nHOPE_MOTIVE_INTERFACE_IP=%q\n' \
@@ -243,7 +244,9 @@ Marker publisher 不在 Laptop Host 直接 source ROS。它由 lifecycle 的
 `OPTITRACK` 步骤和 bridge 一起进入 `hope` distrobox，并使用 UI 确认的 HDU IP。
 因此正常运行时不需要另开 marker 终端。
 
-### 2.4 安装本地球桌 asset 服务
+### 2.4 旧布局的本地球桌 asset 服务
+
+使用现场三视图时按[Linux 三视图安装步骤](field_setup_checklist.md)配置 8767 和 live scene，可跳过本节及 §8。
 
 正式 Layout 只保留一个 `foxglove.Urdf` layer，用于静态标准球桌；它不读取机器人
 URDF。8765/8766 仍不转发原始 `/tf` 或 `/tf_static`，`hope_monitor` 只向
@@ -377,7 +380,9 @@ already exist`，表示该 key 已存在，不要使用 `ssh-copy-id -f`。
 
 ---
 
-## 4. Laptop HOST：构建当前 Rockchip Runner package
+## 4. Laptop HOST：旧 model21800 归档包构建示例
+
+当前 FT48/FT89 包从[构建与部署](deploy_and_gate3.md) §1、§6 选定策略并交叉编译。以下命令与 §7.3–7.5 的槽位仅用于复现归档版本。
 
 本节在 **Laptop HOST，不进 distrobox** 执行。构建脚本使用 Docker 生成
 Rockchip/AArch64 package；不要在 HDU 或 MDU 编译。
@@ -463,7 +468,8 @@ rsync -azP \
   "${ROBOT_USER}@${HDU_IP}:~/foxglove_a3/"
 
 scp foxglove/helpers/hope-lifecycle \
-  "${ROBOT_USER}@${HDU_IP}:/tmp/hope-lifecycle"
+  foxglove/helpers/{hope_wifi_policy,hope_catch_background,hope_sim2real_capture,hope_sim2real_control}.py \
+  "${ROBOT_USER}@${HDU_IP}:/tmp/"
 
 sed \
   -e "s/^HOPE_LAPTOP_USER=.*/HOPE_LAPTOP_USER=$LAPTOP_USER/" \
@@ -710,6 +716,7 @@ sudo install -D -o root -g root -m 0644 \
 sudo install -D -o root -g root -m 0755 \
   /tmp/hope-lifecycle \
   /usr/local/libexec/hope-lifecycle
+sudo install -m 0644 /tmp/{hope_wifi_policy,hope_catch_background,hope_sim2real_capture,hope_sim2real_control}.py /usr/local/libexec/
 sudo install -D -o root -g root -m 0755 \
   $HOME/foxglove_a3/hope_base_pose_transport_relay.py \
   /usr/local/libexec/hope-base-pose-transport-relay
@@ -797,6 +804,8 @@ ExecStart 包装脚本。合并式的 absent/loaded-inactive 占位 unit 是正�
 
 ## 7. MDU：安装 helper、sudoers 和新的 Runner package
 
+先在 MDU 只读执行 `cat /agibot/data/info/model`。以下通用 helper 的机型检查为 `A3_T3D0`。其他机型须使用与该 BSP 匹配的 helper、HAL/ELink 配置和 sudoers。先备份已安装的文件与配套配置，再应用对应版本。
+
 ### 7.1 把 helper stage 到 MDU
 
 在 **Laptop HOST** 执行：
@@ -806,7 +815,8 @@ cd $HOPE_ROOT
 
 scp -o "ProxyJump=${ROBOT_USER}@${HDU_IP}" \
   foxglove/helpers/hope-lifecycle \
-  "${ROBOT_USER}@${MDU_IP}:/tmp/hope-lifecycle"
+  foxglove/helpers/{hope_sim2real_capture,hope_sim2real_control}.py \
+  "${ROBOT_USER}@${MDU_IP}:/tmp/"
 scp -o "ProxyJump=${ROBOT_USER}@${HDU_IP}" \
   foxglove/a3/hope_elink_health.py foxglove/a3/hope_elink_fault.py \
   "${ROBOT_USER}@${MDU_IP}:/tmp/"
@@ -838,6 +848,7 @@ command -v rsync
 sudo install -D -o root -g root -m 0755 \
   /tmp/hope-lifecycle \
   /usr/local/libexec/hope-lifecycle
+sudo install -m 0644 /tmp/{hope_sim2real_capture,hope_sim2real_control}.py /usr/local/libexec/
 sudo install -D -o root -g root -m 0644 \
   /tmp/hope_elink_health.py /usr/local/lib/hope-foxglove/hope_elink_health.py
 sudo install -D -o root -g root -m 0644 \
@@ -1058,7 +1069,7 @@ Developer seat；如果命令面板没有本地 extension 安装项，先检查�
    或 `$FOXE` 变量。
 
 5. 如果 Installed Extensions 中存在多个 `HOPE A3 Console` 版本，卸载或禁用
-   旧版，只保留 `$UI_VERSION` 对应的当前包。
+   与本次部署无关的版本。先核对并保留当前现场安装的包与回退副本。
 
 6. 安装或重新启用当前版本后，使用 Foxglove 菜单中的 **Quit**（或 `Ctrl+Q`）
    完全退出 Desktop。只关闭 Visualization 窗口不一定会退出 Electron 主进程。
@@ -1097,7 +1108,9 @@ echo "HOPE extension files: OK"
 保留 Console 中第一条 extension activation error；这时是 Desktop 扩展加载错误，
 不是 HDU、ROS 或 8766 错误。
 
-### 9.3 连接 HDU 并导入 Layout
+### 9.3 连接 HDU 并导入旧版 Layout
+
+现场三视图从[当前布局与数据源](field_setup_checklist.md)进入。以下 model21800 布局供仍使用直接 HDU 布局的机器使用。
 
 开始本节前，必须已经在 9.2 的 **Add panel** 中看到 `HOPE A3 Console`。Layout
 只保存 panel 类型和布局，不会替你安装或激活扩展。
@@ -1468,7 +1481,7 @@ START_COMPLETE_RUNNER_PASSIVE
 → 在 Laptop 同一进程树中启动 world frames、校准服务和 authoritative base relay
 → HDU 启动 C++ Planner
 → MDU 停止 agibot_pm 并启动 EtherCAT HAL
-→ MDU 启动同一个 model_21800 Runner，初始为 PASSIVE
+→ MDU 启动当前 catalog 所选槽位的 Runner，初始为 PASSIVE
 ```
 
 `RUNNER_VERIFY` 不是策略挥拍 gate，也不是额外人工步骤；它只防止生命周期把未启动

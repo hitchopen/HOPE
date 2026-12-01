@@ -17,8 +17,8 @@ From a host terminal:
 distrobox enter hope
 source /opt/ros/jazzy/setup.bash
 cd "$HOME/workspace/HOPE/hope_ws"
-rosdep install --from-paths src ../NatNet2ROS2/src --ignore-src --rosdistro jazzy -r -y
-colcon build --base-paths src ../NatNet2ROS2/src --symlink-install --cmake-args \
+rosdep install --from-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src --ignore-src --rosdistro jazzy -r -y
+colcon build --base-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src --symlink-install --cmake-args \
   -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3
 source install/local_setup.bash
 ```

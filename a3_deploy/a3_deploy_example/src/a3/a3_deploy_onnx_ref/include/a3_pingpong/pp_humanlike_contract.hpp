@@ -84,6 +84,7 @@ class HumanLikeGait {
       features_ = {p_.initial_frequency, p_.offset, p_.height, 0, 1};
     }
 
+    double phase() const { return phase_; }
     bool settled() const { return settled_; }
 
     const std::array<double, 5>& features() const { return features_; }

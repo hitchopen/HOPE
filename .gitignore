@@ -24,14 +24,12 @@ checkpoints/
 
 # Published model_14600 export baseline; generated training checkpoints stay local.
 !hope_training/whole_body_tracking/checkpoints/
-!hope_training/whole_body_tracking/checkpoints/policy.onnx
 !hope_training/whole_body_tracking/checkpoints/deploy.yaml
 !hope_training/whole_body_tracking/checkpoints/actor_parity.txt
 
 # Exported / converted policies (regenerate with scripts/export_onnx.py)
 *.onnx
 !**/tests/**/*.onnx
-!a3_deploy/a3_deploy_example/models/model_21800/policy/exported/policy.onnx
 *.rknn
 *.engine
 *.trt
@@ -160,3 +158,6 @@ events.out.tfevents.*
 
 # Generated Gate3 evidence
 /a3_deploy/a3_deploy_example/gate3/runs/
+
+.cursor/
+out/

@@ -1,0 +1,33 @@
+# Auto-dock (Reposition) target and limits for PpDockController.
+# Written by the Runner after Console tuning; see docs/operations.
+target:
+  x: -0.57999999999999996
+  y: -0.76249999999999996
+  yaw: 0
+capture:
+  position_m: 0.02
+  yaw_rad: 0.0087266462599716477
+tolerance:
+  position_m: 0.02
+  yaw_rad: 0.034906585039886591
+reopen:
+  position_m: 0.14999999999999999
+  yaw_rad: 0.1396
+gains:
+  xy: 0.5
+  yaw: 0.80000000000000004
+limits:
+  forward_m_s: 0.40000000000000002
+  backward_m_s: 0.25
+  lateral_m_s: 0.25
+  yaw_rad_s: 1.0471975511965976
+  min_linear_m_s: 0.059999999999999998
+  min_yaw_rad_s: 0.080000000000000002
+yaw_priority_rad: 0.59999999999999998
+approach_distance_m: 0.5
+timing:
+  timeout_s: 45
+  mocap_max_age_s: 0.14999999999999999
+  settle_hold_s: 0.29999999999999999
+  max_attempts: 5
+  max_start_distance_m: 1.5
