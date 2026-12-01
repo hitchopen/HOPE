@@ -5,6 +5,10 @@ The field catalog contains FT48-137000 and FT89-159000. Each bundle under
 a receive-only marker and its launcher. Both policies use PPQ004 and normal mocap play. Follow the [field setup checklist](../../../docs/operations/field_setup_checklist.md) for NatNet or VRPN acquisition and acceptance.
 Each model's `manifest.json` gives its asset paths and SHA-256 digests.
 
+FT48-137000 is the SuperMimic 1.0 release (author: dongc1). To use, train and test it, see the
+[English guide](../../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) or the
+[中文指南](../../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md).
+
 The native package and the reference simulator default to FT48-137000.
 For native packaging of FT89, pass
 `--policy-dir a3_deploy/a3_deploy_example/models/foxglove_policies/model159000/ft89_159000/policy`
