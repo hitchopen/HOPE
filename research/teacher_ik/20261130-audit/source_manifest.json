@@ -1,0 +1,103 @@
+{
+  "repository": "dongc1/nohope",
+  "ref": "supersuper_1",
+  "commit": "134ff16b86b33cd9db2ab482b5c8e61a35a1ce4a",
+  "files": {
+    "a3_deploy/A3_MuJoCo_Sim/aimrt_mujoco_sim/src/models/bin/cfg/model/a3_pingpong/a3_pingpong.xml": {
+      "sha256": "8b06071a1a8ea60f927fa3b146007091e5348b20d979fa9db18568b7f40b4e8f",
+      "bytes": 68612
+    },
+    "a3_deploy/A3_MuJoCo_Sim/aimrt_mujoco_sim/src/models/bin/cfg/model/a3_pingpong/meshes/collision_optimized/right_racket_face_collision.STL": {
+      "sha256": "9ebc69d1ff1cf1bfb8c175c1e34daa9971724d85081ce74962d3b5de7649ea23",
+      "bytes": 6684
+    },
+    "hope_training/supermimic_hope/assets/general_questions_v1_g1234_urdf2_home058_split034.npz": {
+      "sha256": "1f634507c420042aa447d674c8866d097b872462b0cde4ebdab344a7c0c3dc11",
+      "bytes": 61542882
+    },
+    "hope_training/supermimic_hope/assets/general_questions_v1_g1234_urdf2_home058_split034_steady1.npz": {
+      "sha256": "6203cd7bcdaa179fc50fb76d2f5131f3b1118cce12ee95068700d0ecf3aa5ca9",
+      "bytes": 60664939
+    },
+    "hope_training/supermimic_hope/assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_nearclip_bh.npz": {
+      "sha256": "1dae9c865976a76193a12abdc57db69719464b9ca6daa80edb26dca1fc35158c",
+      "bytes": 60734681
+    },
+    "hope_training/supermimic_hope/assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_nearclip_fh.npz": {
+      "sha256": "7ca5a9a366f532374c7ac94152a855ef82dbc564e56f13a2752808ad3d65ca33",
+      "bytes": 60536455
+    },
+    "hope_training/supermimic_hope/assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_straight.npz": {
+      "sha256": "bb4cb90dea6141bbb4446ea792f61c0033b6d0b49dff39e022ef7a3bdc2d250a",
+      "bytes": 67938001
+    },
+    "hope_training/supermimic_hope/supermimic_hope/a3.py": {
+      "sha256": "4dcc0b4d8ac27bd7ddf29980dc69cd3575adf765777f75a91e00eb44f8e28c81",
+      "bytes": 7764
+    },
+    "hope_training/supermimic_hope/supermimic_hope/core/fk.py": {
+      "sha256": "98359201ca0d8a50a52b0372e048c63841f57245c711438cfaa574bee408b561",
+      "bytes": 5018
+    },
+    "hope_training/supermimic_hope/supermimic_hope/core/task.py": {
+      "sha256": "1bafeda3cbbab77156d8a144c52a6115d7ef9b6594f67cb54bf83fd9376b3a9b",
+      "bytes": 126229
+    },
+    "hope_training/supermimic_hope/tools/gate3/limits.py": {
+      "sha256": "0bf76a4a71784f1b044a5a6718f07eab90b66479591fe05d7ab0133016a90060",
+      "bytes": 7256
+    },
+    "hope_training/supermimic_hope/tools/supergate/build_questions.py": {
+      "sha256": "546fd87d4d75113c352c366a5e546f799978e8ba8dcfa469c03a1cc1e13feb9b",
+      "bytes": 41639
+    },
+    "hope_training/supermimic_hope/tools/supergate/repose.py": {
+      "sha256": "03455a23592aae4e36f65d8366f6bcf75ac7d0104207638be5ac375c9e0f855f",
+      "bytes": 8590
+    },
+    "hope_training/supermimic_hope/tools/supergate/strike_straight.py": {
+      "sha256": "275b1d7caca443890fd2cad3e287f577502b31f3ac7ba9b1d78338e0826cf3c8",
+      "bytes": 6765
+    },
+    "hope_training/supermimic_hope/tools/supergate/wrist_velocity.py": {
+      "sha256": "8a3ad87186c1a9308da01854a494bf5e54be4d9a976ce23961de3b4bd2a004f1",
+      "bytes": 8251
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/manifest.json": {
+      "sha256": "0cfdae4c03ee36980a798a1fa0953cd54194074c8cc325712c0b833b709a16b5",
+      "bytes": 15343
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/physical_tuple_bank.npz": {
+      "sha256": "980cc50b9e12e2b37340d80f7f5e51b56ea5754f696cf39bef748ffc0333440a",
+      "bytes": 115228669
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/reference_adapter.npz": {
+      "sha256": "14e4cb51bbb76a1022e3c4780572228ec6cd02bcccca59f803e7e8a535b4e2ec",
+      "bytes": 51542632
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/reference_adapter.receipt.json": {
+      "sha256": "9f24b9954f05141b66b42ec8f76baf9076f22fe7985239e8d8791dfde1b640ee",
+      "bytes": 140261
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/stand_backhand.npz": {
+      "sha256": "415e48c80dc1d879a05c15f985958fe20726ed686b3b4b6aa0cad7f88955cccd",
+      "bytes": 122839
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/stand_forehand.npz": {
+      "sha256": "f0da6402188a0da03e40f28ba62c89eddc8f170e050d75b4da08efe2db616b83",
+      "bytes": 116511
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/step_backhand.npz": {
+      "sha256": "06af6203ff54de8604a4e139bb6c065b1f00b7f26264db1ed22023683afddef4",
+      "bytes": 150187
+    },
+    "hope_training/whole_body_tracking/assets/wide_stroke_v26_urdf2_plane058_20261110/step_forehand.npz": {
+      "sha256": "caec35308ab97ca437167762d55806c8dcfe262e92fdc3a21c17d78618f74a44",
+      "bytes": 138986
+    },
+    "hope_training/whole_body_tracking/scripts/build_staged_stroke_assets.py": {
+      "sha256": "f2f66feac7211789c8173378bf83aaa25e78d346ad6e485e417e0e8d1d281ca9",
+      "bytes": 13698
+    }
+  }
+}

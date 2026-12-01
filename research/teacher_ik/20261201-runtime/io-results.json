@@ -1,0 +1,32 @@
+{
+  "sha256": "f81243fecfb7a3c7356a89dce2e8df53b4bfa7b52e1a984c7d2d1cb2c76e4d8f",
+  "rows": 24,
+  "frames_per_history": 10,
+  "ref_pos_delta_max_rad": 0.22173172235488892,
+  "input_max_delta": 0.0,
+  "action_max_delta": 0.0,
+  "aux_jpos_delta_max": 0.8929459452629089,
+  "deps": {
+    "actions": [
+      "obs"
+    ],
+    "joint_pos": [
+      "time_step"
+    ],
+    "joint_vel": [
+      "time_step"
+    ],
+    "body_pos_w": [
+      "time_step"
+    ],
+    "body_quat_w": [
+      "time_step"
+    ],
+    "body_lin_vel_w": [
+      "time_step"
+    ],
+    "body_ang_vel_w": [
+      "time_step"
+    ]
+  }
+}
