@@ -90,6 +90,10 @@ class TaskCfg:
     extra_bank: str = ""
     extra_probability: float = 0.0
     extra_recovery_s: float = 0.6
+    # Direct reference where the pose is clamped at a soft joint limit: True = the joint's reference rate is zero
+    # there (added with the landing-window teacher), False = it keeps the unclamped path's rate, as ft48_137000
+    # was trained (train_ft48.sh sets it).
+    direct_rate_zero_at_limit: bool = True
     # Half of these questions are drawn cell by cell: the stroke as the rows have it (a ball's stroke is where it
     # is), then one of its nine cells of incoming speed (slow < 2.5, medium, fast >= 4.0 m/s at the strike) x
     # strike height (low < 1.0, middle, high >= 1.2 m), each as likely as the others, then a row of the cell.
@@ -1421,9 +1425,11 @@ class FourStrokeTask:
             q[:, self.stroke_joints] += (offset[:,None] @ coeff).squeeze(1)
             rate[:, self.stroke_joints] += (speed[:,None] @ coeff).squeeze(1)
         out[:, 13:13 + NJ] = torch.minimum(torch.maximum(q, self.soft_lo), self.soft_hi)
-        interior = (q > self.soft_lo) & (q < self.soft_hi)
-        inward = ((q == self.soft_lo) & (rate > 0)) | ((q == self.soft_hi) & (rate < 0))
-        out[:, 13 + NJ:] = torch.where(moving & (interior | inward), rate, torch.zeros_like(v))
+        if self.cfg.direct_rate_zero_at_limit:
+            interior = (q > self.soft_lo) & (q < self.soft_hi)
+            inward = ((q == self.soft_lo) & (rate > 0)) | ((q == self.soft_hi) & (rate < 0))
+            moving = moving & (interior | inward)
+        out[:, 13 + NJ:] = torch.where(moving, rate, torch.zeros_like(v))
         return out
 
     def tape(self):
