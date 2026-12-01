@@ -96,6 +96,51 @@ def test_scene_changes_timing_and_recovery_without_code():
     assert env["PP_RECOVERY_RADIUS_M"] == "0.06"
 
 
+def test_station_defaults_to_the_profile_and_accepts_the_table_edge_geometry():
+    assert "PP_STATION_X" not in gate3.scene_environment(scene())
+    cfg = scene()
+    cfg["station_x"] = -0.50
+    assert gate3.scene_environment(cfg) == gate3.scene_environment(scene())
+    cfg["station_x"] = -0.58
+    assert gate3.scene_environment(cfg)["PP_STATION_X"] == "-0.58"
+
+
+@pytest.mark.parametrize("bad", [-0.55, 0, True, "-0.58", float("nan"), None])
+def test_station_rejects_other_positions(bad):
+    cfg = scene()
+    cfg["station_x"] = bad
+    with pytest.raises(ValueError, match="station_x"):
+        gate3.scene_environment(cfg)
+
+
+def test_supermimic_scenes_resolve_at_their_station():
+    scenes = sorted((gate3.ROOT / "hope_training/supermimic_hope/tools/gate3/scenarios").glob("*.yaml"))
+    assert scenes
+    for path in scenes:
+        cfg = yaml.safe_load(path.read_text())
+        assert gate3.scene_environment(cfg)["PP_STATION_X"] == "-0.58", path.name
+
+
+def test_planner_gets_the_return_physics_in_the_field_launcher_order():
+    # Without return_physics.yaml the Planner has no gravity: every flight ends as physics_fit_diverged.
+    engine = (SCRIPTS / "pp_gate3_rally.sh").read_text()
+    launch = engine[engine.index("exec '$PLANNER_CPP_EXE'"):]
+    hardware = launch.index("--params-file '$PLANNER_CPP_CONFIG'")
+    physics = launch.index("--params-file '$RETURN_PHYSICS_CONFIG'")
+    profile = launch.index("$PLANNER_PROFILE_ARG")
+    assert hardware < physics < profile
+    config = gate3.ROOT / "hope_ws/src/hope_planner_cpp/config/return_physics.yaml"
+    assert yaml.safe_load(config.read_text())["hope_planner"]["ros__parameters"]["gravity_mps2"] == 9.81
+
+
+def test_gate3_offers_the_far_balls_like_the_deployed_planner_profile():
+    models = gate3.ROOT / "a3_deploy/a3_deploy_example/models/foxglove_policies"
+    deployed = json.loads((models / "model137000/ft48_137000/planner/model137000.json").read_text())
+    deployed = deployed["hope_planner"]["ros__parameters"]
+    assert gate3.GATE3_BALL_Y_FILTER["ball_y_filter_enabled"] is deployed["ball_y_filter_enabled"] is False
+    assert gate3.GATE3_BALL_Y_FILTER["ball_y_filter_state_file"] == ""  # no setting saved on this computer
+
+
 def test_scene_cannot_select_model_or_shell_command():
     cfg = scene()
     cfg["metrics"]["PP_EXTRA_ARGS"] = "--policy-dir another-model"
