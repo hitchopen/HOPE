@@ -90,6 +90,21 @@ Planner 仍只接收当前来球；`/sim/gate3/physical_ball_state` 和结果中
 这是固定场景的 simulator-truth 测试，默认不要求实机 P1 校准。它不会自动复放训练题库，
 也不代表训练分布、实机校准或实机部署认证。定制的场景文件、解析后的序列和阈值会随结果保存；不同场景的分数不能视为同一个 benchmark。
 
+### 机器人站位、远球过滤和 Planner 参数
+
+- **站位：** 场景里可以用 `station_x` 设置机器人 HOME 的 x 坐标，只能是 `-0.50`（默认）或 `-0.58`（球台边缘后方 0.58 m）。
+  `-0.58` 只适用于固定 HOME 策略。击球平面按“站位 + 策略的击球距离”计算。
+- **ft48_137000 必须使用 `station_x: -0.58`。** 默认的 `fixed-home` 场景是 -0.50，不能代表 ft48 的效果。ft48 的标准、步法、
+  快球和不同来球轨迹场景在 `hope_training/supermimic_hope/tools/gate3/scenarios/`。
+- **远球过滤：** 运行固定 HOME 策略时，Gate3 会关闭 `ball_y_filter`，也不会读取本机保存的过滤设置。打开这个过滤时，
+  桌面 y 在 -1.30 到 -0.554 以外的球会被丢掉，机器人就不会迈步。策略自己的横向范围检查仍然有效。
+- **Planner 参数：** Gate3 按 `model21800_hardware.yaml` → `return_physics.yaml` → 球物理参数的顺序加载。缺少
+  `return_physics.yaml` 时会直接报错；没有加载它时，所有来球都会因为 `physics_fit_diverged` 失败。
+- **检查有没有迈步：** 跑完步法场景后，用 `hope_training/supermimic_hope/tools/gate3/steps.py` 逐球查看。
+
+ft48 的完整命令和结果见 [SuperMimic 1.0 中文指南](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#5-gate3)。Gate3 是仿真测试；真机上还需要
+[调整 Planner 参数](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#21-真机上调整-planner-参数)。
+
 ## 模型兼容边界
 
 当前统一场景入口支持以下 schema-2 执行协议：

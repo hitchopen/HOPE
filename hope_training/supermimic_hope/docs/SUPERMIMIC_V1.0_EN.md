@@ -72,6 +72,8 @@ We used this environment to train ft48 and run the checks in this guide. The ver
 - **Container names:** Gate3 and `score.sh` look for a container called `hope`. Set it up with the
   [Distrobox guide](../../../docs/DISTROBOX_SETUP.md). Training does not need a container called `grasping`; any Python
   with the packages above can be used.
+- **Training Python:** `/opt/drone_venv` is included in the `grasping` image, with the Python packages listed above.
+  Install only the simulator packages ([section 3.1](#31-environment)).
 - **Run training commands in this setup** by entering the container first:
 
   ```bash
@@ -116,7 +118,9 @@ checklist. Tuning cannot fix errors there. Then adjust these Planner settings. T
 | `target_land_x`, `target_land_y` | 2.055, -0.7625 m | Where the Planner aims | In a site copy of the Planner JSON. Its SHA-256 is in `manifest.json`, so install the copy with a matching manifest (field checklist), then restart the whole robot session |
 | Ball physics | PPQ004 | Predicted flight and bounce. If the predicted ball does not match the real one, recalibrate. Do not hide the error with the speed scale. | [Ball physics calibration](../../../docs/operations/ball_physics_calibration.md) |
 
-With the Planner running, these commands set the default values. Replace the number with the value you want to try:
+The easiest way to change the first two settings is in the Foxglove Console: **Hit speed scale** and
+**Return flight time (s)**. You can also use these commands while the Planner is running. They set the default values; replace the
+number with the value you want to try:
 
 ```bash
 ros2 service call /hope/planner/set_hit_speed_scale rcl_interfaces/srv/SetParametersAtomically \
@@ -125,6 +129,11 @@ ros2 service call /hope/planner/set_flight_time rcl_interfaces/srv/SetParameters
   "{parameters: [{name: flight_time_s, value: {type: 3, double_value: 0.5}}]}"
 ```
 
+- **Simulation and the robot use different Planner settings.** In Gate3, return spin is off, the side hysteresis is
+  0.04 m, and the shared flight packetizer settings are used. The robot's ft48 profile turns return spin on, sets the
+  hysteresis to 0, and can commit a ball before the net
+  (`hope_ws/src/hope_planner_cpp/config/ft48_137000/model21800_flight_packetizer.yaml`). This is another reason to tune
+  on the robot.
 - **Change one setting at a time**, under supervision. Record the same kinds of balls before and after each change.
 - **Values are saved:** changes made with these services go to `/var/lib/hope-lifecycle/ft48_137000_*.state` on the
   robot. After a restart, they override the JSON defaults. Write down the values you use at each venue.
@@ -289,10 +298,10 @@ python3 $T/by_serve.py $OUT/paths --kinds $SCENES/ball_paths_station058.json
 python3 $T/feet.py $OUT/standard; python3 $T/lean.py $OUT/standard      # feet and sideways lean
 ```
 
-**Judge the policy by `summarize.py`: contacts, legal returns and falls.** Gate3 also runs a stricter certification
-whose posture checks were written for an older one-stroke policy. ft48 does not meet them, so
-**`certification_pass=false` and exit code 1 are expected** even when every ball is returned. Read the checks in
-`console.log` before ignoring a failure: a failure can also be a real problem.
+**To measure returns, use `summarize.py`: contacts, legal returns and falls. These numbers do not replace Gate3
+certification, and ft48 has not passed it.** Some of the stricter posture checks were written for an older one-stroke
+policy. Because ft48 does not meet them, **`certification_pass=false` and exit code 1 are expected**, even when every
+ball is returned. Read the checks in `console.log` before ignoring a failure: a failure can also be a real problem.
 
 ### 5.4 Reference results
 
@@ -373,6 +382,7 @@ bank is the released file, and that `build_bundle.py` replaces the whole network
   some joint was past its limit for 84 control ticks.
 - **Fast balls:** fast balls and balls announced late are the weakest part of the policy.
 - **Gate3 coverage:** the fast-ball and ball-path scenes were not run on this release.
+- **Certification:** ft48 has not passed Gate3 certification.
 - **Robot position:** only the 0.58 m position has been tested.
 - **Real robot:** all results in this guide are from simulation. On the real robot,
   [tune the Planner](#21-tune-the-planner-on-the-real-robot) and test under supervision.

@@ -167,6 +167,17 @@ The following command starts the physical-ball simulation:
 ./run_gate3.sh --policy-dir "$HOPE_POLICY_DIR" --scenario fixed-home --headless
 ```
 
+**Do not use this default scene to evaluate ft48_137000.** It puts the robot at -0.50 m, but ft48 was trained for
+-0.58 m. Use the ft48 scenes, which set `station_x: -0.58`:
+
+```bash
+./run_gate3.sh --policy-dir "$HOPE_POLICY_DIR" --headless \
+  --scenario hope_training/supermimic_hope/tools/gate3/scenarios/steps_station058.yaml
+```
+
+For the other ft48 scenes, how to read the results and how to tune the Planner on the robot, see the SuperMimic 1.0
+guide ([English](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md), [中文](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md)).
+
 The default is 26 balls. To run 100 balls with the viewer:
 
 ```bash

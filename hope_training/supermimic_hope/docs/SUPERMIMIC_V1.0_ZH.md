@@ -66,6 +66,8 @@ ft48 的训练和本文中的测试都使用下面的环境。版本号是 2026-
 - **不要混用环境。** 训练使用 MuJoCo 3.5.0，Supergate 使用 MuJoCo 4.0.1，不要把它们安装在同一个 Python 环境里。
 - **容器名称：** Gate3 和 `score.sh` 会查找名为 `hope` 的容器，请按照
   [Distrobox 安装文档](../../../docs/DISTROBOX_SETUP.md)创建。训练不要求容器名为 `grasping`，只要 Python 装有上面的包就可以。
+- **训练用的 Python：** `/opt/drone_venv` 是 `grasping` 镜像自带的，已经装好上表中的 Python 包，只需再安装仿真相关的包
+  （见[第 3.1 节](#31-环境)）。
 - **在这套环境中运行训练命令** 前，先进入容器：
 
   ```bash
@@ -107,7 +109,8 @@ Planner 参数，默认值在 `planner/model137000.json` 中：
 | `target_land_x`、`target_land_y` | 2.055、-0.7625 m | Planner 的目标落点 | 复制一份 Planner JSON 给该场地使用。原文件的 SHA-256 记录在 `manifest.json` 中，因此要按现场验收清单，把修改后的文件和对应的 manifest 一起安装，然后完整重启机器人会话 |
 | 球的物理参数 | PPQ004 | 预测来球的飞行和弹跳。预测和实际不一致时，需要重新标定，不要用速度比例来掩盖误差。 | [球物理校准](../../../docs/operations/ball_physics_calibration.md) |
 
-在 Planner 运行时，下面的命令会把参数设为默认值。把数字换成要测试的值：
+前两个参数在 Foxglove Console 里修改最方便，分别是**击球力度 scale** 和**回球飞行时间（秒）**。在 Planner 运行时，也可以使用下面的命令。
+这些命令会把参数设为默认值，把数字换成要测试的值：
 
 ```bash
 ros2 service call /hope/planner/set_hit_speed_scale rcl_interfaces/srv/SetParametersAtomically \
@@ -116,6 +119,9 @@ ros2 service call /hope/planner/set_flight_time rcl_interfaces/srv/SetParameters
   "{parameters: [{name: flight_time_s, value: {type: 3, double_value: 0.5}}]}"
 ```
 
+- **仿真和真机使用的 Planner 设置不同。** Gate3 里回球旋转是关闭的，正反手切换的滞后是 0.04 m，并使用通用的发包参数。
+  真机上的 ft48 配置会打开回球旋转，滞后为 0，还可以在球过网前就确定击球
+  （`hope_ws/src/hope_planner_cpp/config/ft48_137000/model21800_flight_packetizer.yaml`）。这也是真机需要调参的原因之一。
 - **每次只改一个参数，** 并且要有人值守。改动前后使用同类来球，并记录结果。
 - **参数会保存：** 通过这些服务修改的值会保存在机器人的 `/var/lib/hope-lifecycle/ft48_137000_*.state` 中。
   重启后，它们会覆盖 JSON 里的默认值。请记下每个场地使用的参数。
@@ -270,9 +276,10 @@ python3 $T/by_serve.py $OUT/paths --kinds $SCENES/ball_paths_station058.json
 python3 $T/feet.py $OUT/standard; python3 $T/lean.py $OUT/standard      # 脚部状态和侧倾
 ```
 
-**策略效果看 `summarize.py` 的触球数、合法上台数和摔倒次数。** Gate3 还有一套更严格的认证，里面的姿态检查是为旧的单动作策略
-写的，ft48 不符合这些要求。所以即使所有来球都成功回球上台，**`certification_pass=false` 和退出码 1 也是正常的**。
-不要直接忽略失败项，先看 `console.log` 里的检查结果，因为其中也可能有真正的问题。
+**统计回球效果时，看 `summarize.py` 的触球数、合法上台数和摔倒次数。这些数字不能代替 Gate3 认证，ft48 也没有通过认证。**
+更严格的姿态检查中，有些是为旧的单动作策略写的，ft48 不符合这些要求。所以即使所有来球都成功回球上台，
+**`certification_pass=false` 和退出码 1 也是正常的**。不要直接忽略失败项，先看 `console.log` 里的检查结果，
+因为其中也可能有真正的问题。
 
 ### 5.4 参考结果
 
@@ -348,6 +355,7 @@ python -m pytest -q a3_deploy/a3_deploy_example/scripts/tests/test_run_gate3.py
 - **关节限位：** 在 Gate3 步法场景中，腰部横滚关节最多超出硬限位 0.019 rad。整场共有 84 个控制周期有关节超出限位。
 - **快球：** 快球和预告时间短的球，是这个策略最弱的部分。
 - **Gate3 测试范围：** 本版本没有测试快球和不同来球轨迹场景。
+- **认证：** ft48 没有通过 Gate3 认证。
 - **站位：** 只测试过 0.58 m 站位。
 - **真机：** 本文的成绩都来自仿真。在真机上需要[调整 Planner 参数](#21-真机上调整-planner-参数)，测试时必须有人值守。
 

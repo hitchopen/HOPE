@@ -105,6 +105,7 @@ CHECK
 | ☐ 身份与网络 | 核对物理机器人、HDU/MDU、采集机和动捕服务器的实际地址、往返网口及 SSH 指纹。Linux 直连有线时可运行下方检查。经路由器或使用 Mac 受限隧道时按实际拓扑核对。 |
 | ☐ 时间 | HDU chrony 有选中上游、Leap Normal，达到现场 offset 阈值。Linux Laptop 或 Mac 采集 guest 验证实际授时源；MDU 检查 PTP 状态、偏差与连续消息时间。动捕发送端和采集端时间戳递增。 |
 | ☐ 配置与动捕 | STOPPED 时在 Console 回读本次机器人、profile、地址、revision、模型/PPQ004、P1/P2、动捕类型和单位。确认 runtime 已应用该版本。采集端观察实际球和所选骨盆，HDU 观察连续的 base、TF，以及有合格来球时的 flight packet。 |
+| ☐ FT48 站位与 Planner | 机器人站在球台边缘后方 0.58 m。Planner 回读显示 `ball_y_filter` 已关闭，否则需要迈步的远球会被丢掉。仿真成绩不能直接用于真机，每台机器人、每个场地都要在有人值守时调整 Planner 参数。记录实际使用的 `hit_speed_scale` 和 `flight_time_s`，重启后再次核对，因为机器人上保存的值会覆盖默认值。[调整方法](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#21-真机上调整-planner-参数) |
 | ☐ UI 与就绪 | 当前 Foxglove 窗口载入正确扩展、三视图和实时遥测。依赖骨盆的 Ready/Serve 要有同一 Runner boot 的新鲜安全回执、有效 base 和 TF。缺失时看对应输入及阻塞原因。 |
 | ☐ 受管启动 | 三端 preflight 分别返回 `LAPTOP_LOG_COLLECTOR_READY`、`HDU_READY`、`MDU_READY`。Laptop 回执只检查日志收集前提。现场允许启动且有可靠支撑时调用 START，等 lifecycle 完成，确认 Runner 新鲜 PASSIVE、session 一致、tick/关节/IMU 更新、实际 PID/加载槽位和策略摘要正确。 |
 | ☐ 短录制与回放 | 在获准会话中 Record ON，采集可见球和骨盆，Record OFF，等待收尾后 Collect。核对 `real_logs/<session>/` 下 Laptop、HDU、MDU 属于同一 session 和本次 recording ID，在受管流程收集前先确认机器人有支撑，若使用 KILL ALL & COLLECT，等会话完成退出。到各设备的 `recordings/<recording-id>/capture/` 下检查 Laptop/HDU 的 `ros_raw/` 和 MDU 的 `body_raw/` 及全部 AimRT MCAP 分片。在 Jazzy 内用 `ros2 bag info` 查看 ROS bag 目录和各 MDU 文件。检查 MCAP、时长、所需 topic 及非零消息数，在 Foxglove 回放同一段，确认球、骨盆和机器人状态随时间变化。 |

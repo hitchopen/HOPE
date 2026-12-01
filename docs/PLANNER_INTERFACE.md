@@ -112,4 +112,23 @@ The production Planner config is
 `hope_ws/src/hope_planner_cpp/config/model21800_hardware.yaml`: virtual hit
 plane (`x_hit`), side split/hysteresis, landing target, solve rate and venue-fit
 physics. The Laptop packet boundary is configured by
-`model21800_flight_packetizer.yaml`. Gate 3 and Foxglove use these same files.
+`model21800_flight_packetizer.yaml`. Gate 3 and Foxglove start from these files.
+
+The Planner needs three parameter files, loaded in this order: `model21800_hardware.yaml`, `return_physics.yaml`, then
+a ball profile such as `ball_physics_ppq004_20261020.yaml`. Without `return_physics.yaml`, gravity is undefined and
+every flight fails with `physics_fit_diverged`. Gate 3 now loads it too.
+
+**ft48_137000** also has its own robot settings:
+
+- **Planner:** `planner/model137000.json` in its bundle. It puts the strike plane at the table edge (`x_hit: 0.0`),
+  which requires the robot to stand 0.58 m behind the edge. It also turns off `ball_y_filter`, which would drop the
+  balls that need a step, and turns on `return_spin_v1_enabled`.
+- **Flight packetizer:** `hope_ws/src/hope_planner_cpp/config/ft48_137000/model21800_flight_packetizer.yaml`. The
+  OptiTrack and Avatar Pro field launch files use it when `HOPE_PACKETIZER_PROFILE=model137000`. It can commit a ball before the net
+  (`commit_gate_x: 2.2`).
+
+Gate 3 does not load these two files. It takes the reach and side split from the policy, turns off `ball_y_filter`, and
+otherwise uses the shared settings above. **On the real robot, tune the Planner** (racket speed, flight time, landing
+target or ball physics) for each robot and venue. See
+[Tune the Planner on the real robot](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#21-tune-the-planner-on-the-real-robot)
+or [真机上调整 Planner 参数](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#21-真机上调整-planner-参数).
