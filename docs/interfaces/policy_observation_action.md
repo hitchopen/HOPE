@@ -1,5 +1,16 @@
 # Policy Observation And Action
 
+## SuperMimic 1.0: ft48_137000 (2026-12-01)
+
+ft48 uses the `hitter_pure` terms and order for each 110-value frame, but takes **10 consecutive frames** as
+`obs[1, 1100]`, oldest first (`obs_frame_history=10`). At the start of an episode, training fills all ten slots with the
+first frame. The ONNX normalizes the observations and outputs `actions[1, 31]`.
+
+The action contract is `v11_affine_safe_qdes_v1`: `q_des = default_q + scale * action`, clamped to the safe limits. The
+policy receives the previous raw action (`legacy_applied_raw_v1`). Head joints 11 and 16 are passive. The columns use
+the bundle's joint order, and `joint_ids_map` maps them to the SDK order. Control runs at 50 Hz. In about a quarter of
+the training episodes, commands take effect one 20 ms control step late. [Guide and test results](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md)
+
 ## RallyV13 training/eval/deploy contract (2026-07-18; no artifact yet)
 
 RallyV13 keeps the V12 110-D actor observation and 31-action joint order exactly. There is no new
