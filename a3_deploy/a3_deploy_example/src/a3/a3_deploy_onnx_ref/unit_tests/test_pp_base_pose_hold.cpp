@@ -35,8 +35,8 @@ TEST(PpBasePoseHold, ShortGapNeverInventsSensorProgressOrExtendsDeadline) {
   EXPECT_TRUE(held.held_for_policy);
   EXPECT_EQ(held.seq, real.seq);
   EXPECT_EQ(held.receipt_steady_s, real.receipt_steady_s);
-  // Replayed packets and repeated policy reads cannot extend the 500 ms window.
-  std::this_thread::sleep_for(std::chrono::milliseconds(420));
+  // Replayed packets and repeated policy reads cannot extend the 750 ms window.
+  std::this_thread::sleep_for(std::chrono::milliseconds(670));
   EXPECT_FALSE(input.LatestForPolicy(held, 10., true));
   wire[2] = 8; wire[5] = -.4;
   input.SetFromFlat(wire);
@@ -90,7 +90,7 @@ TEST(PpBasePoseHold, MissingInitialOrInvalidSamplesCannotSeedPolicyHold) {
   EXPECT_FALSE(input.LatestForPolicy(out, NAN, true));
 }
 
-TEST(PpBasePoseHold, GateUsesNewestPoseAfterDropsAndExpiresAtHalfSecond) {
+TEST(PpBasePoseHold, GateUsesNewestPoseAfterDropsAndExpiresAtThreeQuarterSecond) {
   PpBasePoseInput input;
   PpRunnerControl control(RunnerMode::kMotion, 1, "test");
   control.RequireMocap(true);
@@ -107,7 +107,7 @@ TEST(PpBasePoseHold, GateUsesNewestPoseAfterDropsAndExpiresAtHalfSecond) {
   PpBaseSample newest, held;
   ASSERT_TRUE(input.LatestForPolicy(newest, 10., true));
   ASSERT_EQ(newest.seq, 2U);
-  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  std::this_thread::sleep_for(std::chrono::milliseconds(650));
   ASSERT_TRUE(input.LatestForPolicy(held, 10., true));
   EXPECT_FALSE(control.ObserveMocap(true, held.held_for_policy, held.receipt_age_s));
   EXPECT_EQ(control.mode(), RunnerMode::kMotion);
@@ -116,7 +116,7 @@ TEST(PpBasePoseHold, GateUsesNewestPoseAfterDropsAndExpiresAtHalfSecond) {
   EXPECT_EQ(held.receipt_steady_s, newest.receipt_steady_s);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
   const bool usable = input.LatestForPolicy(held, 10., true);
-  EXPECT_FALSE(usable);  // 550 ms after the newest accepted pose, not 1 s.
+  EXPECT_FALSE(usable);  // 800 ms after the newest accepted pose, not 1 s.
   EXPECT_TRUE(control.ObserveMocap(usable));
   EXPECT_EQ(control.mode(), RunnerMode::kPdStand);
 }

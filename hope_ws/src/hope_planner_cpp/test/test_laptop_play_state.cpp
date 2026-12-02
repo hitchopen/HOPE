@@ -977,4 +977,90 @@ TEST(LaptopPlayState, OpponentShotsRearmAfterInvalidWithoutReadyOrEgoServe) {
   }
 }
 
+
+// A fault ends that shot, not the rally: the other player's hit back is a new
+// incoming shot, whatever the rejected shot did. Only the dead ball is out.
+TEST(LaptopPlayState, EgoShotFaultDoesNotLockTheOpponentsHitBack) {
+  for (int hz : {150, 300}) {
+    // The ego shot is seen crossing the net, then leaves past the far end
+    // line with no receiving bounce seen (a missed bounce looks the same).
+    LaptopPlayState c;
+    arc(c, hz, {1.0, -.7, .6}, {4., 0, 1.2}, .47);
+    ASSERT_EQ(c.state(), PlayState::INVALID);
+    ASSERT_EQ(c.reason(), "no_receiver_bounce");
+    ASSERT_FALSE(c.may_forward());
+    const auto ended = c.generation();
+    // The opponent hits it back from behind the far end line.
+    const double t = std::lround(.47 * hz) / double(hz);
+    arc(c, hz, {1.0 + 4. * t, -.7, .6 + 1.2 * t - 4.905 * t * t}, {-6., 0, 2.}, .25, t + 1. / hz);
+    EXPECT_EQ(c.state(), PlayState::OPPONENT_RALLY) << c.reason();
+    EXPECT_TRUE(c.may_forward());
+    EXPECT_GT(c.generation(), ended);
+    EXPECT_GE(c.boundary_time(), 10. + t);
+  }
+}
+
+TEST(LaptopPlayState, OpponentVolleyAfterMissedBounceStillReachesTheRobot) {
+  for (int hz : {150, 300}) {
+    // The ego shot crosses the net; the opponent plays it before any
+    // receiving bounce is seen (a missed bounce looks the same).
+    LaptopPlayState c;
+    TraceBall b{{-.2, -.7, .30}, {6., 0, 2.}};
+    trace_until(c, b, hz, .467);
+    ASSERT_EQ(c.state(), PlayState::RALLY) << c.reason();
+    ASSERT_EQ(b.contacts, 0);
+    b.v = {-6., 0, 1.5};
+    bool faulted = false;
+    while (b.t < .70 - 1e-8) {
+      trace_until(c, b, hz, b.t + 1. / hz);
+      faulted = faulted || c.reason() == "return_before_receiver_bounce";
+    }
+    ASSERT_TRUE(faulted);
+    EXPECT_EQ(c.state(), PlayState::OPPONENT_RALLY) << c.reason();
+    EXPECT_TRUE(c.may_forward());
+    EXPECT_TRUE(c.history_known());
+  }
+}
+
+TEST(LaptopPlayState, DeadBallAfterIncomingFaultStaysOutUntilItIsHitBack) {
+  for (int hz : {150, 300}) {
+    // The opponent's ball crosses the net and passes the robot's end line
+    // with no bounce. It keeps travelling: the same dead ball, never forwarded.
+    LaptopPlayState c;
+    arc(c, hz, {1.74, -.7, .8}, {-4., 0, 1.2}, .50);
+    ASSERT_EQ(c.state(), PlayState::INVALID);
+    ASSERT_EQ(c.reason(), "no_receiver_bounce");
+    EXPECT_FALSE(c.may_forward());
+    // The robot side sends it back, then the opponent returns it: forwarded.
+    const double t = std::lround(.50 * hz) / double(hz);
+    arc(c, hz, {1.74 - 4. * t, -.7, .8 + 1.2 * t - 4.905 * t * t}, {5., 0, 1.5}, .60, t + 1. / hz);
+    ASSERT_EQ(c.state(), PlayState::RALLY) << c.reason();
+    EXPECT_FALSE(c.may_forward());
+    ASSERT_FALSE(c.samples().empty());
+    const Vec3 hit = c.samples().back().position;
+    arc(c, hz, hit, {-6., 0, 1.}, .20, t + .60 + 2. / hz);
+    EXPECT_EQ(c.state(), PlayState::OPPONENT_RALLY) << c.reason();
+    EXPECT_TRUE(c.may_forward());
+  }
+}
+
+TEST(LaptopPlayState, MidTableVolleyAfterFaultRearmsOnTheNextHitBack) {
+  for (int hz : {150, 300}) {
+    // The robot volleys the opponent's serve mid-table: a fault, and the
+    // volley itself starts too close to the net to count as a launch.
+    LaptopPlayState c;
+    TraceBall b{{2.70, -.7, .4}, {-3., 0, -2.}};
+    trace_until(c, b, hz, .58);
+    ASSERT_EQ(c.state(), PlayState::OPPONENT_SERVE);
+    b.v = {5., 0, 1.0}; b.contacts = 0;
+    trace_until(c, b, hz, .88);
+    ASSERT_EQ(c.state(), PlayState::INVALID) << c.reason();
+    // Once it is back over the net, the opponent's hit back is a new shot.
+    b.v = {-6., 0, 1.2};
+    trace_until(c, b, hz, 1.05);
+    EXPECT_EQ(c.state(), PlayState::OPPONENT_RALLY) << c.reason();
+    EXPECT_TRUE(c.may_forward());
+  }
+}
+
 }  // namespace hope_planner_cpp

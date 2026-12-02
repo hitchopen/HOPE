@@ -27,7 +27,7 @@ import { decodeDockState, dockPhaseName, dockRepositionReason, formatDockStatus 
 import { decodeDockTuning } from "./dockTuning";
 import { FLIGHT_TIME_SERVICE, FlightTimeState, decodeFlightTime, flightTimeRequest } from "./flightTime";
 import { HIT_SPEED_SCALE_SERVICE, HitSpeedScaleState, decodeHitSpeedScale, hitSpeedScaleRequest } from "./hitSpeedScale";
-import { message as msg, LocalizedError, errorText, LocalText, Translator, Locale, readLocale, createTranslator } from "./i18n";
+import { message as msg, LocalizedError, errorText, LocalText, Translator, Locale, readLocale, createTranslator, LANGUAGE_VARIABLE } from "./i18n";
 import { LifecycleButtonTone, lifecycleButtons } from "./lifecycleButtons";
 import { mergeConfirmedConfig } from "./lifecycleConfig";
 import { lifecycleResultView } from "./lifecycleResult";
@@ -145,7 +145,6 @@ const SERVICES = {
   ready: "/hope/runner/enter_motion",
   teleop: "/hope/runner/enter_teleop",
   rigidStand: "/hope/runner/enter_rigid_pd_stand",
-  restoreArms: "/hope/runner/restore_stand_arms",
   walkStand: "/hope/runner/enter_walk_stand",
   dock: "/hope/runner/enter_dock",
   prepareServe: "/hope/runner/prepare_serve",
@@ -162,7 +161,7 @@ const SERVICES = {
 type ServiceKey = keyof typeof SERVICES;
 type TopicName = (typeof TOPICS)[keyof typeof TOPICS];
 
-type PolicyModel = "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
+type PolicyModel = "model163000" | "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
 type FieldStatus = {
   mocap_recovery?: MocapRecovery;
   player_positions?: { P1: boolean; P2: boolean; players_x_m?: Record<string, number> };
@@ -781,7 +780,7 @@ function ProcessPill({ name, topic, value, optional = false }: {
   );
 }
 
-const SHORTCUT_HINT: Record<RunnerShortcut, string> = { stand: "I", ready: "R", serve: "S", dock: "D", restoreArms: "A", passive: "← →" };
+const SHORTCUT_HINT: Record<RunnerShortcut, string> = { stand: "I", ready: "R", serve: "S", dock: "D", passive: "← →" };
 
 type NodeId = "passive" | "stand" | "receive" | "raise" | "serve" | "reposition";
 // State-graph geometry in SVG viewBox units; nodes are positioned in % of the same box.
@@ -942,6 +941,7 @@ type PolicyRow = { model: PolicyModel; name: string; label?: LocalText; note?: L
   /** Kept in the catalog but not shown in the dropdown. */
   hidden?: boolean };
 const POLICY_ROWS: PolicyRow[] = [
+  { model: "model163000", name: "FT128 163000", label: msg("hopeA3Console.model163000"), serve: false },
   { model: "model159000", name: "FT89 159000", label: msg("hopeA3Console.model159000"), serve: false },
   { model: "model137000", name: "FT48 137000", label: msg("hopeA3Console.model137000"), serve: false },
   { model: "model54000", name: "54000", label: msg("hopeA3Console.model54000"), serve: false },
@@ -965,7 +965,7 @@ const POLICY_NAMES: Partial<Record<PolicyModel, string>> = {
   model14600: "14600", model11999: "11999", model12600: "12600", model17400: "17400", model12000: "12000",
   model13800: "13800", modelfusion: "Fusion", model13800astra: "13800 Astra", model14200: "14200",
   model14200fusion: "14200 Fusion", model15200body: "15200 BODY", model14200best: "14200 Best", model19000: "19000 GRU", model26500: "26500",
-  model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
+  model163000: "FT128 163000", model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
 };
 // Hashes from model14200best/manifest.json; the matched serve CSV identifies which bundle is installed.
 const BEST_14200_VARIANTS = [
@@ -1046,6 +1046,8 @@ function selectedMarkerAsset(snapshot: Snapshot, t: Translator): string {
 function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactElement {
   const [locale, setLocale] = useState<Locale>(readLocale(context.initialState));
   const t = useMemo(() => createTranslator(locale), [locale]);
+  // The live ball panel follows this switch through a layout variable.
+  useEffect(() => { context.setVariable(LANGUAGE_VARIABLE, locale); }, [context, locale]);
   const latest = useRef<Snapshot>(INITIAL_SNAPSHOT);
   const [snapshot, setSnapshot] = useState<Snapshot>(INITIAL_SNAPSHOT);
   const [localBall, setLocalBall] = useState<{ state: BallPlayState; receivedAt: number }>();
@@ -1261,13 +1263,13 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const invoke = useCallback(
     async (key: ServiceKey, cycle?: AbortController): Promise<boolean> => {
       if (cycle != undefined && (cycle.signal.aborted || dockReturn.current !== cycle)) { return false; }
-      if (cycle == undefined && key !== "restoreArms") { dockReturn.current?.abort(); }
+      if (cycle == undefined) { dockReturn.current?.abort(); }
       if (busy[key] === true || inFlightServices.current.has(key)) { return false; }
       if (["ready", "prepareServe", "readyToServe"].includes(key) && !playPelvisReady(latest.current, Date.now())) {
         setNotice(msg("mocapSafety.readyNeedsPelvis"));
         return false;
       }
-      if (key !== "setServer" && key !== "setReceiver" && key !== "restoreArms") { actionEpoch.current += 1; }
+      if (key !== "setServer" && key !== "setReceiver") { actionEpoch.current += 1; }
       // Local button intent and the existing robot request are independent.
       // Neither rejection nor acknowledgement from A3 changes the classifier.
       applyLocalButton(key);
@@ -1763,8 +1765,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             !await step("setReceiver", s => s.localRole === "RECEIVER", 2_000)) { return; }
       }
       if (safe() && doneInStand(latest.current) && !actionGates(latest.current, Date.now()).readyBlocked) {
-        requestedReady = await step("ready", s => s.runnerMode === "MOTION" && s.localRole === "RECEIVER" &&
-          dockPhaseName(s.dockState) === "RECEIVE_READY" && s.dockState?.[9] === 2, 12_000);
+        // As in build_7, the Runner no longer checks the receive position after Reposition (2026-12-02).
+        requestedReady = await step("ready", s => s.runnerMode === "MOTION" && s.localRole === "RECEIVER", 12_000);
       }
     } finally {
       window.clearInterval(watchdog);
@@ -2815,7 +2817,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
 
   // ---- play ----
   const plannerFresh = isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500);
-  const featureKey = field?.policy_model === "model137000" ? "ft48IncomingFeatures"
+  // FT128 163000 runs FT48's packetizer, so it reads the same feature topics.
+  const featureKey = field?.policy_model === "model137000" || field?.policy_model === "model163000" ? "ft48IncomingFeatures"
     : field?.policy_model === "model159000" ? "incomingFeatures" : undefined;
   const featureTopic = featureKey && TOPICS[featureKey];
   const featureState = fieldFresh && featureKey && featureTopic && isFresh(snapshot, featureTopic, now, 2500)
@@ -3070,13 +3073,6 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           {!kernelMode && <span>{dockTuningEcho == undefined ? "x — · y —"
             : `x ${dockTuningEcho.values.targetX.toFixed(2)} · y ${dockTuningEcho.values.targetY.toFixed(2)}`}</span>}
         </span>
-        {!kernelMode && <button type="button" className="c-btn c-sm" data-runner-shortcut="restoreArms"
-          title={t("console2.restoreArmsHelp")} aria-label={t("console2.restoreArmsHelp")}
-          disabled={!runnerFresh || !isFresh(snapshot, TOPICS.runnerMode, now, 1000) ||
-            !isFresh(snapshot, TOPICS.runnerFault, now, 1000) || snapshot.runnerFault !== false ||
-            !["PD_STAND", "WALK_STAND", "TELEOP", "DOCK"].includes(snapshot.runnerMode ?? "") || lifecycleState !== "RUNNING" ||
-            lifecycleBusy || estopAsserted || !!pendingTarget || busy.restoreArms === true}
-          onClick={(event) => { event.preventDefault(); void invoke("restoreArms"); }}>{t("console2.restoreArms")} <kbd>{RUNNER_SHORTCUT_KEYS.restoreArms}</kbd></button>}
         {!kernelMode && (dockActive || returnPending ? (
           <button type="button" className="c-btn c-sm" disabled={busy.stand === true}
             onClick={(event) => { event.preventDefault(); void invoke("stand"); }}>{t("console2.repositionStop")}</button>
@@ -3110,7 +3106,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         </span>
       </summary>
       <div className="c-tune-body">
-        <HitSpeedScaleControls key={configHost}
+        <HitSpeedScaleControls key={`hit-speed-${configHost ?? ""}`}
           state={isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) ? snapshot.hitSpeedScale : undefined}
           available={!kernelMode && context.callService != undefined &&
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.hitSpeedScale?.configurable === true}
@@ -3123,7 +3119,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.flightTime?.configurable === true}
           kernelMode={kernelMode} onApply={applyFlightTime}
         />
-        <PlaneModeControls key={configHost}
+        <PlaneModeControls key={`plane-${configHost ?? ""}`}
           state={isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) ? snapshot.planeMode : undefined}
           available={!kernelMode && context.callService != undefined &&
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.planeMode?.configurable === true}
@@ -3134,7 +3130,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           available={!kernelMode && context.callService != undefined &&
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.ballYFilter?.configurable === true}
           kernelMode={kernelMode} onApply={applyBallYFilter}
-          key={configHost}
+          key={`ball-y-${configHost ?? ""}`}
           initialState={savedPanel.current.ballYFilterRobot === configHost ? savedPanel.current : undefined} onPreview={previewBallYFilter}
         />
         <IncomingFeatures key={configHost + "-" + featureKey}

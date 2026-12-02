@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { BallYFilterDraft, withBallYPreview } from "./ballYFilterPreview";
-import { createTranslator, readLocale, Translator } from "./i18n";
+import { createTranslator, Locale, readLocale, sharedLocale, Translator } from "./i18n";
 import {
   LiveTelemetrySnapshot,
   LiveVec,
@@ -65,7 +65,11 @@ function applyPreviewVariable(
 }
 
 function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
-  const t = useMemo(() => createTranslator(readLocale(context.initialState)), [context]);
+  // Follows the Console's 中文/English switch (layout variable); own config until it is published.
+  const [locale, setLocale] = useState<Locale>(readLocale(context.initialState));
+  const t = useMemo(() => createTranslator(locale), [locale]);
+  const latestT = useRef(t);
+  latestT.current = t;
   const [sample, setSample] = useState<{ value: LiveTelemetrySnapshot; receivedAt: number }>();
   const [now, setNow] = useState(Date.now());
   const pendingDone = useRef<() => void>();
@@ -73,14 +77,19 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
   const previewApplied = useRef("");
   useEffect(() => {
     context.setDefaultPanelTitle(t("telemetry.liveTitle"));
+  }, [context, t]);
+  useEffect(() => {
     // Opt-in (panel config ownsPreview: true) for layouts where this panel, not
     // HOPE Live Status, is the 3D panel's split sibling.
     const ownsPreview =
       (context.initialState as { ownsPreview?: unknown } | undefined)?.ownsPreview === true;
-    const previewT = createTranslator(readLocale(context.initialState));
     context.onRender = (state, done) => {
+      const shared = sharedLocale(state.variables);
+      if (shared) {
+        setLocale(shared);
+      }
       if (ownsPreview) {
-        applyPreviewVariable(context, state.variables, previewApplied, previewT);
+        applyPreviewVariable(context, state.variables, previewApplied, latestT.current);
       }
       if (state.didSeek === true) {
         setSample(undefined);
@@ -98,9 +107,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
     };
     context.watch("currentFrame");
     context.watch("didSeek");
-    if (ownsPreview) {
-      context.watch("variables");
-    }
+    context.watch("variables");
     context.subscribe([{ topic: TOPIC }]);
     const timer = window.setInterval(() => {
       setNow(Date.now());
@@ -110,7 +117,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
       context.onRender = undefined;
       context.unsubscribeAll();
     };
-  }, [context, t]);
+  }, [context]);
   useEffect(() => {
     const done = pendingDone.current;
     pendingDone.current = undefined;

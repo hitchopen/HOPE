@@ -2001,7 +2001,6 @@ int main(int argc, char** argv) {
         cmd.kp = Eigen::VectorXd::Constant(N, stand_kp);
         cmd.kd = Eigen::VectorXd::Constant(N, stand_kd);
       }
-      if (locomotion && official_stand) locomotion->GuideStandArms(st, cmd, hybridp ? .01 : policy_dt);
     } else if (m == Mode::kReferencePlayback) {
       if (!refp->ComputeCommand(tick, st, cmd)) return false;
     } else if (m == Mode::kServe) {
@@ -2397,7 +2396,7 @@ int main(int argc, char** argv) {
                                                                       robot_io::RobotCommand& command) mutable -> bool {
     if (mocap_loss_protection) {
       a3_pingpong::PpBaseSample sample;
-      // 500 ms without real pelvis progress after stale/reordered input drops.
+      // 750 ms (kBasePoseRescueAfterS) without real pelvis progress after stale/reordered input drops.
       // Only the newest admitted pose refreshes the MDU monotonic deadline.
       const bool usable = base_in && base_in->LatestForPolicy(
           sample, ppp->mocap_rescue_deadline_s(), ppp->authoritative_mocap_required());
@@ -2439,8 +2438,9 @@ int main(int argc, char** argv) {
         dock_result.store(static_cast<int>(a3_pingpong::DockResult::kFailed));
         dock_reason.store(static_cast<int>(a3_pingpong::DockReason::kStopped));
       }
-      locomotion->SetArmGuidance((mode == Mode::kPdStand && official_stand) || mode == Mode::kWalkStand ||
-                                 mode == Mode::kTeleop || mode == Mode::kDock, runner_control.AutomaticStandArms());
+      // Field 2026-12-02: arm guidance stays off, as in build_7. PD_STAND commands the stand arms and
+      // HumanLike drives its own. Guided arms stuck where the policy left them, so after Receive -> Stand
+      // the robot kept the racket raised.
       if (mode != stand_watch_mode) {
         if (mode == Mode::kPdStand) {
           stand_entry_s = steady_seconds();
@@ -2538,7 +2538,7 @@ int main(int argc, char** argv) {
           if (from_receive) {
             teleop_entry.Begin(source, teleop_stand, a3_pingpong::PpTeleopEntry::kFromReceiveSeconds,
                                a3_pingpong::PpTeleopEntry::kFromReceiveSeconds);
-            std::fprintf(stderr, "[pp stand] MOTION -> HumanLike, %.1f s leg handover\n",
+            std::fprintf(stderr, "[pp stand] MOTION -> HumanLike, %.2f s leg handover\n",
                          a3_pingpong::PpTeleopEntry::kFromReceiveSeconds);
           } else {
             teleop_entry.Begin(source, teleop_stand);

@@ -26,7 +26,12 @@ hope_ball_flight_packetizer:
     play_state_direction_confirm_s: 0.020
     play_state_launch_span_s: 0.060
     play_state_held_span_s: 0.180
-    play_state_contact_height_m: 0.045
+    # Ball-centre height that may count as a table bounce. The venue's table
+    # plane rises about 1 cm per metre of x in the mocap frame: on 2026-12-02,
+    # fitted bounces sat at 3.1 cm on the robot half but 4.7 cm on the far half,
+    # so 0.045 missed 18 of 26 far-half bounces. Those misses became false
+    # no_receiver_bounce faults, and the next legal incoming ball was not sent.
+    play_state_contact_height_m: 0.070
     flight_packet_topic: "/ball/flight_packet"
     ball_pose_index: 0
     input_qos_depth: 64

@@ -40,6 +40,13 @@ export function readLocale(state: unknown): Locale {
   return (state as { language?: unknown } | undefined)?.language === "en" ? "en" : "zh";
 }
 
+/** Layout variable that carries the Console's 中文/English choice to the other HOPE panels. */
+export const LANGUAGE_VARIABLE = "hopeLanguage";
+export function sharedLocale(variables: ReadonlyMap<string, unknown> | undefined): Locale | undefined {
+  const value = variables?.get(LANGUAGE_VARIABLE);
+  return value === "zh" || value === "en" ? value : undefined;
+}
+
 export class LocalizedError extends Error {
   constructor(readonly text: LocalText) {
     super(defaultTranslator.text(text));

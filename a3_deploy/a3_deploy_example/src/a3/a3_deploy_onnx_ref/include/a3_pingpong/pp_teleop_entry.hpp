@@ -12,9 +12,12 @@ class PpTeleopEntry {
   static constexpr double kSupportSeconds = .5;
   static constexpr double kSeconds = 2.;
   // From the receive policy's ready pose HumanLike lunged ~15 cm forward
-  // when it took the legs in 0.5 s (MuJoCo, deployed 14200best + HumanLike);
-  // a 2.5 s leg handover keeps it at ~2-5 cm, like PD_STAND -> HumanLike.
-  static constexpr double kFromReceiveSeconds = 2.5;
+  // when it took the legs in 0.5 s (MuJoCo, deployed 14200best + HumanLike).
+  // Field 2026-12-02 (FT48/FT128): 2.5 s was too slow and, with the arms no
+  // longer held, the torso dipped back ~15 deg mid-handover while HumanLike
+  // had only partial authority (MuJoCo, validate_receive_to_stand_mujoco.py).
+  // 1.25 s: -3.7..+1.0 deg, settled in ~1.5 s, feet still; <=0.75 s lurches forward.
+  static constexpr double kFromReceiveSeconds = 1.25;
   void Begin(const robot_io::RobotCommand& source,
              const robot_io::RobotCommand& /*stand*/,
              double support_s = kSupportSeconds, double arms_s = kSeconds) {

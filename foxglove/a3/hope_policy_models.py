@@ -9,9 +9,9 @@ import sys
 from hope_field_assets import atomic_write
 
 LEGACY_MODELS = {'model14600', 'model11999', 'model12600'}
-MODELS = LEGACY_MODELS | {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra', 'model14200', 'model14200fusion', 'model15200body', 'model14200best', 'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000'}
+MODELS = LEGACY_MODELS | {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra', 'model14200', 'model14200fusion', 'model15200body', 'model14200best', 'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000', 'model163000'}
 # Receivers without a matched serve trajectory (19000 GRU, 26500): OptiTrack receive only.
-RECEIVE_ONLY_MODELS = {'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000'}
+RECEIVE_ONLY_MODELS = {'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000', 'model163000'}
 # Bundles whose catalog entry must declare PPQ004 (matched serve bundles and the receivers above).
 PPQ004_MODELS = {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra',
                  'model14200', 'model14200fusion', 'model14200best', 'model15200body'} | RECEIVE_ONLY_MODELS

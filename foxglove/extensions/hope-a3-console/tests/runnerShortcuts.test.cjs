@@ -156,10 +156,9 @@ test('multiple Consoles route only to the selected visible panel', () => {
   a.remove(); b.remove();
 });
 
-test('A dispatches once to the enabled restore-arms button', () => {
+test('A is not a Console shortcut any more (restore automatic arms was removed)', () => {
   const h = harness();
-  h.down('A', {code:'KeyA'}); h.down('A', {code:'KeyA',repeat:true}); h.up('A', {code:'KeyA'});
-  h.disabled.add('restoreArms');
-  h.down('a', {code:''});
-  assert.deepEqual(h.calls, ['restoreArms']);
+  assert.equal(h.down('A', {code:'KeyA'}).defaultPrevented, false); h.up('A', {code:'KeyA'});
+  assert.equal(h.down('a', {code:''}).defaultPrevented, false); h.up('a', {code:''});
+  assert.deepEqual(h.calls, []);
 });

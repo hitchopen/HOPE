@@ -48,7 +48,7 @@ def _sha256(path: Path) -> str:
 
 
 def test_field_bundles_match_their_manifests_and_receive_only_markers():
-    assert {p.name for p in MODELS.iterdir() if p.is_dir()} == {"model137000", "model159000"}
+    assert {p.name for p in MODELS.iterdir() if p.is_dir()} == {"model137000", "model159000", "model163000"}
     for base in MODELS.iterdir():
         if not base.is_dir():
             continue
