@@ -17,6 +17,7 @@ robot process.
 | Work | Environment | GPU |
 | --- | --- | --- |
 | Isaac scene smoke, policy train/play/evaluate/export | `grasping` Distrobox | required |
+| SuperMimic 1.0 (ft48_137000) training, evaluation and export, without Isaac; see its guide ([English](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#local-environment-used), [中文](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#本地使用的环境)) | `grasping` Distrobox with `/opt/drone_venv/bin/python`, included in the image | required for training |
 | ROS 2 Jazzy, C++ Planner, native Runner build, Gate 3 and Foxglove Laptop nodes | `hope` Distrobox | not required |
 | Plain MuJoCo reference runner and offline analysis/generation tools | host Python virtual environment | not required |
 

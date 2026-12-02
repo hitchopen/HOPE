@@ -27,6 +27,12 @@ ROOT = GEAR.parents[1]
 CONFIG = GEAR / "config/gate3"
 ABI_MODES = {"small_station_112_v1": "small_station112", "small_station_324_v1": "compact324",
              "ball_clock_110_v1": "rally_v14"}
+# model21800_hardware.yaml drops every ball outside table y -1.30..-0.554 (a venue setting), which is where the
+# step strokes are. Gate3 offers the policy all the balls its own lateral support takes, as the field profile of
+# ft48_137000 does; the empty state file keeps a setting saved on this computer from turning the filter back on.
+GATE3_BALL_Y_FILTER = {"ball_y_filter_enabled": False, "ball_y_filter_state_file": ""}
+DEFAULT_STATION_X = -0.50
+STATIONS_X = (-0.50, -0.58)
 
 
 def digest(path):
@@ -122,6 +128,13 @@ def scene_environment(scene, balls=None):
                "PP_HOME_MAX_SUPPORT_MIDPOINT_END_M", "PP_HOME_MAX_FOOT_ANCHOR_END_M",
                "PP_HOME_MIN_SIGNED_WIDTH_M", "PP_HOME_MAX_SIGNED_WIDTH_M",
                "PP_MAX_END_YAW_DRIFT_DEG", "PP_MAX_PEAK_YAW_DRIFT_DEG"}
+    # Optional: world x of the robot's HOME. -0.50 is the profile's own station; -0.58 stands the robot
+    # 0.58 m behind the table edge, so a 0.58 m reach plane strikes on the edge (x = 0).
+    station = scene.get("station_x", DEFAULT_STATION_X)
+    if isinstance(station, bool) or not isinstance(station, (int, float)) or float(station) not in STATIONS_X:
+        raise ValueError(f"scene station_x must be one of {STATIONS_X}")
+    if float(station) != DEFAULT_STATION_X:
+        env["PP_STATION_X"] = str(float(station))
     for key, value in scene.get("metrics", {}).items():
         if key not in allowed or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             raise ValueError(f"invalid scene metric: {key}")
@@ -290,18 +303,23 @@ def execute(args):
         physics_path = Path(cfg["hope_ws"]) / "src/hope_planner_cpp/config/ball_physics_ppq004_20261020.yaml"
         physics = yaml.safe_load(physics_path.read_text())
         physics["hope_planner"]["ros__parameters"].update(support["hope_planner"]["ros__parameters"])
+        physics["hope_planner"]["ros__parameters"].update(GATE3_BALL_Y_FILTER)
         profile_path = out / "fixed_home_ppq004.yaml"
         profile_path.write_text(yaml.safe_dump(physics))
         scene_env.update({
             "PP_GATE3_PROFILE": "stationary_fixed_home_v1",
             "PP_FIXED_HOME_INSPECTION": str(out / "policy_inspection.json"),
             "PP_PLANNER_PROFILE": str(profile_path),
-            "PP_FIXED_PLANE_X": str(plane), "PP_XHIT": str(-0.5 + plane),
+            "PP_FIXED_PLANE_X": str(plane),
+            # Rounded: -0.58 + 0.58 must be 0.0, not a float residue of the bundle's box centre.
+            "PP_XHIT": str(round(float(scene_env.get("PP_STATION_X", DEFAULT_STATION_X)) + plane, 9) + 0.0),
             "PP_SPLIT_Y": str(support["hope_planner"]["ros__parameters"]["swing_side_split_y"]),
             "PP_SPLIT_HYST": "0.04", "PP_XHIT_FREEZE_SESSION_HOME": "false",
             "PP_SWING_SIDE_REFERENCE_MODE": "session_home_v1",
             "PP_EXTRA_ARGS": "--gate3-qdes-audit-only --gate3-force-every-flight --shared-session-home",
         })
+    elif "PP_STATION_X" in scene_env:
+        raise ValueError("scene station_x needs a fixed-HOME policy (station_contract fixed_session_anchor_v1)")
     exports = out / "scene.env.sh"
     exports.write_text("\n".join(f"export {k}={shlex.quote(v)}" for k, v in scene_env.items()) + "\n")
     # Clear historical per-run knobs; every experiment below is reproducible

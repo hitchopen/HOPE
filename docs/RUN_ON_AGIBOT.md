@@ -112,6 +112,12 @@ discipline, and the order of checks — is your operators' responsibility:
 rehearse the identical chain in simulation first and advance to hardware only
 on a clean pass.
 
+**For FT48, place the robot 0.58 m behind the table edge and tune the Planner.** FT48's published results are from
+simulation. On the real robot, the Planner must be tuned for each robot and venue, under supervision. See
+[Tune the Planner on the real robot](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#21-tune-the-planner-on-the-real-robot)
+or [真机上调整 Planner 参数](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#21-真机上调整-planner-参数).
+The guide also lists known torque and joint-limit issues; read them before testing.
+
 Vendor hard joint limits, motor protection, communication timeouts, and physical e-stop remain
 entirely your robot backend's responsibility. HOPE does not probe, score, certify, or
 bypass those mechanisms.

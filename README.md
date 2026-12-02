@@ -4,6 +4,8 @@ For a new field computer or A3 robot, start with the [现场装机与验收清�
 
 The field release ships Console `2.2.0-beta.10.field.18`, the three-view layout and two receive-only policy bundles, FT48 137000 and FT89 159000. Read both board catalogs for the selected model. [Computer and robot checklist](docs/operations/field_setup_checklist.md)
 
+**SuperMimic 1.0 (ft48_137000, author: dongc1):** use, training and Gate3 test guide in [English](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) and [中文](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md).
+
 Normal play now verifies the P1/P2 table end from raw mocap at START and returns
 to PD_STAND on base-stream or operator-link loss. A gap over 20 ms uses a marked
 last-pose hold without shortening mode admission or resetting the 1 s rescue

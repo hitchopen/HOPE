@@ -4,6 +4,11 @@
 > [deploy_and_gate3.md](../operations/deploy_and_gate3.md). Dated reports and
 > legacy wrappers below retain their original scope; they do not replace the
 > current two-file scene workflow or establish a new run's verdict.
+>
+> **SuperMimic 1.0 (ft48_137000, 2026-12-01):** its published results are from simulation only. On the real
+> robot, place it 0.58 m behind the table edge and
+> [tune the Planner](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#21-tune-the-planner-on-the-real-robot) under supervision. This release adds no
+> real-robot acceptance evidence.
 
 Status: Partial (first real-A3 deployment demonstrated 2026-07-02, forehand only; acceptance evidence and the mocap-in-the-loop chain still open)
 

@@ -1,4 +1,24 @@
-# Runtime updates: October 11–13, 2026
+# Progress
+
+## SuperMimic 1.0: December 1, 2026
+
+Author: dongc1. This release adds the ft48_137000 training code, data, export tool, tests and guides
+([English](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md), [中文](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md)). It also fixes three Gate 3 problems for fixed-HOME policies: `return_physics.yaml`
+was not loaded, the venue filter dropped the balls that need a step, and scenes could not place the robot at -0.58 m.
+
+Simulation results:
+
+- **Gate 3 steps:** 96 of 100 balls returned legally. The robot stepped for 30 of 30 step forehands, 27 of 31 step
+  backhands and none of the 39 stand balls.
+- **Gate 3 standard:** 100 of 100 returned legally. This run was made before the venue filter was turned off; the filter
+  let all 100 balls through.
+- **Supergate `main`:** 980 of 1200 returned legally.
+
+There were no falls in these tests. Gate 3 still reports `certification_pass=false`, so this is not a certification
+pass. In Supergate, 42.9% of strokes asked at least one motor for its torque limit or more. The Gate 3 fast-ball and
+ball-path scenes were not run. No robot was used for this release; on the real robot, the Planner must be tuned.
+
+## Runtime updates: October 11–13, 2026
 
 This public integration starts from `hitchopen/HOPE main` at `4ebeee4d7`
 (including the 17-station shell from PR #43). It ports the runtime changes

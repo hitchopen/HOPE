@@ -59,6 +59,10 @@ bash scripts/build_a3_deploy_pkg.sh --arch x86_64 --build-only --jobs 8
 ```
 
 The setup script can download ONNX Runtime 1.19.2 into ignored `thirdparty/`.
+If the download fails, put the Linux x64 1.19.2 package in
+`thirdparty/onnxruntime/onnxruntime-linux-x64-1.19.2/` and source the script
+again; it then skips the download. The GitHub download returned 404 on our test
+machine on 2026-12-01.
 The builder uses CMake FetchContent for native dependencies and selects
 `/usr/bin/python3` by default. `--build-only` compiles but skips full runtime
 asset staging; packaging additionally requires the selected policy and motions.
