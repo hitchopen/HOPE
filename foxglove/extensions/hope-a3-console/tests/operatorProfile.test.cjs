@@ -7,7 +7,7 @@ const ts = require('typescript');
 
 // Exercise the actual panel and callbacks without a browser, ROS connection,
 // robot, or exported test-only production API. JSX remains a React element tree.
-function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBusy = false, field, fieldAgeMs = 0, players = [], extraSnapshot = {}, initialState = {}) {
+function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBusy = false, field, fieldAgeMs = 0, players = [], extraSnapshot = {}, initialState = {language:'zh'}) {
   let now = Date.now();
   const state = [];
   let cursor = 0;
@@ -98,10 +98,12 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
   }
   api = load(fs.readFileSync(path.join(__dirname, '../src/HopeA3Console.tsx'), 'utf8'),
     '\nexport { HopeA3Console, TOPICS, CONFIG_FIELDS, EMPTY_CONFIG, INITIAL_SNAPSHOT, applyMessage, confirmationBlocked };');
+  const variables = new Map();
   const context = {
     panelElement: keyboard.panel,
     initialState,
     saveState(value) { savedStates.push(value); },
+    setVariable(key, value) { variables.set(key, value); },
     watch() {},
     subscribe(topics) { subscribed.push(...topics); },
     advertise() {},
@@ -112,7 +114,7 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
     },
   };
   return {
-    api, keyboard, calls, subscribed, savedStates, published, localRequests,
+    api, keyboard, calls, subscribed, savedStates, published, localRequests, variables,
     setLocalOffline(value) { localOffline=value; },
     setRobotAccepted(value) { robotAccepted=value; },
     advance(ms) { now += ms; },
@@ -473,7 +475,7 @@ test('fresh status with an empty robot address says address unknown rather than 
   lastReceived:{'/hope/lifecycle/state':Date.now(),'/hope/lifecycle/config/hdu_wifi_ip':Date.now()},
  },{robotTarget:'192.168.8.182'});
  const status=elements(h.render()).find(n=>n.props?.role==='status').props.children;
- assert.ok(status.includes('STOPPED'));assert.ok(status.includes('连接身份尚未验证'));assert.ok(!status.includes('192.168.8.182'));
+ assert.ok(status.includes('STOPPED'));assert.match(status,/connection identity.*unverified/i);assert.ok(!status.includes('192.168.8.182'));
 });
 
 test('language switch persists independently and preserves unsaved controls without service calls', () => {
@@ -484,6 +486,8 @@ test('language switch persists independently and preserves unsaved controls with
  target.props.onChange({target:{value:'192.168.200.203'}});
  button(tree,'Mac').props.onClick();
  button(h.render(),'English').props.onClick();
+ assert.equal(h.variables.get('hopeLanguage'),'en');
+ assert.equal(h.savedStates.at(-1).language,'en');
  tree=h.render();
  assert.equal(button(tree,'English').props['aria-pressed'],true);
  assert.equal(button(tree,'Mac').props['aria-pressed'],true);
@@ -509,6 +513,8 @@ test('pending notice and confirmation prompts follow language changes', async ()
  elements(h.render()).find(n=>n.props?.['aria-label']==='Robot connection IP').props.onChange({target:{value:'bad'}});
  button(h.render(),'确认当前连接').props.onClick();
  button(h.render(),'English').props.onClick();
+ assert.equal(h.variables.get('hopeLanguage'),'en');
+ assert.equal(h.savedStates.at(-1).language,'en');
  tree=h.render();
  const notice=elements(tree).find(n=>n.props?.className==='operator-notice ');
  assert.match(JSON.stringify(notice),/Enter a valid local IPv4/);
@@ -518,6 +524,7 @@ test('pending notice and confirmation prompts follow language changes', async ()
  assert.doesNotMatch(JSON.stringify(elements(h.render()).find(n=>n.props?.role==='dialog')),/[\u3400-\u9fff]/);
  assert.equal(h.calls.length,0);
  button(h.render(),'Chinese').props.onClick();
+ assert.equal(h.variables.get('hopeLanguage'),'zh');
  await button(h.render(),'▶ 重试启动 · 先自动清理').props.onClick();
  assert.match(JSON.stringify(elements(h.render()).find(n=>n.props?.role==='dialog')),/清理上次失败会话/);
 });
@@ -830,7 +837,7 @@ test('actual Confirm callback keeps Host window and invokes no robot service', (
   configRuntime:{hostConnection:{hdu_ip:ip,laptop_ip:'192.168.100.89'},
    robotIdentity:{machine_id:'a'.repeat(32),boot_id:'b'.repeat(36)},mocapProcesses:[],services:[]},
   lastReceived:{'/hope/lifecycle/config/status':Date.now()},
- },{robotTarget:ip});
+ },{robotTarget:ip,language:'zh'});
  for(let i=0;i<3;i++) button(h.render(),'确认当前连接').props.onClick();
  assert.equal(h.calls.length,0);
  assert.equal(h.savedStates.at(-1).robotTarget,ip);

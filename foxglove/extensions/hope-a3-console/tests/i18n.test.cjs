@@ -36,7 +36,10 @@ test('nested notices and errors remain language-neutral until rendered; independ
  assert.match(chinese.text(errorText(error)),/请输入/);
  assert.equal(english.text(errorText(new Error('backend_code=12'))),'backend_code=12');
  assert.equal(readLocale({language:'en'}),'en');
- for(const state of [undefined,{}, {language:'unexpected'}]) assert.equal(readLocale(state),'zh');
+ for(const state of [undefined,{}, {language:'unexpected'}]) assert.equal(readLocale(state),'en');
+ assert.equal(readLocale({language:'zh'}),'zh');
+ assert.equal(english.text('配置失败'), en['language.untranslatedDiagnostic']);
+ assert.equal(chinese.text('配置失败'), '配置失败');
 });
 
 test('actual English React controls render localized labels and retain protocol values', () => {
@@ -55,7 +58,7 @@ test('actual English React controls render localized labels and retain protocol 
  const {HitSpeedScaleControls}=load('HitSpeedScaleControls');
  assert.doesNotMatch(render(HitSpeedScaleControls,{available:true,kernelMode:false,state:{scale:1,persistent:true},onApply:()=>{}}),han);
  const {HopeA3Console}=load('HopeA3Console','\nexport { HopeA3Console };');
- const main=renderToStaticMarkup(React.createElement(HopeA3Console,{context:{initialState:{language:'en'}}}));
+ const main=renderToStaticMarkup(React.createElement(HopeA3Console,{context:{initialState:{}}}));
  assert.doesNotMatch(main,han);
  assert.match(main,/class="language-switch"/);
  assert.match(main,/aria-pressed="true">English/);

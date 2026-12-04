@@ -5,10 +5,13 @@ const ts = require('typescript');
 
 // Shared module identity matters for LocalizedError and React context.
 const cache = new Map();
+const sourceDir = path.join(__dirname, '../src');
+const sourceFiles = new Set(fs.readdirSync(sourceDir));
 function loadSource(name, extra = '') {
   if (name.endsWith('.css')) return {};
-  const file = ['.ts', '.tsx'].map(ext => path.join(__dirname, '../src', name + ext)).find(fs.existsSync);
-  if (!file) return require(name);
+  const filename = ['.ts', '.tsx'].map(ext => name + ext).find(candidate => sourceFiles.has(candidate));
+  if (!filename) return require(name);
+  const file = path.join(sourceDir, filename);
   if (cache.has(file)) return cache.get(file);
   const exports = {};
   cache.set(file, exports);

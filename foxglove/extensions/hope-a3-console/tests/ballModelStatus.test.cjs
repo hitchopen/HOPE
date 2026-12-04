@@ -6,7 +6,9 @@ const test = require('node:test');
 const ts = require('typescript');
 const exportsObject = {};
 Object.assign(exportsObject, require('./loadSource.cjs')('ballModelStatus'));
-const { ballModelDisplay } = exportsObject;
+const {createTranslator}=require('./loadSource.cjs')('i18n');
+const chinese=createTranslator('zh');
+const ballModelDisplay=(status, fresh, t=chinese, now) => exportsObject.ballModelDisplay(status, fresh, t, now);
 const status = {state:'CONFIGURED', configured_model:'ppq004', age_s:1, endpoints:{
   hdu:{configured_model:'ppq004', runtime:'NOT_RUNNING'},
   laptop:{configured_model:'ppq004', runtime_model:'ppq004', runtime:'VERIFIED'},
@@ -68,7 +70,6 @@ test('cached status does not override mismatches or outer disconnection and stal
     assert.equal(ballModelDisplay(s,f,undefined,(verifiedAt+20)*1000).ready,false);
 });
 test('English cache description distinguishes a past measurement from a fresh live query', () => {
-  const {createTranslator}=require('./loadSource.cjs')('i18n');
   const d=ballModelDisplay(cachedStatus,true,createTranslator('en'),(verifiedAt+20)*1000);
   assert.match(d.text,/20s ago \(same-process cache\)/);
   assert.match(d.text,/START checks live parameters again/);

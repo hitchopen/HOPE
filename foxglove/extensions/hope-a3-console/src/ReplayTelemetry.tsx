@@ -1,7 +1,8 @@
 import { PanelExtensionContext } from "@foxglove/extension";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { createTranslator, readLocale, Translator } from "./i18n";
+import { localize3DView } from "./ballYFilterPreview";
+import { createTranslator, readLayoutLocale, readLocale, translateViewTitle, Translator } from "./i18n";
 import "./replayTelemetry.css";
 
 type Vec = readonly number[];
@@ -67,7 +68,8 @@ function readTelemetry(raw: unknown): Telemetry | undefined {
   }
 }
 function ReplayTelemetry({ context }: { context: PanelExtensionContext }) {
-  const t = useMemo(() => createTranslator(readLocale(context.initialState)), [context]);
+  const [locale, setLocale] = useState(readLocale(context.initialState));
+  const t = useMemo(() => createTranslator(locale), [locale]);
   const latest = useRef<Telemetry>();
   const [value, setValue] = useState<Telemetry>();
   const pendingDone = useRef<() => void>();
@@ -75,7 +77,15 @@ function ReplayTelemetry({ context }: { context: PanelExtensionContext }) {
   const [resetSerial, setResetSerial] = useState(0);
   useEffect(() => {
     context.setDefaultPanelTitle(t("telemetry.replayTitle"));
+  }, [context, t]);
+  useEffect(() => {
+    let language = readLocale(context.initialState);
     context.onRender = (state, renderDone) => {
+      const changed = readLayoutLocale(state.variables);
+      if (changed != undefined && changed !== language) {
+        language = changed;
+        setLocale(language);
+      }
       if (state.didSeek === true) {
         latest.current = undefined;
       }
@@ -101,12 +111,13 @@ function ReplayTelemetry({ context }: { context: PanelExtensionContext }) {
     context.watch("currentFrame");
     context.watch("currentTime");
     context.watch("didSeek");
+    context.watch("variables");
     context.subscribe([{ topic: TOPIC }]);
     return () => {
       context.onRender = undefined;
       context.unsubscribeAll();
     };
-  }, [context, t]);
+  }, [context]);
   useEffect(() => {
     const done = pendingDone.current;
     pendingDone.current = undefined;
@@ -128,7 +139,7 @@ function ReplayTelemetry({ context }: { context: PanelExtensionContext }) {
       <header className="hope-replay-state">
         <strong>
           {t("telemetry.ballPrefix")}
-          {value?.play_state ? (stateNames(t)[value.play_state.state] ?? value.play_state.state) : "—"}
+          {value?.play_state ? (stateNames(t)[value.play_state.state] ?? t.text(value.play_state.state)) : "—"}
         </strong>
         <span className="muted">{t("telemetry.recomputed")}</span>
         <span>
@@ -147,7 +158,7 @@ function ReplayTelemetry({ context }: { context: PanelExtensionContext }) {
         </span>
         <span>{value?.play_state?.forwarding === true ? t("telemetry.forwarding") : t("telemetry.forwardPaused")}</span>
         {value?.play_state?.state === "INVALID" && (
-          <span className="reason">{value.play_state.reason}</span>
+          <span className="reason">{t.text(value.play_state.reason)}</span>
         )}
         <button onClick={resetAll}>{t("telemetry.resetViews")}</button>
       </header>
@@ -192,32 +203,38 @@ function ReplayTelemetry({ context }: { context: PanelExtensionContext }) {
 
 type CameraConfig = { view?: string; cameraState?: Record<string, unknown> };
 function ReplayViewControls({ context }: { context: PanelExtensionContext }) {
-  const t = useMemo(() => createTranslator(readLocale(context.initialState)), [context]);
   const config = context.initialState as CameraConfig | undefined;
   const applied = useRef<unknown>();
   const pendingDone = useRef<() => void>();
   const [renderRevision, setRenderRevision] = useState(0);
-  const reset = useCallback(() => {
-    if (!config?.cameraState) {
-      return;
-    }
-    context.layout.addPanel({
-      position: "sibling",
-      type: "3D",
-      updateIfExists: true,
-      getState: (existing) => ({
-        ...(existing as Record<string, unknown> | undefined),
-        cameraState: { ...config.cameraState },
-      }),
-    });
-  }, [context, config?.cameraState]);
   useEffect(() => {
-    context.setDefaultPanelTitle(config?.view ?? t("telemetry.view"));
+    let locale = readLocale(context.initialState);
+    const localizeTitle = () => {
+      const t = createTranslator(locale);
+      context.setDefaultPanelTitle(config?.view == undefined ? t("telemetry.view") : translateViewTitle(config.view, t));
+    };
+    localizeTitle();
     context.onRender = (state, renderDone) => {
+      const changed = readLayoutLocale(state.variables);
+      const languageChanged = changed != undefined && changed !== locale;
+      if (languageChanged) {
+        locale = changed;
+        localizeTitle();
+      }
       const token = state.variables?.get(RESET);
-      if (token != undefined && token !== applied.current) {
+      const reset = token != undefined && token !== applied.current;
+      if (reset) {
         applied.current = token;
-        reset();
+      }
+      if (config?.cameraState && (reset || languageChanged)) {
+        const t = createTranslator(locale);
+        context.layout.addPanel({
+          position: "sibling", type: "3D", updateIfExists: true,
+          getState: (existing) => {
+            const view = localize3DView(existing, t);
+            return reset ? { ...view, cameraState: { ...config.cameraState } } : view;
+          },
+        });
       }
       pendingDone.current = renderDone;
       setRenderRevision((revision) => revision + 1);
@@ -226,7 +243,7 @@ function ReplayViewControls({ context }: { context: PanelExtensionContext }) {
     return () => {
       context.onRender = undefined;
     };
-  }, [context, config?.view, reset, t]);
+  }, [context, config]);
   useEffect(() => {
     const done = pendingDone.current;
     pendingDone.current = undefined;

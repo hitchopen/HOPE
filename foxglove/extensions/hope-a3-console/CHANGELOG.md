@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0-beta.10.field.19
+
+- Default new panels and the field layout to English. The Console language switch updates the telemetry and 3D view labels together.
+- Show an English fallback when a diagnostic source returns only Chinese text.
+
 ## 2.2.0-beta.10
 
 Needs the matching HDU supervisor and `hope-lifecycle` helper (automatic vendor repair).

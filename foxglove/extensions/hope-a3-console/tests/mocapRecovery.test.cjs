@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {startBlockReason, mocapRecoveryText} = require('./loadSource.cjs')('mocapRecovery');
+const chinese=require('./loadSource.cjs')('i18n').createTranslator('zh');
 const good = {lifecycleState:'STOPPED', lifecycleBusy:false, calibrationBusy:false,
   configApplied:true, configTouched:false, fieldBusy:false, fieldFresh:true,
   kernelMode:false, ballReady:true, playerReady:true, side:'P1'};
@@ -17,7 +18,7 @@ test('each START gate gives an explicit reason and all good evidence enables Sta
 test('PASSIVE startup permits absent player evidence and retains field readiness', () => {
   assert.equal(startBlockReason({...good,playerReady:false}), undefined);
   assert.notEqual(startBlockReason({...good,fieldBusy:true}), undefined);
-  assert.match(mocapRecoveryText({state:'VERIFYING',retry_after_s:60}), /等待新的玩家位姿/);
+  assert.match(mocapRecoveryText({state:'VERIFYING',retry_after_s:60}, chinese), /等待新的玩家位姿/);
 });
 test('existing FAILED cleanup and kernel semantics are retained', () => {
   assert.equal(startBlockReason({...good,lifecycleState:'FAILED',ballReady:false,playerReady:false}), undefined);
@@ -25,10 +26,10 @@ test('existing FAILED cleanup and kernel semantics are retained', () => {
   assert.notEqual(startBlockReason({...good,lifecycleState:'FAILED',fieldFresh:false}), undefined);
 });
 test('old backend and exhausted recovery have visible actionable status', () => {
-  assert.match(mocapRecoveryText(undefined), /尚未提供/);
-  assert.match(mocapRecoveryText({state:'NEEDS_ATTENTION',retry_after_s:0}), /3 次.*VRPN.*重新连接/);
-  assert.match(mocapRecoveryText({state:'ASSET_NOT_TRACKED',retry_after_s:0}), /裤子刚体/);
-  assert.match(mocapRecoveryText({state:'BLOCKED',retry_after_s:0}), /暂停/);
+  assert.match(mocapRecoveryText(undefined, chinese), /尚未提供/);
+  assert.match(mocapRecoveryText({state:'NEEDS_ATTENTION',retry_after_s:0}, chinese), /3 次.*VRPN.*重新连接/);
+  assert.match(mocapRecoveryText({state:'ASSET_NOT_TRACKED',retry_after_s:0}, chinese), /裤子刚体/);
+  assert.match(mocapRecoveryText({state:'BLOCKED',retry_after_s:0}, chinese), /暂停/);
 });
 
 test('Start checklist chips are exactly the startBlockReason conditions, in order', () => {

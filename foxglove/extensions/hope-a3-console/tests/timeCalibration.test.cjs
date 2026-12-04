@@ -12,7 +12,7 @@ test('manual resync accepts passing and failing NTP, including a completed reque
   for (const state of ['IDLE','COMPLETE','REJECTED']) for (const ntpPass of [true,false]) {
     const result=timeCalibrationControls({...ready,state,ntpPass});
     assert.equal(result.ready,true); assert.equal(result.blocksStart,false);
-    if(ntpPass) assert.match(result.title,/NTP 正常/);
+    if(ntpPass) assert.match(result.title,/NTP is healthy/);
   }
 });
 test('missing or stale evidence and active lifecycle keep resync disabled', () => {
