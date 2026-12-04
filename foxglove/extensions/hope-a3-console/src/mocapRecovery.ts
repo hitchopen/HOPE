@@ -64,7 +64,7 @@ export function mocapConnectionView(input: MocapConnectionInput, t: Translator =
     const code = recovery.manual_blocked_code;
     blockedTitle = Object.prototype.hasOwnProperty.call(MANUAL_BLOCK_KEYS, code)
       ? t(MANUAL_BLOCK_KEYS[code as keyof typeof MANUAL_BLOCK_KEYS])
-      : (recovery.manual_blocked_reason ?? code);
+      : t.text(recovery.manual_blocked_reason ?? code);
   } else if (recovery.retry_after_s > 0) {
     blockedTitle = t("mocapRecovery.cooldown", { seconds: recovery.retry_after_s });
   }

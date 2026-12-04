@@ -1,8 +1,45 @@
+import type { PanelExtensionContext } from "@foxglove/extension";
+
 import { DEFAULT_BALL_Y_FILTER, parseBallYBounds } from "./ballYFilter";
-import { Translator, defaultTranslator } from "./i18n";
+import { createTranslator, defaultTranslator, Locale, translateViewTitle, Translator } from "./i18n";
 
 export type BallYFilterDraft = { enabled: boolean; min: string; max: string };
 export const PREVIEW_LAYER = "hope-local-y-filter";
+
+/** Re-label the saved view without touching its camera or preview geometry. */
+export function localize3DView(existing: unknown, t: Translator): Record<string, unknown> {
+  const config = (existing ?? {}) as Record<string, unknown>;
+  const layers = config.layers as Record<string, unknown> | undefined;
+  const preview = layers?.[PREVIEW_LAYER] as ({ label?: string } & Record<string, unknown>) | undefined;
+  const title = typeof config.title === "string" ? translateViewTitle(config.title, t) : config.title;
+  const bounds = typeof preview?.label === "string" ? preview.label.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi) : undefined;
+  const label = bounds?.length === 2
+    ? t("ballYFilterPreview.localPreviewLeftRightMNotAnActive", { left: bounds[0], right: bounds[1] })
+    : t("ballYFilterPreview.localRangePreviewInvalidNumbers");
+  if (preview == undefined || preview.label === label) {
+    return title === config.title ? config : { ...config, title };
+  }
+  return { ...config, title, layers: { ...layers, [PREVIEW_LAYER]: { ...preview, label } } };
+}
+
+export function applyViewVariables(
+  context: PanelExtensionContext, variables: ReadonlyMap<string, unknown> | undefined,
+  applied: { current: string }, locale: Locale, options: { localizeSavedView?: boolean } = {},
+): void {
+  if (variables == undefined && applied.current !== "") { return; }
+  const draft = variables?.get("hopeLocalPreview") as (BallYFilterDraft & { kernelMode: boolean }) | undefined;
+  const preview = typeof draft?.enabled === "boolean" && typeof draft.min === "string" &&
+    typeof draft.max === "string" && typeof draft.kernelMode === "boolean" ? draft : undefined;
+  if (preview == undefined && options.localizeSavedView !== true) { return; }
+  const identity = JSON.stringify([locale, preview]);
+  if (identity === applied.current) { return; }
+  applied.current = identity;
+  const t = createTranslator(locale);
+  context.layout.addPanel({ position: "sibling", type: "3D", updateIfExists: true, getState: (existing) => {
+    const view = localize3DView(existing, t);
+    return preview == undefined ? view : withBallYPreview(view, preview, { kernelMode: preview.kernelMode }, t);
+  } });
+}
 
 // The first preview release saved its automatic default as an edited draft.
 // Migrate only that exact legacy tuple; keep genuine edits (including invalid ones).

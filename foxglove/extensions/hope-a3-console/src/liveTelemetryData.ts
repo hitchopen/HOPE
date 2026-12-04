@@ -98,7 +98,7 @@ export function liveRunnerLabel(value: LiveTelemetrySnapshot | undefined, t: Tra
     WALK_STAND: t("telemetry.walkStand"),
     DOCK: t("telemetry.dock"),
   };
-  return names[value.runner_mode] ?? value.runner_mode;
+  return names[value.runner_mode] ?? t.text(value.runner_mode);
 }
 
 export type LiveShotEvents = { target: boolean; plane: boolean; strike: boolean; deltaMm?: number };
