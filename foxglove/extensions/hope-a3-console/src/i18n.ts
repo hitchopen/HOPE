@@ -2,7 +2,6 @@ import { en, MessageKey } from "./messages.en";
 import { zh } from "./messages.zh";
 
 export type Locale = "zh" | "en";
-export const LANGUAGE_VARIABLE = "hopeLanguage";
 export type LocalText = string | Message;
 type Parameter = string | number | boolean | null | undefined | Message;
 type Placeholders<S extends string> = S extends `${string}{${infer P}}${infer Rest}`
@@ -23,12 +22,10 @@ export function message<K extends MessageKey>(key: K, ...args: Arguments<K>): Me
 export function createTranslator(locale: Locale): Translator {
   const catalog = locale === "en" ? en : zh;
   const format = (value: LocalText): string => {
-    if (typeof value === "string") {
-      return locale === "en" && /\p{Script=Han}/u.test(value) ? en["language.untranslatedDiagnostic"] : value;
-    }
+    if (typeof value === "string") { return value; }
     return catalog[value.key].replace(/\{(\w+)\}/g, (_, name: string) => {
       const parameter = value.parameters?.[name];
-      return typeof parameter === "string" || (typeof parameter === "object" && parameter != null)
+      return typeof parameter === "object" && parameter != null
         ? format(parameter) : String(parameter ?? "");
     });
   };
@@ -38,20 +35,16 @@ export function createTranslator(locale: Locale): Translator {
   return t;
 }
 
-export const defaultTranslator = createTranslator("en");
+export const defaultTranslator = createTranslator("zh");
 export function readLocale(state: unknown): Locale {
-  return (state as { language?: unknown } | undefined)?.language === "zh" ? "zh" : "en";
+  return (state as { language?: unknown } | undefined)?.language === "en" ? "en" : "zh";
 }
 
-export function readLayoutLocale(variables?: ReadonlyMap<string, unknown>): Locale | undefined {
+/** Layout variable that carries the Console's 中文/English choice to the other HOPE panels. */
+export const LANGUAGE_VARIABLE = "hopeLanguage";
+export function sharedLocale(variables: ReadonlyMap<string, unknown> | undefined): Locale | undefined {
   const value = variables?.get(LANGUAGE_VARIABLE);
-  return value === "en" || value === "zh" ? value : undefined;
-}
-
-const viewKeys = ["telemetry.viewTop", "telemetry.viewSide", "telemetry.viewShoulder"] as const;
-export function translateViewTitle(title: string, t: Translator): string {
-  const key = viewKeys.find((candidate) => title === zh[candidate] || title === en[candidate]);
-  return key ? t(key) : t.text(title);
+  return value === "zh" || value === "en" ? value : undefined;
 }
 
 export class LocalizedError extends Error {

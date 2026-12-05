@@ -681,7 +681,9 @@ inline constexpr double kBasePoseMaxSourceAgeS = 0.100;
 inline constexpr double kBasePoseHoldAfterS = 0.020;
 // Deadline belongs to the newest admitted real pose after stale/reordered
 // packets are discarded. Dropped packets never refresh its receipt clock.
-inline constexpr double kBasePoseRescueAfterS = 0.500;
+// Field 2026-12-02: 0.5 s -> 0.75 s at operator request; a 0.5 s mocap gap had
+// dropped a standing receive into PD_STAND.
+inline constexpr double kBasePoseRescueAfterS = 0.750;
 
 struct PpBaseSample {
   Vec3 pos = Vec3::Zero();

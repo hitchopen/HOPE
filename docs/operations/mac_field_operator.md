@@ -12,7 +12,7 @@ git rev-parse HEAD
 
 ### 1. 在 Mac 安装界面
 
-新装本页源码基线时，在 Foxglove Desktop 打开 `foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.19.foxe`，重新加载窗口。在 Layouts 菜单选择 **Import from file**，导入 `foxglove/layouts/field_three_view.json`。布局包含现场三视图、实时遥测和 Console。目标机器人地址由本次场地连接确定。复制已有现场机时先比对安装回执；取与目标机 catalog 和 Runner 配套的现场扩展，重载后在当前窗口核对。
+新装本页源码基线时，在 Foxglove Desktop 打开 `foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe`，重新加载窗口。在 Layouts 菜单选择 **Import from file**，导入 `foxglove/layouts/field_three_view.json`。布局包含现场三视图、实时遥测和 Console。目标机器人地址由本次场地连接确定。复制已有现场机时先比对安装回执；取与目标机 catalog 和 Runner 配套的现场扩展，重载后在当前窗口核对。
 
 在 Mac 用户的 SSH 配置中把虚拟机命名为 `hope-field`，或用 `HOPE_FIELD_GUEST` 指定自己的 SSH 别名。先单独运行 `ssh hope-field` 核对虚拟机主机指纹并确认可以登录普通用户。桌面端转发使用这条 SSH 连接。HDU 的受限 helper 通道单独建立。
 

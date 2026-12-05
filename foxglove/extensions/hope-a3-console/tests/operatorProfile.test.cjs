@@ -7,7 +7,7 @@ const ts = require('typescript');
 
 // Exercise the actual panel and callbacks without a browser, ROS connection,
 // robot, or exported test-only production API. JSX remains a React element tree.
-function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBusy = false, field, fieldAgeMs = 0, players = [], extraSnapshot = {}, initialState = {language:'zh'}) {
+function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBusy = false, field, fieldAgeMs = 0, players = [], extraSnapshot = {}, initialState = {}) {
   let now = Date.now();
   const state = [];
   let cursor = 0;
@@ -98,12 +98,10 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
   }
   api = load(fs.readFileSync(path.join(__dirname, '../src/HopeA3Console.tsx'), 'utf8'),
     '\nexport { HopeA3Console, TOPICS, CONFIG_FIELDS, EMPTY_CONFIG, INITIAL_SNAPSHOT, applyMessage, confirmationBlocked };');
-  const variables = new Map();
   const context = {
     panelElement: keyboard.panel,
     initialState,
     saveState(value) { savedStates.push(value); },
-    setVariable(key, value) { variables.set(key, value); },
     watch() {},
     subscribe(topics) { subscribed.push(...topics); },
     advertise() {},
@@ -114,7 +112,7 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
     },
   };
   return {
-    api, keyboard, calls, subscribed, savedStates, published, localRequests, variables,
+    api, keyboard, calls, subscribed, savedStates, published, localRequests,
     setLocalOffline(value) { localOffline=value; },
     setRobotAccepted(value) { robotAccepted=value; },
     advance(ms) { now += ms; },
@@ -344,7 +342,18 @@ test('a pruned robot catalog exposes exactly its two receive policies', () => {
   assert.ok(rows.every(row => !row.props.disabled));
 });
 
- test('legacy field picker offers fourteen models and gates 23700 on fresh installation and normal play', async () => {
+test('the field catalog offers FT128 163000 beside FT48 137000 and 14200 Best', () => {
+  const catalog = ['model137000', 'model14200best', 'model163000'];
+  const field = {mode:'OPTITRACK', policy_model:'model163000', policy_catalog:catalog,
+    policy_models_age_s:0, policy_models_config_revision:1,
+    policy_models:Object.fromEntries(catalog.map(name => [name, {available:true, reason:''}]))};
+  const harness = panelHarness('linux','STOPPED',false,field,0,[],{lifecycleConfigRevision:1},{language:'en'});
+  const rows = elements(harness.render()).filter(n => n.props?.role === 'option' && n.props?.className === 'c-pol');
+  assert.deepEqual(rows.map(row => row.key).sort(), catalog);
+  assert.ok(rows.every(row => !row.props.disabled));
+});
+
+ test('legacy field picker offers fifteen models and gates 23700 on fresh installation and normal play', async () => {
   const best='14200 Best · Serve + receive';
   const harness=panelHarness('linux','STOPPED',false,{mode:'OPTITRACK', policy_model:'model14200best', policy_models_age_s:0, policy_models_config_revision:1, policy_models:{model14200best:{available:true,reason:''}}},0,[],{lifecycleConfigRevision:1},{language:'en'});
   const tree=harness.render();
@@ -352,7 +361,8 @@ test('a pruned robot catalog exposes exactly its two receive policies', () => {
   assert.equal(selected.props.disabled,false);
   assert.equal(selected.props['aria-pressed'],true);
   const rows = elements(tree).filter(n => n.props?.role === 'option' && n.props?.className === 'c-pol');
-  assert.equal(rows.length, 14);
+  assert.equal(rows.length, 15);
+  assert.equal(button(tree, "FT128 163000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT89 159000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT48 137000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "54000 · Receive only").props.disabled, true);
@@ -475,7 +485,7 @@ test('fresh status with an empty robot address says address unknown rather than 
   lastReceived:{'/hope/lifecycle/state':Date.now(),'/hope/lifecycle/config/hdu_wifi_ip':Date.now()},
  },{robotTarget:'192.168.8.182'});
  const status=elements(h.render()).find(n=>n.props?.role==='status').props.children;
- assert.ok(status.includes('STOPPED'));assert.match(status,/connection identity.*unverified/i);assert.ok(!status.includes('192.168.8.182'));
+ assert.ok(status.includes('STOPPED'));assert.ok(status.includes('连接身份尚未验证'));assert.ok(!status.includes('192.168.8.182'));
 });
 
 test('language switch persists independently and preserves unsaved controls without service calls', () => {
@@ -486,8 +496,6 @@ test('language switch persists independently and preserves unsaved controls with
  target.props.onChange({target:{value:'192.168.200.203'}});
  button(tree,'Mac').props.onClick();
  button(h.render(),'English').props.onClick();
- assert.equal(h.variables.get('hopeLanguage'),'en');
- assert.equal(h.savedStates.at(-1).language,'en');
  tree=h.render();
  assert.equal(button(tree,'English').props['aria-pressed'],true);
  assert.equal(button(tree,'Mac').props['aria-pressed'],true);
@@ -513,8 +521,6 @@ test('pending notice and confirmation prompts follow language changes', async ()
  elements(h.render()).find(n=>n.props?.['aria-label']==='Robot connection IP').props.onChange({target:{value:'bad'}});
  button(h.render(),'确认当前连接').props.onClick();
  button(h.render(),'English').props.onClick();
- assert.equal(h.variables.get('hopeLanguage'),'en');
- assert.equal(h.savedStates.at(-1).language,'en');
  tree=h.render();
  const notice=elements(tree).find(n=>n.props?.className==='operator-notice ');
  assert.match(JSON.stringify(notice),/Enter a valid local IPv4/);
@@ -524,7 +530,6 @@ test('pending notice and confirmation prompts follow language changes', async ()
  assert.doesNotMatch(JSON.stringify(elements(h.render()).find(n=>n.props?.role==='dialog')),/[\u3400-\u9fff]/);
  assert.equal(h.calls.length,0);
  button(h.render(),'Chinese').props.onClick();
- assert.equal(h.variables.get('hopeLanguage'),'zh');
  await button(h.render(),'▶ 重试启动 · 先自动清理').props.onClick();
  assert.match(JSON.stringify(elements(h.render()).find(n=>n.props?.role==='dialog')),/清理上次失败会话/);
 });
@@ -837,7 +842,7 @@ test('actual Confirm callback keeps Host window and invokes no robot service', (
   configRuntime:{hostConnection:{hdu_ip:ip,laptop_ip:'192.168.100.89'},
    robotIdentity:{machine_id:'a'.repeat(32),boot_id:'b'.repeat(36)},mocapProcesses:[],services:[]},
   lastReceived:{'/hope/lifecycle/config/status':Date.now()},
- },{robotTarget:ip,language:'zh'});
+ },{robotTarget:ip});
  for(let i=0;i<3;i++) button(h.render(),'确认当前连接').props.onClick();
  assert.equal(h.calls.length,0);
  assert.equal(h.savedStates.at(-1).robotTarget,ip);
@@ -986,22 +991,17 @@ test('after docking into Walk Stand, R or S selects its role and starts only the
   }
 });
 
-test('Restore automatic arms uses the same standing and walking button and service', async () => {
+test('no mode offers a restore-automatic-arms control or calls its service', async () => {
   for (const mode of ['PD_STAND','WALK_STAND','TELEOP','DOCK','PASSIVE','MOTION']) {
     const h=serveHarness(); h.render(); serveFrame(h,{mode});
     h.frame([{topic:h.api.TOPICS.lifecycleState,message:{data:'RUNNING'}}]);
-    const controls=elements(h.render()).filter(n=>n.props?.['data-runner-shortcut']==='restoreArms');
-    assert.equal(controls.length,1,mode);
-    const button=controls[0];
-    if (['PD_STAND','WALK_STAND','TELEOP','DOCK'].includes(mode)) {
-      assert.equal(button.props.disabled,false,mode);
-      button.props.onClick({preventDefault(){}}); await flush();
-      assert.deepEqual(services(h),['/hope/runner/restore_stand_arms']);
-    } else {assert.equal(button.props.disabled,true,mode);}
+    assert.equal(elements(h.render()).filter(n=>n.props?.['data-runner-shortcut']==='restoreArms').length,0,mode);
+    const keyboard=consoleKeyboard(h); keyboard.down('a'); keyboard.up('a'); await flush();
+    assert.equal(services(h).includes('/hope/runner/restore_stand_arms'),false,mode);
   }
 });
 
-test('R then D resumes Receive after split dock telemetry and an A restore during the walk', async () => {
+test('R then D resumes Receive after split dock telemetry during the walk', async () => {
   const h=serveHarness(); h.render(); serveFrame(h,{mode:'MOTION',role:'RECEIVER'});
   h.frame([{topic:h.api.TOPICS.lifecycleState,message:{data:'RUNNING'}}]);
   dockFrame(h,5,2);
@@ -1011,11 +1011,6 @@ test('R then D resumes Receive after split dock telemetry and an A restore durin
   assert.equal(services(h).at(-1),'/hope/runner/enter_dock');
   serveFrame(h,{mode:'DOCK',role:'RECEIVER'});
   h.frame([{topic:h.api.TOPICS.lastAction,message:{data:'ENTER_DOCK'}}]);
-  const arms=elements(h.render()).find(n=>n.props?.['data-runner-shortcut']==='restoreArms');
-  assert.equal(arms.props.disabled,false);
-  arms.props.onClick({preventDefault(){}}); await flush();
-  assert.equal(services(h).at(-1),'/hope/runner/restore_stand_arms');
-  h.frame([{topic:h.api.TOPICS.lastAction,message:{data:'RESTORE_STAND_ARMS'}}]);
   serveFrame(h,{mode:'WALK_STAND',role:'RECEIVER'}); await flush();
   assert.equal(services(h).at(-1),'/hope/runner/enter_motion');
   serveFrame(h,{mode:'PD_STAND',role:'RECEIVER'}); await flush();
@@ -1066,7 +1061,27 @@ test('FT89 tuning controls use fresh feedback and keep an in-flight change pendi
   const ft48 = setup('model137000',{...reads,'/hope/planner/ft48_features':t});
   assert.equal(ft48.props.available,true);
   assert.equal(ft48.props.state.requested,1);
+  // FT128 163000 runs FT48's packetizer: it reads the FT48 feature topic, never FT89's.
+  assert.equal(setup('model163000',reads).props.available,false);
+  const ft128 = setup('model163000',{...reads,'/hope/planner/ft48_features':t});
+  assert.equal(ft128.props.available,true);
+  assert.equal(ft128.props.state.requested,1);
   assert.equal(box.props.state.requested,13);
   assert.equal(setup('model159000',{...reads,'/hope/planner/ft89_features':t-5000,'/hope/planner/ft48_features':t}).props.available,false);
   assert.equal(setup('model159000',{...reads,'/hope/planner/ft89_features':t-5000}).props.available,false);
+});
+
+test('hit tuning controls have distinct keys, so a robot switch cannot duplicate them', () => {
+  const t = Date.now();
+  const panel = panelHarness('linux','RUNNING',false,{mode:'OPTITRACK',policy_model:'model137000'},0,[],
+    {lastReceived:{'/hope/field/status':t,'/planner/diagnostics':t,'/hope/planner/ft48_features':t}});
+  const body = elements(panel.render()).find(node => node.props?.className === 'c-tune-body' &&
+    [].concat(node.props.children).some(child => child?.type?.name === 'HitSpeedScaleControls'));
+  assert.ok(body);
+  const children = [].concat(body.props.children).filter(child => child && typeof child === 'object');
+  assert.deepEqual(children.map(child => child.type?.name),
+    ['HitSpeedScaleControls','FlightTimeControls','PlaneModeControls','BallYFilterControls','IncomingFeatures']);
+  const keys = children.map(child => child.key);
+  assert.ok(keys.every(key => key !== null && key !== undefined));
+  assert.equal(new Set(keys).size, keys.length, keys.join(' | '));
 });

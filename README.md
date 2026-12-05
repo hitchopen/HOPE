@@ -1,5 +1,50 @@
 # HOPE: Hitch Open Ping-Pong Embodied AI Challenge
 
+For a new field computer or A3 robot, start with the [现场装机与验收清单 / field setup checklist](docs/operations/field_setup_checklist.md). It covers Linux capture, an independent Apple Silicon Mac, HDU and MDU installation, daily preflight and a three-machine recording check. The Mac desktop and its bridged Ubuntu guest have separate setup steps. [Mac field operator guide](docs/operations/mac_field_operator.md)
+
+The field release ships Console `2.2.0-beta.10.field.18`, the three-view layout and two receive-only policy bundles, FT48 137000 and FT89 159000. Read both board catalogs for the selected model. [Computer and robot checklist](docs/operations/field_setup_checklist.md)
+
+**SuperMimic 1.0 (ft48_137000, author: dongc1):** use, training and Gate3 test guide in [English](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) and [中文](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md).
+
+Normal play now verifies the P1/P2 table end from raw mocap at START and returns
+to PD_STAND on base-stream or operator-link loss. A gap over 20 ms uses a marked
+last-pose hold without shortening mode admission or resetting the 1 s rescue
+deadline. Separate Console (2 s) and operator-computer (1 s) heartbeats
+protect normal mocap play only.
+Offline Kernel/Pure Serve and Teleop retain their existing behavior;
+see [deployment safety](docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
+
+A3 operations: [ELink startup checks and runtime diagnostics](docs/operations/foxglove_lifecycle.md#elink-startup-checks-and-runtime-diagnostics)
+detect startup process/IPC and log failures without adding telemetry, battery or
+clock-based motion gates. Normal Stand, Serve and Rally retain the existing
+Runner/vendor protections. Clock correction uses the explicit, stopped
+[Time Calibration workflow](docs/operations/foxglove_lifecycle.md#pre-operation-clock-correction).
+The START background-cleanup step stops only the selected HDU camera app,
+preserving vendor startup/audio, handheld-related services and the status/IP
+display. Earlier HOPE shutdown of those dependencies was application-side
+policy, not a vendor crash. See [handheld preservation and existing-robot
+recovery](docs/operations/robot_runtime_policy.md#vendor-handheld-and-status-display)
+for deployment checks and the remaining E-stop-continuity limitations during
+HAL handover and clock maintenance.
+The [required live qualification](docs/operations/robot_runtime_policy.md#required-live-validation-before-deployment)
+includes a supported START → STOP cycle and clock-service restore, checking for
+automatic vendor `Manual`/joint-control activation. Until handheld E-stop is
+qualified during HOPE play, credit only a verified wired E-stop in HOPE sessions.
+Follow the matched-component installation and hardware validation requirements
+in those guides before deployment.
+The local [native operations port](foxglove/a3/native/README.md) moves ROS sensor
+processing, observer output and fixed Runner dispatch/ACK tracking to C++ while
+retaining Python hardware orchestration. It isolates diagnostic traffic, adds
+explicit same-boot session recovery and exposes latency/queue metrics. Its guide
+covers parity tests, CPU measurement and attended deployment qualification.
+
+Deployment references: [model17400 build and deployment](docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment),
+[shared ball physics](docs/operations/ball_physics_calibration.md),
+[Foxglove recording and live Motive localization](foxglove/extensions/hope-a3-console/README.md),
+and the [v3 shell with P1/P2 12-sticker patterns](agibot/mocap_sticker_shell_v3/README.md).
+Training retains the model_14600 recipe as `task=HOPEPingPong algo=ppo`. The historical export and its measurements refer to the archived model tree.
+See the [30-ball Gate3 run and video](docs/gates/model14600_gate3_30balls_20261013.md).
+
 HOPE is an open platform for humanoid robot table tennis, developed by [Hitch Interactive](https://hitchinteractive.com) (Intelligent Racing Inc.) in collaboration with the [ROAR Platform](https://roar.berkeley.edu) at UC Berkeley. The challenge invites teams to deploy whole-body humanoid controllers that can rally a ping-pong ball against human opponents or other robots, using off-the-shelf humanoid hardware and an open-source perception and planning stack.
 
 **New installations use Agibot A3 system v3.2.17 with SuperMimic 1.0 FT48-137000 and PPQ004.**
@@ -9,7 +54,7 @@ The repository includes SuperMimic and Isaac Lab training, a spin-aware ROS 2 Pl
 
 ## A3 deployment
 
-**FT48-137000 is receive-only.** The clone includes the ONNX, `deploy.yaml`, Planner profile and launcher, plus Foxglove Console `2.2.0-beta.10.field.19` and the three-view layout. [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json)
+**FT48-137000 is receive-only.** The clone includes the ONNX, `deploy.yaml`, Planner profile and launcher, plus Foxglove Console `2.2.0-beta.10.field.21` and the three-view layout. [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json)
 
 1. **Install the operator computer.** Use Ubuntu 24.04 with ROS 2 Jazzy. On Apple Silicon, run Foxglove Desktop on macOS and use a wired-bridged ARM64 Ubuntu 24.04 guest with its own LAN address for ROS 2 and mocap. [Field computer setup](docs/operations/field_setup_checklist.md#电脑首次安装) · [Mac field operator guide](docs/operations/mac_field_operator.md)
 2. **Install the matched robot packages.** Build the Rockchip ARM64 Runner for the target BSP and install it on the MDU alongside the FT48 bundle. Install the matching Planner profile and native operations services on the HDU, and the matching FT48 packetizer on the operator computer. Initialize `model137000` explicitly on both boards. With HOPE `STOPPED`, select **FT48 137000 · Receive only** and **PPQ004** in Foxglove, then verify both board selections and the policy and deploy hashes. [Robot installation and FT48 selection](docs/operations/field_setup_checklist.md#机器人首次安装)

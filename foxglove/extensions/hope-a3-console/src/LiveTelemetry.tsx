@@ -2,8 +2,8 @@ import { PanelExtensionContext } from "@foxglove/extension";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-import { applyViewVariables } from "./ballYFilterPreview";
-import { createTranslator, readLayoutLocale, readLocale, Translator } from "./i18n";
+import { BallYFilterDraft, withBallYPreview } from "./ballYFilterPreview";
+import { createTranslator, Locale, readLocale, sharedLocale, Translator } from "./i18n";
 import {
   LiveTelemetrySnapshot,
   LiveVec,
@@ -12,7 +12,7 @@ import {
   liveShotEvents,
   liveTelemetryFresh,
   parseLiveTelemetry,
-} from "./liveTelemetryData";
+} from "./liveTelemetry";
 import "./replayTelemetry.css";
 import "./liveTelemetry.css";
 
@@ -30,9 +30,46 @@ const xyz = (v: LiveVec | null | undefined, digits = 3): string =>
   Array.isArray(v) && v.length === 3 ? v.map((n) => fmt(n, digits)).join("  ") : "—  —  —";
 const hand = (v: number | undefined, t: Translator): string => (v === 1 ? t("telemetry.forehand") : v === -1 ? t("telemetry.backhand") : "—");
 
+type PreviewDraft = BallYFilterDraft & { kernelMode: boolean };
+
+/**
+ * Apply the Console's local y-filter preview (variable hopeLocalPreview) to the
+ * sibling 3D panel. Display only: never publishes ROS messages.
+ */
+function applyPreviewVariable(
+  context: PanelExtensionContext,
+  variables: ReadonlyMap<string, unknown> | undefined,
+  applied: { current: string },
+  t: Translator,
+): void {
+  const preview = variables?.get("hopeLocalPreview") as PreviewDraft | undefined;
+  if (
+    preview &&
+    typeof preview.enabled === "boolean" &&
+    typeof preview.min === "string" &&
+    typeof preview.max === "string" &&
+    typeof preview.kernelMode === "boolean"
+  ) {
+    const identity = JSON.stringify(preview);
+    if (identity !== applied.current) {
+      applied.current = identity;
+      context.layout.addPanel({
+        position: "sibling",
+        type: "3D",
+        updateIfExists: true,
+        getState: (existing) =>
+          withBallYPreview(existing, preview, { kernelMode: preview.kernelMode }, t),
+      });
+    }
+  }
+}
+
 function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
-  const [locale, setLocale] = useState(readLocale(context.initialState));
+  // Follows the Console's 中文/English switch (layout variable); own config until it is published.
+  const [locale, setLocale] = useState<Locale>(readLocale(context.initialState));
   const t = useMemo(() => createTranslator(locale), [locale]);
+  const latestT = useRef(t);
+  latestT.current = t;
   const [sample, setSample] = useState<{ value: LiveTelemetrySnapshot; receivedAt: number }>();
   const [now, setNow] = useState(Date.now());
   const pendingDone = useRef<() => void>();
@@ -46,15 +83,13 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
     // HOPE Live Status, is the 3D panel's split sibling.
     const ownsPreview =
       (context.initialState as { ownsPreview?: unknown } | undefined)?.ownsPreview === true;
-    let language = readLocale(context.initialState);
     context.onRender = (state, done) => {
-      const changed = readLayoutLocale(state.variables);
-      if (changed != undefined && changed !== language) {
-        language = changed;
-        setLocale(language);
+      const shared = sharedLocale(state.variables);
+      if (shared) {
+        setLocale(shared);
       }
       if (ownsPreview) {
-        applyViewVariables(context, state.variables, previewApplied, language);
+        applyPreviewVariable(context, state.variables, previewApplied, latestT.current);
       }
       if (state.didSeek === true) {
         setSample(undefined);
@@ -110,7 +145,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
         <strong
           className={`hope-live-badge ${!ballState ? "unknown" : ballState.state === "INVALID" ? "blocked" : "active"}`}
         >
-          {t("telemetry.ballPrefix")}{ballState ? (stateNames(t)[ballState.state] ?? t.text(ballState.state)) : t("telemetry.unknown")}
+          {t("telemetry.ballPrefix")}{ballState ? (stateNames(t)[ballState.state] ?? ballState.state) : t("telemetry.unknown")}
         </strong>
         <strong className="hope-live-badge runner">{t("telemetry.runnerPrefix")}{liveRunnerLabel(value, t)}</strong>
         <strong
@@ -135,7 +170,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
         </span>
         {ballState?.serve_armed === true && <span>{t("telemetry.waitServe")}</span>}
         {ballState?.receive_armed === true && <span>{t("telemetry.waitReceive")}</span>}
-        {ballState?.state === "INVALID" && <span className="reason">{t.text(ballState.reason)}</span>}
+        {ballState?.state === "INVALID" && <span className="reason">{ballState.reason}</span>}
         {value?.display_mocap_body === true && (
           <span className="hope-mocap-pose" title={t("telemetry.mocapBodyHint")}>
             {value.display_joints_reference ? t("telemetry.referenceJoints") : t("telemetry.heldJoints")}
@@ -208,10 +243,9 @@ function LiveViewPreview({ context }: { context: PanelExtensionContext }) {
   const pendingDone = useRef<() => void>();
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    let locale = readLocale(context.initialState);
+    const t = createTranslator(readLocale(context.initialState));
     context.onRender = (state, done) => {
-      locale = readLayoutLocale(state.variables) ?? locale;
-      applyViewVariables(context, state.variables, applied, locale, { localizeSavedView: true });
+      applyPreviewVariable(context, state.variables, applied, t);
       pendingDone.current = done;
       setRevision((v) => v + 1);
     };

@@ -105,7 +105,6 @@ class LaptopPlayState {
   bool crossed_net_ = false, history_known_ = false, target_reached_ = false;
   bool reached_receiving_half_ = false;
   bool return_flight_ = false, point_ended_ = false;
-  bool rejected_receiver_history_ = false;
   double nonflight_since_ = std::numeric_limits<double>::quiet_NaN();
   bool serve_armed_ = false;
   bool receive_armed_ = false, sample_usable_ = false;

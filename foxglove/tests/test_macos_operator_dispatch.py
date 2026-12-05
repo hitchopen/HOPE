@@ -84,7 +84,7 @@ class MacOperatorDispatchTests(unittest.TestCase):
         account = SimpleNamespace(pw_name="operator", pw_uid=1001)
         with patch.object(dispatcher.pwd, "getpwuid", return_value=account), patch.object(
                 dispatcher.os, "execve", side_effect=Dispatched) as execute:
-            for profile in ("default", "model23700", "model54000", "model137000", "model159000"):
+            for profile in ("default", "model23700", "model54000", "model137000", "model159000", "model163000"):
                 setting = "HOPE_PACKETIZER_PROFILE=" + profile
                 with self.subTest(profile=profile), self.assertRaises(Dispatched):
                     dispatcher.dispatch(shlex.join(["/usr/bin/env", setting, machine, helper, "reconnect-laptop"]), contract)

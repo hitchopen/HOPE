@@ -563,32 +563,32 @@ TEST(PpRunnerControl, RestoreArmsPersistsInGuidedModesAndEndsOnDeparture) {
   }
 }
 
-TEST(PpRunnerDock, ReceiveRequiresBothStancesAndPreservesEmergencyStop) {
+TEST(PpRunnerDock, ReadyAfterRepositionEntersThePolicyAsBuild7) {
+  // Field 2026-12-02: no receive-position check after Reposition. Ready takes
+  // the ordinary staged WALK_STAND -> PD_STAND -> MOTION handoff.
   PpRunnerControl control(RunnerMode::kWalkStand, 42, "dock-receive");
   SetRole(control, RunnerAction::kSetReceiver, LocalRole::kReceiver);
   ASSERT_EQ(Dock(control)[0].result, RunnerActionResult::kApplied);
+  EXPECT_FALSE(control.DockReceiveRequired());
   ASSERT_TRUE(control.FinishStandSettle(RunnerMode::kDock, true));
+  EXPECT_EQ(control.mode(), RunnerMode::kWalkStand);
   ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
   ASSERT_TRUE(control.FinishStandSettle(RunnerMode::kWalkStand));
-  EXPECT_EQ(control.TakeStandHandoff(), RunnerAction::kNone);
-  EXPECT_FALSE(control.SetRuntimeMode(RunnerMode::kMotion));
-  EXPECT_FALSE(control.ResolveDockReady(false));
   EXPECT_EQ(control.mode(), RunnerMode::kPdStand);
-  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
-  ASSERT_TRUE(control.ResolveDockReady(true));
-  EXPECT_TRUE(control.DockReceiveRequired());
-  ASSERT_TRUE(control.FinishDockReceive(false));
-  EXPECT_EQ(control.mode(), RunnerMode::kPdStand);
-  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
-  ASSERT_TRUE(control.ResolveDockReady(true));
-  ASSERT_TRUE(control.FinishDockReceive(true));
-  EXPECT_FALSE(control.DockReceiveRequired());
+  EXPECT_FALSE(control.DockReadyPending());
+  EXPECT_FALSE(control.ResolveDockReady(true));
+  const auto staged = control.TakeStandHandoff();
+  ASSERT_EQ(staged, RunnerAction::kEnterMotion);
+  EXPECT_EQ(Walk(control, staged)[0].result, RunnerActionResult::kApplied);
   EXPECT_EQ(control.mode(), RunnerMode::kMotion);
+  // MOTION is never sent back to PD_STAND by a receive check.
+  EXPECT_FALSE(control.FinishDockReceive(false));
+  EXPECT_EQ(control.mode(), RunnerMode::kMotion);
+  // A direct PD_STAND Ready after Reposition is not held either.
   control.SetRuntimeMode(RunnerMode::kDock);
   control.SetRuntimeMode(RunnerMode::kPdStand);
-  ASSERT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kAcceptedPending);
+  EXPECT_EQ(Walk(control, RunnerAction::kEnterMotion)[0].result, RunnerActionResult::kApplied);
+  EXPECT_EQ(control.mode(), RunnerMode::kMotion);
   Walk(control, RunnerAction::kEmergencyPassive);
-  EXPECT_FALSE(control.ResolveDockReady(true));
-  EXPECT_FALSE(control.FinishDockReceive(false));
   EXPECT_EQ(control.mode(), RunnerMode::kPassive);
 }

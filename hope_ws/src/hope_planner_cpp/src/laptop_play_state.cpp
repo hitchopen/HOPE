@@ -129,7 +129,6 @@ void LaptopPlayState::clear_shot() {
 void LaptopPlayState::invalidate(const char* why) {
   if (state_ != PlayState::INVALID) {
     rejected_direction_ = direction_;
-    rejected_receiver_history_ = crossed_net_ || receiver_bounces_ > 0;
     nonflight_since_ = std::numeric_limits<double>::quiet_NaN();
     neutral_seen_ = false;
     clear_shot();
@@ -190,8 +189,8 @@ void LaptopPlayState::end_point(const char* why, Fault fault) {
   if (state_ == PlayState::INVALID) return;
   invalidate(why);
   fault_ = fault;
-  // Keep a late swing in the same point out. A separate track or a new
-  // launch after sustained non-flight can qualify without a button click.
+  // The dead ball stays out. The other player's hit back, a separate track
+  // or a new launch after sustained non-flight qualifies without a click.
   point_ended_ = true;
 }
 
@@ -565,15 +564,24 @@ bool LaptopPlayState::observe(const BallSample& s) {
     const bool post_net = launch_evidence(d);
     const bool clear_striker_side = striker_side(s.position.x(), d) &&
         std::abs(s.position.x() - kNet) > 0.25 && s.position.z() > 0.10;
-    // A reversal after a witnessed crossing or receiving bounce can still be
-    // part of the rejected point. When the old track lacks that history,
-    // a confirmed launch on the striker's side can establish a new shot.
-    const bool separate_reversal = d == -rejected_direction_ &&
-        fault_ != Fault::NET_NOT_CLEARED &&
-        (point_ended_ ? clear_striker_side && !rejected_receiver_history_ :
-                        clear_striker_side || post_net);
+    // A fault ends that shot, not the rally. A ball the other player sends
+    // back (a reversal launched clear of the net on their side) is a new shot,
+    // whatever the rejected shot did. Only the dead ball that keeps travelling
+    // the same way stays rejected; it is never resurrected.
+    const bool new_hit = d == -rejected_direction_ && clear_striker_side;
+    // An arc seen only over the receiving half has no launch to judge, so it
+    // still cannot follow an ended point or a net rebound.
+    const bool unseen_launch = d == -rejected_direction_ && !point_ended_ &&
+        fault_ != Fault::NET_NOT_CLEARED && post_net;
     const bool rearm = rejected_direction_ == 0 || neutral_seen_ ||
-        separate_reversal;
+        new_hit || unseen_launch;
+    if (!rearm && d == -rejected_direction_ &&
+        (s.position.x() - kNet) * d > config_.net_margin_m) {
+      // The dead ball went back over the net without qualifying (for example
+      // a mid-table volley). Its next reversal is then the other player's hit.
+      rejected_direction_ = d;
+      return true;
+    }
     if (!rearm || (!post_net && !launch_evidence())) return true;
     // Keep only the newly confirmed directional arc, never the previous shot.
     const bool returning_after_rejection = rejected_direction_ != 0 && d == -rejected_direction_;

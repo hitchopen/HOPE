@@ -4,14 +4,13 @@ const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
 const ts = require("typescript");
-function harness(component, initialState = { language: "zh" }) {
+function harness(component, initialState) {
   const states = [],
     refs = [],
     memos = [],
     deps = [],
     pending = [],
     added = [],
-    titles = [],
     variables = [],
     subscriptions = [];
   let si = 0,
@@ -51,11 +50,10 @@ function harness(component, initialState = { language: "zh" }) {
     },
   };
   const exports = {};
-  const sourceFile = component.startsWith("Live") ? "LiveTelemetry.tsx" : "ReplayTelemetry.tsx";
   vm.runInNewContext(
     ts.transpileModule(
-      fs.readFileSync(path.join(__dirname, "../src", sourceFile), "utf8") +
-        `\nexport { ${component} };`,
+      fs.readFileSync(path.join(__dirname, "../src/ReplayTelemetry.tsx"), "utf8") +
+        "\nexport { ReplayTelemetry, ReplayViewControls };",
       {
         compilerOptions: {
           module: ts.ModuleKind.CommonJS,
@@ -66,14 +64,13 @@ function harness(component, initialState = { language: "zh" }) {
     ).outputText,
     {
       exports,
-      window: { setInterval: () => 0, clearInterval() {} },
       require: (name) => (name.endsWith(".css") ? {} : name === "react" ? react
         : name.startsWith("./") ? require('./loadSource.cjs')(name.slice(2)) : require(name)),
     },
   );
   const context = {
     initialState,
-    setDefaultPanelTitle(title) { titles.push(title); },
+    setDefaultPanelTitle() {},
     watch() {},
     subscribe(t) {
       subscriptions.push(...t);
@@ -98,7 +95,6 @@ function harness(component, initialState = { language: "zh" }) {
   return {
     context,
     added,
-    titles,
     variables,
     subscriptions,
     render,
@@ -166,43 +162,6 @@ test("recorded numeric panel uses playback time and clears data across seek or s
   h.frame({ currentFrame: [event], currentTime: { sec: 100, nsec: 0 } });
   tree = h.frame({ didSeek: true, currentFrame: [], currentTime: { sec: 90, nsec: 0 } });
   assert.doesNotMatch(text(tree), /1.000  2.000  3.000/);
-});
-
-test("field layout defaults to English and a language switch also updates live telemetry and saved 3D labels", () => {
-  const layout = JSON.parse(fs.readFileSync(path.join(__dirname, "../../../layouts/field_three_view.json"), "utf8"));
-  assert.equal(layout.globalVariables.hopeLanguage, "en");
-  assert.doesNotMatch(JSON.stringify(layout.configById), /\p{Script=Han}/u);
-  const telemetry = harness("LiveTelemetry", layout.configById["hope-a3-console.HOPE Live Telemetry!numbers"]);
-  assert.match(text(telemetry.render()), /Robot XYZ/);
-  assert.match(text(telemetry.frame({ variables: new Map([["hopeLanguage", "zh"]]) })), /机器人 XYZ/);
-  assert.match(telemetry.titles.at(-1), /实时球状态/);
-  assert.match(text(telemetry.frame({ currentFrame: [] })), /机器人 XYZ/);
-  assert.doesNotMatch(text(telemetry.frame({ variables: new Map([["hopeLanguage", "en"]]) })), /\p{Script=Han}/u);
-  assert.match(telemetry.titles.at(-1), /Live ball state/);
-  for (const name of ["top", "side", "shoulder"]) {
-    const panel = harness("LiveViewPreview", layout.configById["hope-a3-console.HOPE Live View Preview!" + name]);
-    const original = layout.configById["3D!" + name];
-    panel.frame({ variables: new Map([["hopeLanguage", "zh"]]) });
-    const chinese = panel.added.at(-1).getState(original);
-    assert.match(chinese.title, /\p{Script=Han}/u);
-    panel.frame({ variables: new Map([["hopeLanguage", "en"]]) });
-    const english = panel.added.at(-1).getState(chinese);
-    assert.equal(english.title, original.title);
-    assert.equal(english.layers["hope-local-y-filter"].label, original.layers["hope-local-y-filter"].label);
-    assert.equal(english.layers["hope-local-y-filter"].url, original.layers["hope-local-y-filter"].url);
-    assert.equal(english.cameraState, original.cameraState);
-    assert.equal(english.topics, original.topics);
-    panel.frame({ variables: new Map([["hopeLanguage", "en"]]) });
-    assert.equal(panel.added.length, 2);
-    const draft = { enabled: true, min: "-1.2", max: "-0.4", kernelMode: false };
-    panel.frame({ variables: new Map([["hopeLanguage", "en"], ["hopeLocalPreview", draft]]) });
-    const edited = panel.added.at(-1).getState(english);
-    assert.match(edited.layers["hope-local-y-filter"].label, /left -0\.4 \/ right -1\.2 m/);
-    panel.frame({ variables: new Map([["hopeLanguage", "zh"], ["hopeLocalPreview", draft]]) });
-    const translated = panel.added.at(-1).getState(edited);
-    assert.match(translated.layers["hope-local-y-filter"].label, /本地预览/);
-    assert.equal(translated.layers["hope-local-y-filter"].url, edited.layers["hope-local-y-filter"].url);
-  }
 });
 test("all-view reset only broadcasts camera reset and does not change timeline or control state", () => {
   const h = harness("ReplayTelemetry");

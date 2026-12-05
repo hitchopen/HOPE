@@ -585,8 +585,11 @@ class PpRunnerControl {
       stand_handoff_.store(static_cast<int>(RunnerAction::kNone));
     if (next != RunnerMode::kPdStand && !IsLocomotionMode(next)) automatic_stand_arms_.store(false);
     if (next != RunnerMode::kPdStand) rigid_stand_requested_.store(false);
-    if (next == RunnerMode::kDock) dock_receive_required_.store(true);
-    else if (next != RunnerMode::kMotion && next != RunnerMode::kPdStand && next != RunnerMode::kWalkStand)
+    // Field 2026-12-02: Ready after Reposition enters the policy as build_7 did, through the
+    // staged PD_STAND settle with no receive-position check. The check refused Ready 2-4 cm off
+    // the dock target. Its MOTION fallback then dropped the robot into PD_STAND, where it tipped,
+    // and HumanLike stepped it forward. Nothing arms dock_receive_required_ any more.
+    if (next != RunnerMode::kMotion && next != RunnerMode::kPdStand && next != RunnerMode::kWalkStand)
       dock_receive_required_.store(false);
     if (mode_.exchange(next, std::memory_order_acq_rel) != next) Touch_();
     return true;

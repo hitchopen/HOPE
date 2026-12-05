@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {parseLiveTelemetry, liveTelemetryFresh, liveSourceFresh} = require('./loadSource.cjs')('liveTelemetryData');
+const {parseLiveTelemetry, liveTelemetryFresh, liveSourceFresh} = require('./loadSource.cjs')('liveTelemetry');
 const packet = (extra = {}) => JSON.stringify({timestamp_s:100,session_id:'a',generation:3,shot:3,robot_available:false,robot_age_ms:null,play_state_age_ms:10,play_state:{state:'RALLY',reason:'',observation_missing:true,forwarding:false},robot_xyz:null,robot_rpy_deg:null,racket_xyz:null,racket_speed:null,ball_xyz:null,target_xyz:null,frozen:null,policy_frozen:null,...extra});
 test('new ball drops both previous generation ghosts', () => {
  const x=parseLiveTelemetry(packet({frozen:{generation:2,ball_xyz:[1,2,3]},policy_frozen:{generation:2,racket_xyz:[1,2,3]}}));
@@ -21,14 +21,14 @@ test('invalid snapshots are rejected, new session can restart ball number', () =
  assert.equal(parseLiveTelemetry('broken'),undefined); assert.equal(parseLiveTelemetry(packet({generation:-1})),undefined); const x=parseLiveTelemetry(packet({session_id:'b',generation:0})); assert.equal(x.generation,0);
 });
 test('Runner mode requires its own fresh source and cannot be inferred from ball state', () => {
- const {liveRunnerLabel} = require('./loadSource.cjs')('liveTelemetryData');
- assert.equal(liveRunnerLabel(parseLiveTelemetry(packet({runner_mode:'PD_STAND',runner_age_ms:50}))), 'Standing · PD_STAND');
- assert.equal(liveRunnerLabel(parseLiveTelemetry(packet({runner_mode:'MOTION',runner_age_ms:1500}))), 'Status unknown');
- assert.equal(liveRunnerLabel(parseLiveTelemetry(packet())), 'Status unknown');
- assert.equal(liveRunnerLabel(undefined), 'Status unknown');
+ const {liveRunnerLabel} = require('./loadSource.cjs')('liveTelemetry');
+ assert.equal(liveRunnerLabel(parseLiveTelemetry(packet({runner_mode:'PD_STAND',runner_age_ms:50}))), '站立 · PD_STAND');
+ assert.equal(liveRunnerLabel(parseLiveTelemetry(packet({runner_mode:'MOTION',runner_age_ms:1500}))), '状态未知');
+ assert.equal(liveRunnerLabel(parseLiveTelemetry(packet())), '状态未知');
+ assert.equal(liveRunnerLabel(undefined), '状态未知');
 });
 test('event strip lights only the current generation evidence and reports |delta| in mm', () => {
- const {liveShotEvents} = require('./loadSource.cjs')('liveTelemetryData');
+ const {liveShotEvents} = require('./loadSource.cjs')('liveTelemetry');
  const none = liveShotEvents(undefined);
  assert.equal(none.target||none.plane||none.strike, false); assert.equal(none.deltaMm, undefined);
  const target = liveShotEvents(parseLiveTelemetry(packet({target_xyz:[0,-.7,.3]})));

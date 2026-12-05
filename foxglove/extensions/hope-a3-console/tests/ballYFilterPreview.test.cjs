@@ -18,7 +18,7 @@ const xml = (config) => decodeURIComponent(config.layers[PREVIEW_LAYER].url.spli
 test('offline preview preserves the actual saved 3D view and uses local geometry, not a ROS topic', () => {
   const original = {cameraState:{distance:4.5},followTf:'world',layers:{table:{visible:true}},topics:{'/hope/ball/marker':{visible:true}}};
   const before = JSON.stringify(original);
-  const result = withBallYPreview(original, draft, options, load('i18n').createTranslator('zh'));
+  const result = withBallYPreview(original, draft, options);
   assert.equal(JSON.stringify(original), before);
   assert.equal(result.cameraState, original.cameraState);
   assert.equal(result.layers.table, original.layers.table);

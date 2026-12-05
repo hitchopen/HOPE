@@ -145,7 +145,6 @@ const SERVICES = {
   ready: "/hope/runner/enter_motion",
   teleop: "/hope/runner/enter_teleop",
   rigidStand: "/hope/runner/enter_rigid_pd_stand",
-  restoreArms: "/hope/runner/restore_stand_arms",
   walkStand: "/hope/runner/enter_walk_stand",
   dock: "/hope/runner/enter_dock",
   prepareServe: "/hope/runner/prepare_serve",
@@ -162,7 +161,7 @@ const SERVICES = {
 type ServiceKey = keyof typeof SERVICES;
 type TopicName = (typeof TOPICS)[keyof typeof TOPICS];
 
-type PolicyModel = "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
+type PolicyModel = "model163000" | "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
 type FieldStatus = {
   mocap_recovery?: MocapRecovery;
   player_positions?: { P1: boolean; P2: boolean; players_x_m?: Record<string, number> };
@@ -781,7 +780,7 @@ function ProcessPill({ name, topic, value, optional = false }: {
   );
 }
 
-const SHORTCUT_HINT: Record<RunnerShortcut, string> = { stand: "I", ready: "R", serve: "S", dock: "D", restoreArms: "A", passive: "← →" };
+const SHORTCUT_HINT: Record<RunnerShortcut, string> = { stand: "I", ready: "R", serve: "S", dock: "D", passive: "← →" };
 
 type NodeId = "passive" | "stand" | "receive" | "raise" | "serve" | "reposition";
 // State-graph geometry in SVG viewBox units; nodes are positioned in % of the same box.
@@ -942,6 +941,7 @@ type PolicyRow = { model: PolicyModel; name: string; label?: LocalText; note?: L
   /** Kept in the catalog but not shown in the dropdown. */
   hidden?: boolean };
 const POLICY_ROWS: PolicyRow[] = [
+  { model: "model163000", name: "FT128 163000", label: msg("hopeA3Console.model163000"), serve: false },
   { model: "model159000", name: "FT89 159000", label: msg("hopeA3Console.model159000"), serve: false },
   { model: "model137000", name: "FT48 137000", label: msg("hopeA3Console.model137000"), serve: false },
   { model: "model54000", name: "54000", label: msg("hopeA3Console.model54000"), serve: false },
@@ -965,7 +965,7 @@ const POLICY_NAMES: Partial<Record<PolicyModel, string>> = {
   model14600: "14600", model11999: "11999", model12600: "12600", model17400: "17400", model12000: "12000",
   model13800: "13800", modelfusion: "Fusion", model13800astra: "13800 Astra", model14200: "14200",
   model14200fusion: "14200 Fusion", model15200body: "15200 BODY", model14200best: "14200 Best", model19000: "19000 GRU", model26500: "26500",
-  model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
+  model163000: "FT128 163000", model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
 };
 // Hashes from model14200best/manifest.json; the matched serve CSV identifies which bundle is installed.
 const BEST_14200_VARIANTS = [
@@ -1046,9 +1046,8 @@ function selectedMarkerAsset(snapshot: Snapshot, t: Translator): string {
 function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactElement {
   const [locale, setLocale] = useState<Locale>(readLocale(context.initialState));
   const t = useMemo(() => createTranslator(locale), [locale]);
-  useEffect(() => {
-    context.setVariable(LANGUAGE_VARIABLE, readLocale(context.initialState));
-  }, [context]);
+  // The live ball panel follows this switch through a layout variable.
+  useEffect(() => { context.setVariable(LANGUAGE_VARIABLE, locale); }, [context, locale]);
   const latest = useRef<Snapshot>(INITIAL_SNAPSHOT);
   const [snapshot, setSnapshot] = useState<Snapshot>(INITIAL_SNAPSHOT);
   const [localBall, setLocalBall] = useState<{ state: BallPlayState; receivedAt: number }>();
@@ -1264,13 +1263,13 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const invoke = useCallback(
     async (key: ServiceKey, cycle?: AbortController): Promise<boolean> => {
       if (cycle != undefined && (cycle.signal.aborted || dockReturn.current !== cycle)) { return false; }
-      if (cycle == undefined && key !== "restoreArms") { dockReturn.current?.abort(); }
+      if (cycle == undefined) { dockReturn.current?.abort(); }
       if (busy[key] === true || inFlightServices.current.has(key)) { return false; }
       if (["ready", "prepareServe", "readyToServe"].includes(key) && !playPelvisReady(latest.current, Date.now())) {
         setNotice(msg("mocapSafety.readyNeedsPelvis"));
         return false;
       }
-      if (key !== "setServer" && key !== "setReceiver" && key !== "restoreArms") { actionEpoch.current += 1; }
+      if (key !== "setServer" && key !== "setReceiver") { actionEpoch.current += 1; }
       // Local button intent and the existing robot request are independent.
       // Neither rejection nor acknowledgement from A3 changes the classifier.
       applyLocalButton(key);
@@ -1766,8 +1765,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             !await step("setReceiver", s => s.localRole === "RECEIVER", 2_000)) { return; }
       }
       if (safe() && doneInStand(latest.current) && !actionGates(latest.current, Date.now()).readyBlocked) {
-        requestedReady = await step("ready", s => s.runnerMode === "MOTION" && s.localRole === "RECEIVER" &&
-          dockPhaseName(s.dockState) === "RECEIVE_READY" && s.dockState?.[9] === 2, 12_000);
+        // As in build_7, the Runner no longer checks the receive position after Reposition (2026-12-02).
+        requestedReady = await step("ready", s => s.runnerMode === "MOTION" && s.localRole === "RECEIVER", 12_000);
       }
     } finally {
       window.clearInterval(watchdog);
@@ -1804,9 +1803,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     if (kernelMode && !KERNEL_MODELS.has(model)) return t("hopeA3Console.selectOptitrackModeToUseThisPolicy");
     if (!policyModelsFresh) return t("hopeA3Console.waitingForInstalledModelVerification");
     const availability = field?.policy_models?.[model];
-    const reason = availability?.reason;
-    return availability?.available === true ? "" : reason != undefined && reason !== ""
-      ? t.text(reason) : t("hopeA3Console.modelIsNotInstalledOnBothBoards");
+    return availability?.available === true ? "" : availability?.reason || t("hopeA3Console.modelIsNotInstalledOnBothBoards");
   };
   const recordingState = fieldFresh ? (field?.recording.state ?? "UNKNOWN") : "UNKNOWN";
   const recordingActive = ["ON", "STARTING", "STOPPING", "ERROR"].includes(recordingState);
@@ -1848,7 +1845,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     !configTouched && awaitingConfig == undefined;
   const kernelConfigApplied = kernelMode && hduConfigApplied;
   const configReady = configApplied || kernelConfigApplied;
-  const runtimeReason = runtimeFresh ? t.text(snapshot.configRuntime?.reason ?? "") : t("configRuntime.unverified");
+  const runtimeReason = runtimeFresh ? snapshot.configRuntime?.reason : t("configRuntime.unverified");
   const mocapBindingUnchanged = sameMocapBinding(configDraft, snapshot.lifecycleConfig);
   const timeCalibrationFresh = isFresh(snapshot, TOPICS.timeCalibrationState, now, 1_500);
   const timeCalibrationState = timeCalibrationFresh
@@ -1918,7 +1915,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
 
   const lastAction =
     snapshot.lastAction != undefined && snapshot.lastAction !== "NONE"
-      ? `${t.text(snapshot.lastAction)} → ${t.text(snapshot.lastResult ?? "?")} / ${t.text(snapshot.lastReason ?? "?")}`
+      ? `${snapshot.lastAction} → ${snapshot.lastResult ?? "?"} / ${snapshot.lastReason ?? "?"}`
       : t.text(notice);
   const confirmationReason = confirmation == undefined ? undefined :
     confirmationBlocked(confirmation, snapshot, now);
@@ -1997,7 +1994,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       detail: `${t("hopeA3Console.timestampAudit")} · ${latencyFresh && snapshot.latencyMs != undefined ? `${snapshot.latencyMs.toFixed(1)} ms` : "—"}` },
     { key: "tf", label: t("console2.healthTf"), value: tfValue, detail: t("hopeA3Console.tfAudit") },
     { key: "estop", label: t("console2.healthEstop"), value: estopBackendValue,
-      detail: t.text(snapshot.estopText ?? t("hopeA3Console.eStopBackendAudit")) },
+      detail: snapshot.estopText ?? t("hopeA3Console.eStopBackendAudit") },
     kernelMode
       ? { key: "mocap", label: t("console2.healthImuLocal"), value: undefined, detail: t("console2.healthImuLocalDetail") }
       : { key: "mocap", label: confirmedSource === "vrpn" ? t("console2.healthMocapPose")
@@ -2007,7 +2004,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     kernelMode
       ? { key: "swing", label: t("console2.healthPlannerNone"), value: undefined, detail: t("console2.healthPlannerNoneDetail") }
       : { key: "swing", label: t("console2.healthSwing"), value: swingInputReady,
-        detail: `${swingAudit} · ${t.text(snapshot.commandSummary ?? t("hopeA3Console.ballVisibilityAloneIsNotASwingCommand"))}` },
+        detail: `${swingAudit} · ${snapshot.commandSummary ?? t("hopeA3Console.ballVisibilityAloneIsNotASwingCommand")}` },
   ];
 
   const lifecycleLabel = lifecycleState === "STOPPED" ? t("console2.lifeStopped")
@@ -2015,7 +2012,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       : lifecycleState === "RUNNING" ? t("console2.lifeRunning")
         : lifecycleState === "KILLING" ? t("console2.lifeKilling")
           : lifecycleState === "FAILED" ? t("console2.lifeFailed")
-            : lifecycleState === "CONFIG_ERROR" ? t("console2.lifeConfigError") : t.text(lifecycleState);
+            : lifecycleState === "CONFIG_ERROR" ? t("console2.lifeConfigError") : lifecycleState;
   const lifecycleTone: Tone = lifecycleState === "RUNNING" ? (kernelMode ? "kern" : "ok")
     : lifecycleState === "STARTING" || lifecycleState === "KILLING" ? "warn"
       : lifecycleState === "FAILED" || lifecycleState === "CONFIG_ERROR" ? "bad" : "idle";
@@ -2029,7 +2026,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
               : snapshot.runnerMode === "TELEOP" ? t("console2.runnerTeleop")
               : snapshot.runnerMode === "WALK_STAND" ? t("console2.runnerWalkStand")
               : snapshot.runnerMode === "DOCK" ? t("console2.runnerDock")
-                : t.text(snapshot.runnerMode ?? t("hopeA3Console.unknown"));
+                : snapshot.runnerMode ?? t("hopeA3Console.unknown");
   const runnerTone: Tone = !runnerFresh ? "idle"
     : snapshot.runnerFault === true || snapshot.runnerMode === "PASSIVE" || serveWorkflowActive ? "warn"
       : snapshot.runnerMode === "PD_STAND" ? "ok" : "acc";
@@ -2066,7 +2063,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const recordTitle = [
     `${t("hopeA3Console.recording")} ${recordingState}`,
     field?.mode === "KERNEL" ? t("hopeA3Console.defaultOffRobotDataKernelHasNoPlanner") : t("hopeA3Console.defaultOffRobotPolicyPlannerAndMocapData"),
-    t.text(field?.recording.output ?? ""), t.text(field?.recording.error ?? ""),
+    field?.recording.output ?? "", field?.recording.error ?? "",
   ].filter((line) => line !== "").join("\n");
   const setupBadge = lifecycleState !== "RUNNING" && startCheckList.some((check) => !check.ok) ? "bad" : undefined;
   const diagBadge = healthChips.some((chip) => chip.value === false) ? "bad" : undefined;
@@ -2161,12 +2158,12 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       <div className="c-grow">
         <div className="c-lsub-head">
           <b>{t("console2.timeCalibration")}</b>
-          <span className="c-hint">{t.text(timeCalibrationState)} · {t.text(snapshot.timeCalibrationStep ?? t("hopeA3Console.idle"))}</span>
+          <span className="c-hint">{timeCalibrationState} · {snapshot.timeCalibrationStep ?? t("hopeA3Console.idle")}</span>
         </div>
-        <div className="c-mono c-dim c-trunc" title={t.text(snapshot.timeCalibrationResult ?? "")}>
+        <div className="c-mono c-dim c-trunc" title={snapshot.timeCalibrationResult}>
           {snapshot.timeCalibrationOperation != undefined && snapshot.timeCalibrationOperation.length > 0
-            ? `${t.text(snapshot.timeCalibrationOperation)} · ` : ""}
-          {t.text(snapshot.timeCalibrationResult ?? t("hopeA3Console.waitingForCalibrationCoordinator"))}
+            ? `${snapshot.timeCalibrationOperation} · ` : ""}
+          {snapshot.timeCalibrationResult ?? t("hopeA3Console.waitingForCalibrationCoordinator")}
         </div>
       </div>
       <button
@@ -2191,7 +2188,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const notAppliedText = notAppliedHeld && lastNotApplied.current != undefined
     ? (lastNotApplied.current.receiverDown || receiverFailed
       ? t("console2.mocapReceiverDown", { target: savedMocapTarget.trim() })
-      : lastNotApplied.current.reason !== "" ? `${t("configRuntime.pending")} · ${t.text(lastNotApplied.current.reason)}`
+      : lastNotApplied.current.reason !== "" ? `${t("configRuntime.pending")} · ${lastNotApplied.current.reason}`
         : t("configRuntime.pending"))
     : t("configRuntime.pending");
   const configStateText = busy.applyLifecycleConfig === true ? t("console2.confirming")
@@ -2203,7 +2200,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   // Full audit detail (revision, raw robot reason) stays available on hover only.
   const configStateTitle = [configStateText, t("console2.configRevision", { revision: snapshot.lifecycleConfigRevision ?? 0 }),
     !configApplied && runtimeFresh ? snapshot.configRuntime?.reason : undefined,
-    receiverFailed ? snapshot.lifecycleResult : undefined].filter((line): line is string => line != undefined && line !== "").map(t.text).join("\n");
+    receiverFailed ? snapshot.lifecycleResult : undefined].filter((line) => line != undefined && line !== "").join("\n");
   const configRow = (
     <div className={`c-lsub c-cfgrow c-cfg-${configTone}`} data-card="config">
       <span className={`c-dot c-${configTone}`} />
@@ -2242,7 +2239,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const lifecycleResultLine = resultView.kind === "raw" ? (
     <>
       {pairedRebootRequired && <div className="c-bad-text">{t("console2.pairedRebootRequired")}</div>}
-      <div className="c-mono c-dim c-trunc" title={t.text(resultView.text)}>{t.text(resultView.text)}</div>
+      <div className="c-mono c-dim c-trunc" title={resultView.text}>{resultView.text}</div>
     </>
   ) : undefined;
   const sideConfigured = configDraft.table_side === "P1" || configDraft.table_side === "P2";
@@ -2250,7 +2247,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     <div className="c-lrow">
       <span className={`c-dot c-${kernelMode ? "kern" : "ok"}`} />
       <b>{kernelMode ? t("console2.kernelRunning") : t("console2.systemRunning")}</b>
-      <span className="c-mono c-hint c-trunc" title={t.text(snapshot.lifecycleStep ?? "")}>
+      <span className="c-mono c-hint c-trunc" title={snapshot.lifecycleStep}>
         {sessionStart != undefined ? `${sessionText} · ${formatElapsed(now - sessionStart)}` : sessionText}
       </span>
     </div>
@@ -2259,7 +2256,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       <span className="c-dot c-busy" />
       <b>{lifecycleState === "STARTING" ? t("console2.starting") : t("console2.stopping")}</b>
       <span className="c-mono c-hint c-trunc">{snapshot.lifecycleStep === "VENDOR_REPAIR" ? t("console2.vendorRepairing")
-        : t.text(snapshot.lifecycleStep ?? t("hopeA3Console.idle"))}</span>
+        : snapshot.lifecycleStep ?? t("hopeA3Console.idle")}</span>
     </div>
   ) : (
     <div className="c-lrow">
@@ -2321,7 +2318,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         <div className="c-diag-lines">
           <div className="c-hint">{field?.mode === "KERNEL" ? t("console2.recDescKernel") : t("console2.recDesc")}</div>
           {field?.recording.output != undefined && field.recording.output !== "" && <div className="c-mono c-dim c-trunc" title={field.recording.output}>{field.recording.output}</div>}
-          {field?.recording.error != undefined && field.recording.error !== "" && <div className="c-bad-text">{t.text(field.recording.error)}</div>}
+          {field?.recording.error != undefined && field.recording.error !== "" && <div className="c-bad-text">{field.recording.error}</div>}
         </div>
       </div>
       <div className="c-seg c-seg-sm" role="group" aria-label={t("console2.recording")}>
@@ -2820,7 +2817,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
 
   // ---- play ----
   const plannerFresh = isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500);
-  const featureKey = field?.policy_model === "model137000" ? "ft48IncomingFeatures"
+  // FT128 163000 runs FT48's packetizer, so it reads the same feature topics.
+  const featureKey = field?.policy_model === "model137000" || field?.policy_model === "model163000" ? "ft48IncomingFeatures"
     : field?.policy_model === "model159000" ? "incomingFeatures" : undefined;
   const featureTopic = featureKey && TOPICS[featureKey];
   const featureState = fieldFresh && featureKey && featureTopic && isFresh(snapshot, featureTopic, now, 2500)
@@ -2958,7 +2956,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         {xboxFresh && snapshot.xboxPreview?.action_pending === true && snapshot.xboxPreview.action_status?.startsWith("Y") === true
           && <small className="c-accent">{t("console2.teleYPending")}</small>}
         {xboxFresh && snapshot.xboxPreview?.action_status != undefined && snapshot.xboxPreview.action_pending !== true &&
-          <small className="c-hint c-trunc" title={t.text(snapshot.xboxPreview.action_status)}>
+          <small className="c-hint c-trunc" title={snapshot.xboxPreview.action_status}>
             {t("console2.telePadSays", { status: snapshot.xboxPreview.action_status })}</small>}
       </div>
       {teleopActive ? (
@@ -3075,13 +3073,6 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           {!kernelMode && <span>{dockTuningEcho == undefined ? "x — · y —"
             : `x ${dockTuningEcho.values.targetX.toFixed(2)} · y ${dockTuningEcho.values.targetY.toFixed(2)}`}</span>}
         </span>
-        {!kernelMode && <button type="button" className="c-btn c-sm" data-runner-shortcut="restoreArms"
-          title={t("console2.restoreArmsHelp")} aria-label={t("console2.restoreArmsHelp")}
-          disabled={!runnerFresh || !isFresh(snapshot, TOPICS.runnerMode, now, 1000) ||
-            !isFresh(snapshot, TOPICS.runnerFault, now, 1000) || snapshot.runnerFault !== false ||
-            !["PD_STAND", "WALK_STAND", "TELEOP", "DOCK"].includes(snapshot.runnerMode ?? "") || lifecycleState !== "RUNNING" ||
-            lifecycleBusy || estopAsserted || !!pendingTarget || busy.restoreArms === true}
-          onClick={(event) => { event.preventDefault(); void invoke("restoreArms"); }}>{t("console2.restoreArms")} <kbd>{RUNNER_SHORTCUT_KEYS.restoreArms}</kbd></button>}
         {!kernelMode && (dockActive || returnPending ? (
           <button type="button" className="c-btn c-sm" disabled={busy.stand === true}
             onClick={(event) => { event.preventDefault(); void invoke("stand"); }}>{t("console2.repositionStop")}</button>
@@ -3115,7 +3106,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         </span>
       </summary>
       <div className="c-tune-body">
-        <HitSpeedScaleControls key={configHost}
+        <HitSpeedScaleControls key={`hit-speed-${configHost ?? ""}`}
           state={isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) ? snapshot.hitSpeedScale : undefined}
           available={!kernelMode && context.callService != undefined &&
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.hitSpeedScale?.configurable === true}
@@ -3128,7 +3119,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.flightTime?.configurable === true}
           kernelMode={kernelMode} onApply={applyFlightTime}
         />
-        <PlaneModeControls key={configHost}
+        <PlaneModeControls key={`plane-${configHost ?? ""}`}
           state={isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) ? snapshot.planeMode : undefined}
           available={!kernelMode && context.callService != undefined &&
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.planeMode?.configurable === true}
@@ -3139,7 +3130,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           available={!kernelMode && context.callService != undefined &&
             isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500) && snapshot.ballYFilter?.configurable === true}
           kernelMode={kernelMode} onApply={applyBallYFilter}
-          key={configHost}
+          key={`ball-y-${configHost ?? ""}`}
           initialState={savedPanel.current.ballYFilterRobot === configHost ? savedPanel.current : undefined} onPreview={previewBallYFilter}
         />
         <IncomingFeatures key={configHost + "-" + featureKey}
@@ -3247,7 +3238,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           <div className="c-row1">
             <div className="c-statusblock">
               <div className="c-conn">
-                <span className="c-ip" title={`${t("hopeA3Console.version", { version: extensionVersion })} · ${t.text(context.dataSourceProfile?.toUpperCase() ?? t("hopeA3Console.ros2"))} ${t("hopeA3Console.control8766")}\n${connectionStatus}`}>
+                <span className="c-ip" title={`${t("hopeA3Console.version", { version: extensionVersion })} · ${context.dataSourceProfile?.toUpperCase() ?? t("hopeA3Console.ros2")} ${t("hopeA3Console.control8766")}\n${connectionStatus}`}>
                   <span className={`c-dot c-${connectionTone}`} />
                   <span className="c-mono">{shownIp}</span>
                   <span className="c-dim c-mono">{":8766"}</span>
@@ -3255,18 +3246,17 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
                 <button type="button" className="c-ghost" aria-expanded={switchOpen || switching}
                   onClick={() => { setSwitchOpen((open) => !open); }}>{t("console2.switchRobot")}</button>
                 <div className="language-switch" role="group" aria-label={t("language.label")}>
-                  {(["en", "zh"] as const).map((language) => <button key={language} type="button"
+                  {(["zh", "en"] as const).map((language) => <button key={language} type="button"
                     aria-pressed={locale === language} onClick={() => {
                       setLocale(language);
                       savedPanel.current = { ...savedPanel.current, language };
                       context.saveState(savedPanel.current);
-                      context.setVariable(LANGUAGE_VARIABLE, language);
                     }}>{t(language === "zh" ? "language.chinese" : "language.english")}</button>)}
                 </div>
               </div>
               <fieldset className="robot-controls" disabled={switching}>
                 <div className="c-pills">
-                  <span className={`c-pill c-${lifecycleTone}`} title={`${t("console2.pillLifecycle")} · ${t.text(snapshot.lifecycleStep ?? "")}`}>
+                  <span className={`c-pill c-${lifecycleTone}`} title={`${t("console2.pillLifecycle")} · ${snapshot.lifecycleStep ?? ""}`}>
                     <small>{kernelMode ? t("console2.modeKernelShort") : t("console2.modePlayShort")}</small>{lifecycleLabel}
                   </span>
                   <span className={`c-pill c-${runnerTone}`} title={runnerSummaryText}>
@@ -3370,7 +3360,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             {/* Configuration status + Confirm stay pinned to the bottom of Setup while the settings scroll. */}
             <div className="c-cfgbar">
               {lifecycleView === "running" && <div className="c-hint">{t("console2.lockedWhileRunning")}</div>}
-              {field?.error != undefined && field.error !== "" && <div className="c-why c-bad">{t.text(field.error)}</div>}
+              {field?.error != undefined && field.error !== "" && <div className="c-why c-bad">{field.error}</div>}
               {configRow}
             </div>
           </section>

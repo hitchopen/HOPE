@@ -206,6 +206,15 @@ int probe_teleop_begin_custom(void* p, const double* source, const double* stand
   try { static_cast<Probe*>(p)->teleop_entry.Begin(Read(source), Read(stand), support_s, arms_s); return 0; }
   catch (...) { return -1; }
 }
+// The Runner's MOTION -> HumanLike entry (I from the receive policy).
+int probe_teleop_begin_from_receive(void* p, const double* source, const double* stand) {
+  try {
+    static_cast<Probe*>(p)->teleop_entry.Begin(Read(source), Read(stand),
+        a3_pingpong::PpTeleopEntry::kFromReceiveSeconds, a3_pingpong::PpTeleopEntry::kFromReceiveSeconds);
+    return 0;
+  } catch (...) { return -1; }
+}
+double probe_teleop_from_receive_seconds() { return a3_pingpong::PpTeleopEntry::kFromReceiveSeconds; }
 int probe_teleop_step(void* p, void* actor, double elapsed, const double* state,
                       const double* velocity, double* out) {
   try {
