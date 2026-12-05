@@ -47,7 +47,24 @@ See the [30-ball Gate3 run and video](docs/gates/model14600_gate3_30balls_202610
 
 HOPE is an open platform for humanoid robot table tennis, developed by [Hitch Interactive](https://hitchinteractive.com) (Intelligent Racing Inc.) in collaboration with the [ROAR Platform](https://roar.berkeley.edu) at UC Berkeley. The challenge invites teams to deploy whole-body humanoid controllers that can rally a ping-pong ball against human opponents or other robots, using off-the-shelf humanoid hardware and an open-source perception and planning stack.
 
-This repository contains the full HOPE stack for the Agibot A3: Isaac Lab training for a **unified forehand/backhand whole-body policy** (the deploy-grade 110-D `hitter_pure` rally line, proven on real A3 hardware), ROS 2 planners in Python and C++, including the field spin-aware return solver, a **MuJoCo/AimRT simulation with a real ball plant** for closed-loop evaluation, and the **native C++ A3 deploy runner** (`a3_pingpong`) — plus the preserved HOPE **reference design documents**, the **challenge rulebooks**, and the A3 source assets, reference software and mounting hardware indexed in [agibot/README.md](agibot/README.md).
+**New installations use Agibot A3 system v3.2.17 with SuperMimic 1.0 FT48-137000 and PPQ004.**
+Start with the [deployment steps below](#a3-deployment) or open the [field setup checklist / 现场装机与验收清单](docs/operations/field_setup_checklist.md).
+
+The repository includes SuperMimic and Isaac Lab training, a spin-aware ROS 2 Planner, MuJoCo/AimRT simulation with a ball model, and the native C++ A3 Runner. It also includes the challenge rulebooks and A3 mounting hardware. [A3 assets and hardware](agibot/README.md)
+
+## A3 deployment
+
+**FT48-137000 is receive-only.** The clone includes the ONNX, `deploy.yaml`, Planner profile and launcher, plus Foxglove Console `2.2.0-beta.10.field.21` and the three-view layout. [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json)
+
+1. **Install the operator computer.** Use Ubuntu 24.04 with ROS 2 Jazzy. On Apple Silicon, run Foxglove Desktop on macOS and use a wired-bridged ARM64 Ubuntu 24.04 guest with its own LAN address for ROS 2 and mocap. [Field computer setup](docs/operations/field_setup_checklist.md#电脑首次安装) · [Mac field operator guide](docs/operations/mac_field_operator.md)
+2. **Install the matched robot packages.** Build the Rockchip ARM64 Runner for the target BSP and install it on the MDU alongside the FT48 bundle. Install the matching Planner profile and native operations services on the HDU, and the matching FT48 packetizer on the operator computer. Initialize `model137000` explicitly on both boards. With HOPE `STOPPED`, select **FT48 137000 · Receive only** and **PPQ004** in Foxglove, then verify both board selections and the policy and deploy hashes. [Robot installation and FT48 selection](docs/operations/field_setup_checklist.md#机器人首次安装)
+3. **Commission the venue connection.** Configure the actual network addresses, P1/P2, gripper, calibration and mocap source. Confirm the exact A3 firmware with the shipped ELink hardware and privilege checks before START. Record installation and live commissioning separately. [Motive / NatNet](docs/operations/foxglove_mocap_setup.md#motive--natnet) · [ChingMu / VRPN](docs/operations/foxglove_mocap_setup.md#青瞳--cmtracker--vrpn) · [ELink preflight](docs/operations/field_setup_checklist.md#a3-系统与-elink-预检)
+
+START leaves the Runner in `PASSIVE`. Confirm the actual Runner and Planner identities before the attended Stand → Ready workflow. The required live checks cover a supported START → STOP cycle and clock-service restoration. Use a verified wired E-stop during HOPE sessions until the handheld E-stop is qualified through HAL handover. [Live qualification](docs/operations/robot_runtime_policy.md#required-live-validation-before-deployment) · [Vendor startup and handheld](docs/operations/robot_runtime_policy.md#vendor-handheld-and-status-display) · [Time Calibration](docs/operations/foxglove_lifecycle.md#pre-operation-clock-correction)
+
+Normal play verifies the P1/P2 table end from raw mocap at START and locks the side until STOP. The Runner requests `PD_STAND` on base-stream or operator-link loss. The operator computer classifies ball flight after the P1/P2 coordinate transform and forwards qualified opponent serves and rallies. Pelvis/base messages bypass the ball gate. [Deployment safety](docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss) · [Ball states and Console pairing](docs/operations/laptop_ball_states.md)
+
+For service installation, rollback and testing, see the [native operations guide](foxglove/a3/native/README.md), [HDU monitor](foxglove/README.md#native-monitor-migration-and-verification) and [mocap configuration relay](foxglove/README.md#native-mocap-configuration-transport). The SuperMimic 1.0 guide covers FT48 tuning, training and Gate3 simulation. [English](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) · [中文](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md)
 
 The H3002 right hand has two body options with a shared cap. The integrated
 wrist and hand mounts to the A3 metal collar. The hand-only body mounts to the
@@ -65,16 +82,10 @@ The rest of the repository is organized into four layers:
 
 | Layer | What to read or run | Purpose |
 |-------|---------------------|---------|
-| Required path | `docs/DISTROBOX_SETUP.md`, `QUICKSTART_A3_ISAAC.md`, `hope_training/whole_body_tracking/` (incl. `scripts/prepare_a3_isaac_asset.py`), `agibot/URDF/A3T2.5-URDF-std-pingpang/` | Reproduce the verified workstation, prepare the A3 Isaac asset, train the deploy-grade rally policy (`task=HOPEPingPong`), export the ONNX policy, and evaluate it in Isaac and MuJoCo. |
+| Training and export | `hope_training/supermimic_hope/`, `QUICKSTART_A3_ISAAC.md`, `hope_training/whole_body_tracking/` | Train or evaluate SuperMimic in MuJoCo-Warp, or train and export a separate whole-body policy with Isaac Lab. |
 | Stable public contracts | `A3_ASSETS.md`, `docs/interfaces/`, `docs/POLICY_INTERFACE.md`, `docs/PLANNER_INTERFACE.md` | Frame conventions, joint order, the 110-D `hitter_pure` observation / 31-D action policy IO, ROS topics incl. the schema-tagged flat wire, `RacketCommand`, and asset expectations that stay stable when you integrate your own code. |
 | Deploy and simulation references | `apps/a3_mujoco_serve/`, `a3_deploy/`, `agibot/`, `docs/RUN_ON_AGIBOT.md` | The self-contained deterministic MuJoCo → DLS IK → CSV → high-level A3 serve app; the native C++ deploy runner with its gate/rehearsal scripts (`a3_deploy/a3_deploy_example/`) and the MuJoCo/AimRT simulation fork with the real ball plant (`a3_deploy/A3_MuJoCo_Sim/`); and Agibot-provided A3 materials. |
 | Background material | `NatNet2ROS2/`, `VRPN2ROS2/`, `hope_ws/`, `mocap/`, root `HOPE_*_Reference_Setup.md`, `REFERENCE_DOCS.md`, `ROADMAP.md` | The independent raw-mocap adapters and HOPE ROS 2 planner workspace (Python + C++ planners) for arena integration, the mocap frame/topic docs, the preserved design documents, and current scope/direction. |
-
-A fresh clone includes the source, reference motions and tracked robot assets.
-Deploying model17400 requires its verified trained-policy bundle;
-do not infer that it is installed from the presence of repository source alone.
-Generated Isaac assets, training logs, checkpoints and ROS build artifacts are
-not deployment inputs unless explicitly included in the staged bundle.
 
 ## Reproduce the working environment on a new machine
 
@@ -91,71 +102,7 @@ Do not replace individual packages with their latest releases during initial
 setup. First reproduce the pinned environment and pass its CUDA/import/asset
 smoke; treat a later Isaac or PyTorch upgrade as a separate migration.
 
-## A3 deployment: model17400 + PPQ004
-
-Historical reference for reproducing the October model17400 deployment. New computers use the two receive bundles in the [field setup checklist](docs/operations/field_setup_checklist.md).
-
-The October receive-only **model17400 with PPQ004** reference deployment runs through the
-Foxglove-managed Laptop/Mac → HDU → MDU lifecycle. It is a **receive-only**
-policy: normal mocap receive play is supported; serving and Kernel mode are not
-qualified for this bundle.
-
-Stage the exact policy/deploy export with
-[`prepare_model17400_bundle.py`](a3_deploy/a3_deploy_example/scripts/prepare_model17400_bundle.py)
-and a complete target-matched Runner distribution. Install its generated MDU
-deployment and HDU Planner profile/catalog entries. While STOPPED, select
-**17400 · Receive only** and **PPQ004**, configure the gripper, mocap source and
-table side, then confirm configuration and START. HDU/MDU policy and deploy
-hashes must agree; PPQ004 must match on the Planner and operator packetizer.
-These installed selections are verified again before hardware startup.
-
-START leaves the Runner in PASSIVE. Use the attended Stand/Ready workflow to
-enter receive play. P1/P2 occupancy is verified from unrotated mocap at START;
-the side is then locked until STOP. During play, loss of the base-pose stream
-requests controlled PD_STAND recovery and does not automatically resume play.
-Foxglove and the managed operator relay must each return genuine challenge
-echoes; loss triggers recovery after 2 s for the Console or 1 s for the
-operator-computer relay. Switching away from the Console for over 2 s can
-therefore stop play; qualify deployed UI timing before operation.
-See the [lifecycle installation and operation guide](docs/operations/foxglove_lifecycle.md),
-[Console model controls](foxglove/extensions/hope-a3-console/README.md#model17400-receive-policy)
-and [model17400 runtime alignment](docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment).
-Use the verified installed bundle and current runbook, not a model number inferred
-from a layout, service, session-prefix or file name. Local regression checks do
-not establish a fresh live-hardware qualification.
-
-The HDU Foxglove health/safety monitor (`hope-monitor`) and optional read-only
-mocap configuration relay (`hope-mocap-config-transport`) run in C++.
-Build, stopped-state migration, rollback and qualification requirements are in
-the [monitor deployment guide](foxglove/README.md#native-monitor-migration-and-verification)
-and [configuration relay guide](foxglove/README.md#native-mocap-configuration-transport).
-
-The Ubuntu/macOS operator computer classifies five ball-flight states in C++
-after P1/P2 coordinate conversion. Only `OPPONENT_RALLY` and `OPPONENT_SERVE`
-forward qualified ball data to A3. Pelvis/base poses bypass this gate. Explicit local
-Ready initializes `OPPONENT_SERVE`, Serve initializes `SERVE`, and Stand/Stop
-holds `INVALID` until another local Ready/Serve. Runner mode, serve phase and
-lifecycle feedback never change this classifier or its gate; local intents do
-not wait for robot acknowledgement. Ready waits for a qualified incoming arc.
-The Console displays the Score Board flight phase or observed fault through
-the local HTTP endpoint.
-No classifier state or state-derived robot command is sent to A3. Desktop local
-controls require one-time private pairing; web access uses an exact Foxglove
-origin check. A held ego serve waits for a fresh ballistic launch, which can
-establish a new flight with or without Ready. Hand-carried motion does not
-qualify; an uninterrupted incoming return becomes `OPPONENT_RALLY`.
-
-Forecast violations are advisory. Observed violations end the current shot.
-Observation loss pauses output and clears old fits/retries while preserving the
-logical state; fresh qualified observations resume output without another button
-press. Sustained measured 3D speed below 0.10 m/s also invalidates either
-rally direction after a 40 ms measurement window plus 100 ms confirmation.
-Serve states are exempt from this speed rule. Clock-step recovery clears old
-flight data before requalification. See the [state rules, client installation
-and verification guide](docs/operations/laptop_ball_states.md). This update runs
-on the operator computer and does not require A3 software changes.
-
-## Train and export your own
+## Train and export with Isaac Lab
 
 ```bash
 # 1. Prepare the A3 Isaac asset (bundled racket-equipped URDF)
@@ -165,7 +112,7 @@ cd "$HOME/workspace/HOPE/hope_training/whole_body_tracking"
 source setup_train_env.sh
 hope_isaac_py scripts/prepare_a3_isaac_asset.py --force
 
-# 2. Train the deploy-grade rally policy (inside the pinned Isaac environment).
+# 2. Train a rally policy (inside the pinned Isaac environment).
 #    The complete validated forehand/backhand reference pair is included.
 hope_isaac_py scripts/train.py task=HOPEPingPong algo=ppo headless=true \
     motion_file=../motions/preprocessed/hope_forehand.npz \
@@ -220,9 +167,9 @@ clock, not the ROS `world` coordinate frame.
 
 The OptiTrack competition baseline is **MotiveBody 3.5.0.1 Beta 1 with native
 NatNet 4.5 multicast**: command port `1510`, data port `1511`, and multicast
-group `239.255.42.99`. Motive's arena-network Local Interface is
-`192.168.50.1`; pass that server address as NatNet2ROS2 `hostname`, while
-`interface_ip` must be the adapter computer's own wired-NIC IPv4 address.
+group `239.255.42.99`. Set NatNet2ROS2 `hostname` to the Motive server's
+venue-network IPv4 address and `interface_ip` to the adapter computer's own
+wired-NIC IPv4 address on that network.
 Because multicast always carries Motive's native bitstream, the adapter's
 bounded NatNet 4.1+ decoder skips the additive 4.5 IMU/GPIO sections safely
 instead of requesting an older stream version. The venue preflight reports
@@ -554,15 +501,3 @@ Some starter materials are derived from or interoperate with third-party softwar
 **Allen Yang**, Co-founder and CTO, Hitch Interactive (Intelligent Racing Inc.); Chair, AI Racing ROAR Platform, UC Berkeley; Founding Executive Director, VIVE AR Center, UC Berkeley
 
 **Development team:** Franco Huang (lead), Jeremy Wei, Yikang Yu, and Jiayi Zhu.
-
-## Runner and Xbox update
-
-The model17400 reference deployment is described in
-[A3 deployment: model17400 + PPQ004](#a3-deployment-model17400--ppq004).
-The runtime includes Xbox LT locomotion, A/B/X/Y mode requests and LB+RB software
-stop. For model17400, read the catalog capability: the original bundle is receive-only, and the serve-capable variant requires its matching `v23-17400.csv`.
-See the
-[operator guide](docs/operations/runtime_xbox.md) and
-[validation limits](docs/operations/runtime_public_validation.md). This checkout
-includes the ready-to-install Foxglove `.foxe`, HumanLike locomotion bundle and
-serve CSVs.

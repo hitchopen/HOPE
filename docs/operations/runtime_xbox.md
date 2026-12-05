@@ -333,7 +333,7 @@ For automatic startup, install the user service with its ExecStart pointing to `
 
 Install the ready-made console on the Laptop:
 
-1. Download [hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe)
+1. Download [hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe)
    from this checkout. On GitHub, use the file's download button.
 2. Open the `.foxe` in Foxglove Desktop's Extensions screen to install it.
 3. For the field three-view display, import `foxglove/layouts/field_three_view.json` and use the host endpoint after initial HDU commissioning. Verify addresses, Operator profile and P1/P2. [Computer and robot setup checklist](field_setup_checklist.md)

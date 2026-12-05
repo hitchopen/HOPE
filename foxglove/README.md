@@ -7,7 +7,7 @@ Runner protections remain in force. See the
 [operational scope and validation limits](../docs/operations/foxglove_lifecycle.md#elink-startup-checks-and-runtime-diagnostics).
 
 For computer/robot setup and daily acceptance, use the [field checklist](../docs/operations/field_setup_checklist.md). For direct installation, use the committed
-[field Console installer](extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.18.foxe).
+[field Console installer](extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe).
 Node.js is needed
 only to rebuild the extension, not to install this package.
 
