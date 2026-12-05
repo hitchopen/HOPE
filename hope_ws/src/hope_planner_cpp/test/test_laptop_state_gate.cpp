@@ -356,7 +356,7 @@ TEST(LaptopStateGate, LocalReadyWaitsForQualifiedFlightAndLocalStopStaysClosed) 
   EXPECT_NE(status.find("\"state\":\"INVALID\""),std::string::npos) << status;
   ex.remove_node(node);ex.remove_node(io);rclcpp::shutdown();
 }
-TEST(LaptopStateGate, FreshOpponentServePassesAfterAnInvalidPointWithoutReady) {
+TEST(LaptopStateGate, OpponentHitBackAndFreshServePassAfterAnEgoFaultWithoutReady) {
   ::setenv("ROS_LOCALHOST_ONLY","1",1); ::setenv("ROS_DOMAIN_ID","228",1);
   rclcpp::init(0,nullptr);
   for(int hz:{150,300}) {
@@ -379,16 +379,18 @@ TEST(LaptopStateGate, FreshOpponentServePassesAfterAnInvalidPointWithoutReady) {
     for(int i=0;i<200 && input->get_subscription_count()==0;++i)spin(10);
     ASSERT_GT(input->get_subscription_count(),0U);
     const auto start=io->now().nanoseconds();const auto wall=std::chrono::steady_clock::now();
-    // Opponent volleys the ego shot before its receiving bounce. The point
-    // ends. A separate opponent serve appears after a gap with no button input.
+    // Opponent volleys the ego shot before its receiving bounce (a missed
+    // bounce looks the same). That ends the ego shot, not the rally: the ball
+    // coming back is received. A separate opponent serve appears after a gap
+    // with no button input.
     for(int i=0;i<=std::lround(1.74*hz);++i) {
       const double t=i/double(hz);
       const auto due=wall+std::chrono::nanoseconds(std::llround(t*1e9));
       while(std::chrono::steady_clock::now()<due){ex.spin_some();std::this_thread::sleep_for(1ms);}
       if(i==std::lround(.75*hz)) {
-        const auto invalid=local_status_get(node->local_status_port());
-        EXPECT_NE(invalid.find("\"state\":\"INVALID\""),std::string::npos) << invalid;
-        EXPECT_EQ(poses,0);EXPECT_EQ(packets,0);
+        const auto incoming=local_status_get(node->local_status_port());
+        EXPECT_NE(incoming.find("\"state\":\"OPPONENT_RALLY\""),std::string::npos) << incoming;
+        EXPECT_GT(poses,0);
       }
       if(t>.55 && t<1.) continue;
       geometry_msgs::msg::PoseArray m;m.header.stamp=rclcpp::Time(start+std::llround(t*1e9));

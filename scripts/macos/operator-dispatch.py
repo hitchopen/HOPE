@@ -80,7 +80,7 @@ def dispatch(command, contract):
         args = args[1:]
         if args and args[0].startswith("HOPE_PACKETIZER_PROFILE="):
             profile = args.pop(0).partition("=")[2]
-            if profile not in {"default", "model23700", "model54000", "model137000", "model159000"}:
+            if profile not in {"default", "model23700", "model54000", "model137000", "model159000", "model163000"}:
                 raise ValueError("Invalid receiver packetizer profile")
             reconnect_env["HOPE_PACKETIZER_PROFILE"] = profile
         if (len(args) < 3 or args[1:3] != [contract["laptop_helper"], "reconnect-laptop"]

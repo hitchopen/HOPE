@@ -1,4 +1,4 @@
-import { defaultTranslator, message, Message, Translator } from "./i18n";
+import { defaultTranslator, Translator } from "./i18n";
 import type { BallPlayState } from "./ballPlayState";
 
 export type StatusTone = "good" | "waiting" | "neutral" | "unavailable";
@@ -11,7 +11,7 @@ export function ballStatusDisplay(state: BallPlayState | undefined, t: Translato
   if (state.receive_armed) return { title: t("liveStatus.waitBall"), detail: t("liveStatus.receiveHeld"), tone: "waiting" };
   if (state.state === "INVALID") return {
     title: t("liveStatus.noFlight"),
-    detail: state.reason === "startup" ? t("liveStatus.waitFlight") : `${t("liveStatus.notForwarding")} · ${t.text(state.reason)}`, tone: "neutral",
+    detail: state.reason === "startup" ? t("liveStatus.waitFlight") : `${t("liveStatus.notForwarding")} · ${state.reason}`, tone: "neutral",
   };
   const titles = { SERVE: t("liveStatus.ourServe"), RALLY: t("liveStatus.ourRally"), OPPONENT_SERVE: t("liveStatus.theirServe"), OPPONENT_RALLY: t("liveStatus.theirRally") };
   if (state.observation_missing || ["ball_pose_missing", "ball_tracking_gap", "ball_observation_missing", "position_discontinuity", "source_clock_rebased"].includes(state.reason))
@@ -25,7 +25,7 @@ export function freshValue(value: TimedValue | undefined, now: number, maxAge = 
   return value && now >= value.receivedAt && now - value.receivedAt < maxAge ? value.value : undefined;
 }
 
-export function poseMessage(value: unknown, now: number): Message | undefined {
+export function poseDetails(value: unknown, now: number, t: Translator = defaultTranslator): string | undefined {
   const m = value as {header?: {stamp?: {sec?: number; nsec?: number; nanosec?: number}};
     pose?: {position?: {x?: number;y?: number;z?: number};orientation?: {x?:number;y?:number;z?:number;w?:number}}} | undefined;
   const stamp = m?.header?.stamp, p = m?.pose?.position, q = m?.pose?.orientation;
@@ -40,12 +40,7 @@ export function poseMessage(value: unknown, now: number): Message | undefined {
   const r = Math.atan2(2*(w!*x!+y!*z!),1-2*(x!*x!+y!*y!))*180/Math.PI;
   const pitch = Math.asin(Math.max(-1,Math.min(1,2*(w!*y!-z!*x!))))*180/Math.PI;
   const yaw = Math.atan2(2*(w!*z!+x!*y!),1-2*(y!*y!+z!*z!))*180/Math.PI;
-  return message("liveStatus.pose", {x:p.x!.toFixed(3),y:p.y!.toFixed(3),z:p.z!.toFixed(3),roll:r.toFixed(1),pitch:pitch.toFixed(1),yaw:yaw.toFixed(1)});
-}
-
-export function poseDetails(value: unknown, now: number, t: Translator = defaultTranslator): string | undefined {
-  const pose = poseMessage(value, now);
-  return pose == undefined ? undefined : t.text(pose);
+  return t("liveStatus.pose", {x:p.x!.toFixed(3),y:p.y!.toFixed(3),z:p.z!.toFixed(3),roll:r.toFixed(1),pitch:pitch.toFixed(1),yaw:yaw.toFixed(1)});
 }
 
 

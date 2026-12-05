@@ -84,12 +84,14 @@ def generate_launch_description():
     if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model54000":
         mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.0}]
     feature_remappings = []
-    if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model137000":
+    # FT128 163000 runs FT48's packetizer and feature topics; only its saved feature mask is its own.
+    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls"}
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") in ft48_profiles:
         feature_remappings = [
             ("/hope/planner/ft89_features" + suffix, "/hope/planner/ft48_features" + suffix)
             for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin")
         ]
-        mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft48_137000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / "ft48-controls" / "mask")}]
+        mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft48_137000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / ft48_profiles[os.environ["HOPE_PACKETIZER_PROFILE"]] / "mask")}]
     if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model159000":
         mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft89_159000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / "ft89-controls" / "mask")}]
     ball_overrides = [str(ball_profile)] if ball_profile.exists() else [

@@ -188,7 +188,7 @@ class LifecycleBackend:
             model = json.loads(path.read_text())["model"]
         except FileNotFoundError:
             model = None
-        return "HOPE_PACKETIZER_PROFILE=" + (model if model in {"model23700", "model54000", "model137000", "model159000"} else "default")
+        return "HOPE_PACKETIZER_PROFILE=" + (model if model in {"model23700", "model54000", "model137000", "model159000", "model163000"} else "default")
 
     def start(self, config: LifecycleConfig, session_id: str, event_callback,
               mode: str = "OPTITRACK", csv_sha: str = "DEFAULT", ball_model: str | None = None,

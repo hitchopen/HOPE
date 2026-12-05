@@ -1,17 +1,16 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {ballStatusDisplay,freshValue,poseDetails,mocapStatusDisplay} = require('./loadSource.cjs')('liveStatus');
-const chinese=require('./loadSource.cjs')('i18n').createTranslator('zh');
 const state={state:'SERVE',reason:'waiting_for_ball',serve_armed:true,forwarding:false,local_stopped:false};
 test('waiting for first visible serve is distinct from a lost tracked ball',()=>{
- assert.equal(ballStatusDisplay(state,chinese).title,'等待发球可见');
+ assert.equal(ballStatusDisplay(state).title,'等待发球可见');
  for(const name of ['SERVE','RALLY','OPPONENT_SERVE','OPPONENT_RALLY']) {
   const visible={...state,state:name,serve_armed:false,reason:'qualified_launch'};
-  const missing=ballStatusDisplay({...visible,observation_missing:true,reason:'ball_observation_missing'},chinese);
-  assert.equal(missing.title,ballStatusDisplay(visible,chinese).title);
+  const missing=ballStatusDisplay({...visible,observation_missing:true,reason:'ball_observation_missing'});
+  assert.equal(missing.title,ballStatusDisplay(visible).title);
   assert.match(missing.detail,/状态保留/);
  }
- assert.equal(ballStatusDisplay({...state,local_stopped:true},chinese).title,'已停止接收');
+ assert.equal(ballStatusDisplay({...state,local_stopped:true}).title,'已停止接收');
  assert.equal(ballStatusDisplay(undefined).tone,'unavailable');
 });
 test('old or future telemetry never appears current',()=>{
@@ -31,7 +30,7 @@ test('mocap card shows measured position without a running Runner',()=>{
  const pose={value:{header:{frame_id:'world',stamp:{sec:10,nsec:0}},
    pose:{position:{x:3.31,y:-1,z:.6},orientation:{x:0,y:0,z:0,w:1}}},receivedAt:10000};
  const tf={value:true,receivedAt:10000};
- const live=mocapStatusDisplay(pose,tf,10050,chinese);
+ const live=mocapStatusDisplay(pose,tf,10050);
  assert.equal(live.tone,'good');
  assert.match(live.detail,/3\.310/);
  assert.match(live.detail,/姿态/);

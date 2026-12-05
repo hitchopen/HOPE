@@ -1,12 +1,11 @@
 import { KeyboardWalk, WALK_KEYS } from "./keyboardWalk";
-export type RunnerShortcut = "stand" | "ready" | "serve" | "dock" | "restoreArms" | "passive";
+export type RunnerShortcut = "stand" | "ready" | "serve" | "dock" | "passive";
 
 export const RUNNER_SHORTCUT_KEYS: Record<RunnerShortcut, string> = {
   stand: "I",
   ready: "R",
   serve: "S",
   dock: "D",
-  restoreArms: "A",
   passive: "ArrowLeft+ArrowRight",
 };
 
@@ -34,9 +33,9 @@ export function bindRunnerShortcuts(panel: HTMLElement, requestRigidStand: () =>
   };
   const keyFor = (event: KeyboardEvent): string => {
     if (event.code.startsWith("Numpad")) { return WALK_KEYS.includes(event.code) ? event.code : ""; }
-    if (["KeyI", "KeyR", "KeyS", "KeyD", "KeyA"].includes(event.code)) { return event.code; }
+    if (["KeyI", "KeyR", "KeyS", "KeyD"].includes(event.code)) { return event.code; }
     if (event.key === "ArrowUp" || event.key === "ArrowLeft" || event.key === "ArrowRight") { return event.key; }
-    if (!event.code && /^[irsda]$/i.test(event.key)) { return `Key${event.key.toUpperCase()}`; }
+    if (!event.code && /^[irsd]$/i.test(event.key)) { return `Key${event.key.toUpperCase()}`; }
     return "";
   };
   const dialogOpen = () => Array.from(doc.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']"))
@@ -72,7 +71,6 @@ export function bindRunnerShortcuts(panel: HTMLElement, requestRigidStand: () =>
     let action: RunnerShortcut;
     if (key === "KeyI") { action = "stand"; }
     else if (key === "KeyR") { action = "ready"; }
-    else if (key === "KeyA") { action = "restoreArms"; }
     else if (key === "KeyD") { action = "dock"; }
     else if (key === "KeyS") { action = "serve"; }
     else {
