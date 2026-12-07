@@ -16,3 +16,4 @@
 *.hdr filter=lfs diff=lfs merge=lfs -text
 *.pt filter=lfs diff=lfs merge=lfs -text
 *.jit filter=lfs diff=lfs merge=lfs -text
+assets/wide_stroke_v26_urdf2_plane058_20261110/physical_tuple_bank.npz filter=lfs diff=lfs merge=lfs -text

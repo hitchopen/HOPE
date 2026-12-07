@@ -1,6 +1,10 @@
 # CAD exchange assets. Keep opaque in PR diffs and whitespace checks.
 *.x_t binary linguist-generated=true
 
+# The training receipt verifies the Gate3 MJCF byte for byte.
+a3_deploy/A3_MuJoCo_Sim/aimrt_mujoco_sim/src/models/bin/cfg/model/a3_pingpong/a3_pingpong.xml text eol=lf
+docs/worklog/evidence/supermimic-4090-a050-s17-35866/gate3/policy.onnx filter=lfs diff=lfs merge=lfs -text
+
 # Original Motive exports are byte-exact provenance; retain their Windows CRLF.
 agibot/mocap_sticker_shell_v3/motive_asset/source/A3.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 agibot/mocap_sticker_shell_v3/motive_asset/source/A3.motive -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
