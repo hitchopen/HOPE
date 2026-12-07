@@ -64,6 +64,8 @@ Do not replace individual packages with their latest releases during initial
 setup. First reproduce the pinned environment and pass its CUDA/import/asset
 smoke; treat a later Isaac or PyTorch upgrade as a separate migration.
 
+For the four-stroke SuperMimic experiment, see the [training recipe and Gate3 results for checkpoint 35866](hope_training/supermimic_hope/README.md).
+
 ## Run `model_21800`
 
 ```bash
