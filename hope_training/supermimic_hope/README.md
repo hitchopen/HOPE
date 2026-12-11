@@ -15,6 +15,7 @@ SuperMimic 使用 MuJoCo-Warp 和 PyTorch 训练 A3 机器人的四种乒乓球�
 | Use, train, test / 使用、训练、测试 | [User guide](docs/SUPERMIMIC_V1.0_EN.md) | [使用指南](docs/SUPERMIMIC_V1.0_ZH.md) |
 
 - **Deployment files / 部署文件:** [`model137000/ft48_137000`](../../a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000)
+- **Checkpoint and policy files / 训练权重和策略文件:** [`models/ft48_137000`](models/ft48_137000) (`model_137000.pt` in Git LFS)
 - **Training / 训练:** [`train_ft48.sh`](train_ft48.sh), [`configs/ft48_137000.json`](configs/ft48_137000.json)
 - **Robot position / 机器人站位:** 0.58 m behind the table edge / 球台边缘后方 0.58 m
 
