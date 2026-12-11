@@ -15,6 +15,8 @@ SuperMimic 用来训练 A3 机器人的四种击球动作：站立正手、站�
 | 内容 | 位置 |
 | --- | --- |
 | **部署包**（ONNX、`deploy.yaml`、Planner 参数、启动脚本） | `a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/` |
+| 同一份策略文件（只有 ONNX 和 `deploy.yaml`） | `hope_training/supermimic_hope/models/ft48_137000/policy/` |
+| 训练 checkpoint `model_137000.pt`（188 MB，Git LFS） | `hope_training/supermimic_hope/models/ft48_137000/` |
 | 训练脚本 | `hope_training/supermimic_hope/train_ft48.sh` |
 | 发布版训练的全部参数 | `hope_training/supermimic_hope/configs/ft48_137000.json` |
 | 训练代码 | `hope_training/supermimic_hope/supermimic_hope/core/` |
@@ -24,7 +26,12 @@ SuperMimic 用来训练 A3 机器人的四种击球动作：站立正手、站�
 | Gate3 场景和分析工具 | `hope_training/supermimic_hope/tools/gate3/` |
 | Supergate（离线批量评测） | `hope_training/supermimic_hope/tools/supergate/` |
 
-训练 checkpoint（`model_137000.pt`，约 188 MB）不在仓库里。运行或部署策略不需要它，只有在它的基础上继续训练时才需要。
+运行或部署策略不需要训练 checkpoint，只有在它的基础上继续训练时才需要。它包含 actor、平均后的 actor、critic、动力学模型和
+优化器状态，SHA-256 是 `1a4d63297d9dec4ebb5cf3673f99985ca06982ed6c39b61bacdb3515b21f40c6`。单独下载：
+
+```bash
+git lfs pull --include="hope_training/supermimic_hope/models/ft48_137000/*"
+```
 
 ### 策略接口
 
@@ -169,7 +176,7 @@ CUDA_VISIBLE_DEVICES=0 ./train_ft48.sh run_name=my_run max_iterations=40000
 ```bash
 cd hope_training/supermimic_hope
 CUDA_VISIBLE_DEVICES=0 ./train_ft48.sh run_name=my_finetune \
-  resume=/path/to/model_137000.pt max_iterations=140000
+  resume=models/ft48_137000/model_137000.pt max_iterations=140000
 ```
 
 可以用 `key=value` 添加任何参数，它会覆盖脚本里的设置。列表用 JSON 格式，例如 `"task.stand_x=[-0.01,0.10]"`。
@@ -225,7 +232,9 @@ python tools/build_bundle.py $CKPT bundles/my_policy
 - **使用平均后的 actor：** `evaluate.py` 和 `build_bundle.py` 默认就是这样。单个 checkpoint 的结果波动很大。
 - **`build_bundle.py` 做什么：** 它保留发布版的 Runner 接口和参考动作，只替换 actor。如果历史帧数、网络结构、动作数据或
   正反手分界不同，它会停止。它**不会**检查击球平面和横向范围，所以用其他站位训练的策略，需要使用对应的模板
-  （`template=<策略目录>`）。用 ft48 的 checkpoint 重新导出时，`policy.onnx` 和发布版逐字节相同。
+  （`template=<策略目录>`）。把 ft48 的 checkpoint 放在名为 `2026-11-21_08-01-00_ft48_urgent`
+  （原训练目录名）的文件夹里重新导出，`policy.onnx` 和发布版逐字节相同。直接从 `models/ft48_137000/` 导出时，只有记录文件夹名的
+  元数据 `run_path` 不同，权重相同。
 - **它不生成什么：** `planner/`、启动脚本、`manifest.json` 和 receive-only 标记。先用这两个文件做 Gate3 和 Supergate 测试。
   要安装到机器人上，需要按照[现场装机与验收清单](../../../docs/operations/field_setup_checklist.md)准备完整的发布目录。
   不要替换 `ft48_137000/` 里的文件，否则它们就和 manifest 对不上了。
@@ -366,7 +375,7 @@ python -m pytest -q a3_deploy/a3_deploy_example/scripts/tests/test_run_gate3.py
 | Gate3 一个球都不接，`pp_planner_debug.csv` 里显示 `physics_fit_diverged` | Planner 没有加载 `return_physics.yaml`，所以没有重力参数。请使用本版本的 `pp_gate3_rally.sh`，它会加载这个文件。Runner 可能同时显示 `session_home_mismatch`，这也是由同一个问题引起的。 |
 | 远球不迈步，`pp_planner_debug.csv` 里显示 `ball_y_filter_observed_outside` | Planner 的场地过滤（`ball_y_filter`，只接桌面 y 在 -1.30 到 -0.554 之间的球）把远球丢掉了。本版本的 Gate3 已关闭这个过滤。真机用的 ft48 Planner 参数（`planner/model137000.json`）也是关闭的，但机器人电脑上已保存的设置优先级更高，需要在机器人上检查。 |
 | `setup_a3_env.sh` 下载 ONNX Runtime 1.19.2 失败 | 2026-12-01，在测试电脑上从 GitHub 下载时返回 404。把 Linux x64 版 1.19.2 放到 `a3_deploy/a3_deploy_example/thirdparty/onnxruntime/onnxruntime-linux-x64-1.19.2/`，再运行脚本，就会跳过下载。 |
-| 读取 `physical_tuple_bank.npz` 失败，或文件只有 134 字节 | 它还是 Git LFS 指针。运行第 2 节的 `git lfs pull` 命令。 |
+| 读取 `physical_tuple_bank.npz` 或 `model_137000.pt` 失败，或文件只有 134 字节 | 它还是 Git LFS 指针。运行第 2 节（题库）或第 1 节（checkpoint）的 `git lfs pull` 命令。 |
 | 测试时提示 `No module named 'mujoco'` | 设置 `PYTHONPATH="$HOPE_SUPERMIMIC_DEPS"`。 |
 | 开始训练时提示 `A3 MJCF changed` | 机器人模型和训练 ft48 时不同。不要跳过这项检查，先验证新模型。 |
 | 显存不足 | 减小 `num_envs`、`learn.batch` 和 `buffer_steps`。这样就不再是发布版的训练设置。 |
