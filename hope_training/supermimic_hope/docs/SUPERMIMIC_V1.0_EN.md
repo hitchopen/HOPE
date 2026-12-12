@@ -16,6 +16,8 @@ Run every command from the repository root unless a block starts with `cd`.
 | What | Where |
 | --- | --- |
 | **Deployment bundle** (ONNX, `deploy.yaml`, Planner parameters, launcher) | `a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/` |
+| The same policy files (ONNX and `deploy.yaml` only) | `hope_training/supermimic_hope/models/ft48_137000/policy/` |
+| Training checkpoint `model_137000.pt` (188 MB, Git LFS) | `hope_training/supermimic_hope/models/ft48_137000/` |
 | Training recipe | `hope_training/supermimic_hope/train_ft48.sh` |
 | All settings of the released run | `hope_training/supermimic_hope/configs/ft48_137000.json` |
 | Trainer | `hope_training/supermimic_hope/supermimic_hope/core/` |
@@ -25,8 +27,13 @@ Run every command from the repository root unless a block starts with `cd`.
 | Gate3 scenes and analysis | `hope_training/supermimic_hope/tools/gate3/` |
 | Supergate (offline batch evaluation) | `hope_training/supermimic_hope/tools/supergate/` |
 
-The training checkpoint (`model_137000.pt`, about 188 MB) is not in the repository. You do not need it to run or deploy
-the policy, only to fine-tune from it.
+You do not need the training checkpoint to run or deploy the policy, only to fine-tune from it. It holds the actor, the
+averaged actor, the critic, the dynamics model and the optimizer states; its SHA-256 is
+`1a4d63297d9dec4ebb5cf3673f99985ca06982ed6c39b61bacdb3515b21f40c6`. To download it on its own:
+
+```bash
+git lfs pull --include="hope_training/supermimic_hope/models/ft48_137000/*"
+```
 
 ### The policy's contract
 
@@ -185,7 +192,7 @@ trains from 137000 to 140000:
 ```bash
 cd hope_training/supermimic_hope
 CUDA_VISIBLE_DEVICES=0 ./train_ft48.sh run_name=my_finetune \
-  resume=/path/to/model_137000.pt max_iterations=140000
+  resume=models/ft48_137000/model_137000.pt max_iterations=140000
 ```
 
 Any setting can be added as `key=value`, and yours override the recipe. Lists use JSON, for example
@@ -244,7 +251,9 @@ python tools/build_bundle.py $CKPT bundles/my_policy
 - **What `build_bundle.py` does:** it takes the Runner contract and reference clips from the released bundle and
   replaces the actor. It stops if the history length, network shape, motion set or forehand / backhand split differs.
   It does **not** check the strike plane or reach, so a policy for another geometry needs its own template
-  (`template=<policy dir>`). Rebuilding from ft48's checkpoint gave the released `policy.onnx` byte for byte.
+  (`template=<policy dir>`). Rebuilding from ft48's checkpoint gives the
+  released `policy.onnx` byte for byte if its folder is named `2026-11-21_08-01-00_ft48_urgent`, the original run.
+  From `models/ft48_137000/` only the `run_path` metadata entry (the folder's name) differs; the weights are the same.
 - **What it does not make:** `planner/`, the launcher, `manifest.json` and the receive-only marker. Test the two files
   in Gate3 and Supergate first. To install them on a robot, prepare a full release directory as the
   [field setup checklist](../../../docs/operations/field_setup_checklist.md) describes. Never replace the files inside
@@ -394,7 +403,7 @@ bank is the released file, and that `build_bundle.py` replaces the whole network
 | Gate3: no ball is played, `pp_planner_debug.csv` says `physics_fit_diverged` | The Planner did not load `return_physics.yaml`, so it has no gravity. Use this release's `pp_gate3_rally.sh`, which loads it. The Runner may also show `session_home_mismatch`; that is a result of the same problem. |
 | The robot never steps to far balls, and `pp_planner_debug.csv` says `ball_y_filter_observed_outside` | The Planner's venue filter (`ball_y_filter`, table y -1.30 to -0.554) drops the far balls. This release's Gate3 turns it off. The ft48 Planner profile for the robot (`planner/model137000.json`) also has it off, but a setting saved on the robot computer takes priority, so check it there. |
 | `setup_a3_env.sh` cannot download ONNX Runtime 1.19.2 | On 2026-12-01 the GitHub download returned 404 on our test machine. Put the Linux x64 1.19.2 package in `a3_deploy/a3_deploy_example/thirdparty/onnxruntime/onnxruntime-linux-x64-1.19.2/` and run the script again; it then skips the download. |
-| Loading `physical_tuple_bank.npz` fails, or the file is 134 bytes | It is still a Git LFS pointer. Run the `git lfs pull` command in section 2. |
+| Loading `physical_tuple_bank.npz` or `model_137000.pt` fails, or the file is 134 bytes | It is still a Git LFS pointer. Run the `git lfs pull` command in section 2 (question bank) or section 1 (checkpoint). |
 | `No module named 'mujoco'` in the tests | Set `PYTHONPATH="$HOPE_SUPERMIMIC_DEPS"`. |
 | `A3 MJCF changed` when training starts | The robot model differs from the one ft48 was trained on. Do not skip the check: validate the new model first. |
 | Out of GPU memory | Lower `num_envs`, `learn.batch` and `buffer_steps`. This is no longer the released setup. |
