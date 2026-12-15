@@ -70,6 +70,7 @@ class LiveSceneDisplayTests(unittest.TestCase):
             swing_metadata=None, session_changed_s=0., last_status_logged=None, consume=lambda now:None, record=lambda *args:None, last_robot_key=None,
             last_scene_publish=0., args=SimpleNamespace(scene_hz=5.),
             last_robot_publish=0., display_mode=None, live_recovery_started=99.,
+            mocap_since=99., display_coloured=False,
             last_target_key=('one', 'packetizer', 0, None),
             last_frozen_key=('one', 'packetizer', 0, None, None), robot=None,
             runner_mode='PD_STAND', runner_received_s=100.)
@@ -233,6 +234,36 @@ class LiveSceneDisplayTests(unittest.TestCase):
             restored = DisplayPoseCache(path, ['field'], h.geometry)
             self.assertTrue(restored.reference)
             np.testing.assert_allclose(restored.matrices['pelvis_link'], base)
+
+    def test_colour_follows_mocap_and_survives_joint_gaps(self):
+        h = self.harness()
+        h.mocap_since = h.live_recovery_started = None
+        full = h.geometry.visuals[0]['color'][:3]
+        def coloured():
+            c = h.pubs['robot'].messages[-1].markers[0].color
+            return [c.r, c.g, c.b] == full
+        def step(now, mocap=True, joints=True):
+            if mocap:
+                h.bases.append((now, np.eye(4)))
+            h.robot = self.robot_sample(now) if mocap and joints else None
+            self.render(h, now)
+            return coloured()
+        # Joints arrive in bursts shorter than the .5 s that joint-driven geometry needs.
+        seen = [step(100. + .05*i, joints=i % 10 < 6) for i in range(60)]
+        self.assertFalse(any(seen[:10]))
+        self.assertTrue(all(seen[10:]))
+        self.assertNotEqual(h.display_mode, 'live')
+        # No joints at all: still seen by mocap, still coloured.
+        self.assertTrue(all(step(103. + .05*i, joints=False) for i in range(40)))
+        self.assertEqual(h.display_mode, 'mocap')
+        # Mocap lost: grey. One returning frame does not flash, sustained mocap restores it.
+        self.assertFalse(step(105.3, mocap=False))
+        self.assertEqual(h.display_mode, 'held')
+        self.assertFalse(step(106.))
+        self.assertFalse(step(106.5, mocap=False))
+        seen = [step(107. + .05*i, joints=False) for i in range(20)]
+        self.assertFalse(any(seen[:10]))
+        self.assertTrue(all(seen[11:]))
 
     def test_restart_restores_display_only_and_rejects_other_identity_or_corrupt_file(self):
         h = self.harness()

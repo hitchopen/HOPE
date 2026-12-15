@@ -195,6 +195,28 @@ def compare_parameters(expected: dict, actual: dict) -> list[str]:
             (actual[key] != value if isinstance(value, bool) else not math.isfinite(actual[key]) or abs(actual[key] - value) > 1e-12)]
 
 
+def process_running(node_name: str, proc: Path = Path("/proc")) -> bool:
+    executable = "hope_planner_cpp_node" if node_name == "hope_planner" else node_name
+    for cmdline in proc.glob("[0-9]*/cmdline"):
+        try:
+            argv = cmdline.read_bytes().split(b"\0")
+            if argv and Path(argv[0].decode()).name == executable:
+                return True
+        except (OSError, UnicodeError):
+            continue
+    return False
+
+
+def display_parameters(node_name: str, names: list[str]) -> dict | None:
+    """Periodic status only: with no local process there is nothing to query.
+
+    Starting ROS and waiting for discovery costs seconds on the HDU, every 15 s,
+    exactly while the operator is choosing the next model. START still verifies
+    the live graph, so a duplicate node on another host is not missed there.
+    """
+    return live_parameters(node_name, names) if process_running(node_name) else None
+
+
 def live_parameters(node_name: str, names: list[str]) -> dict | None:
     # ROS-generated messages import NumPy. This short-lived parameter query
     # needs no parallel BLAS work; keep each periodic check to one BLAS thread.
@@ -218,17 +240,7 @@ def live_parameters(node_name: str, names: list[str]) -> dict | None:
             if found > 1:
                 raise ValueError(f"duplicate {node_name} nodes; cannot verify ball physics")
             if not available:
-                executable = "hope_planner_cpp_node" if node_name == "hope_planner" else node_name
-                process_found = False
-                for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
-                    try:
-                        argv = cmdline.read_bytes().split(b"\0")
-                        if argv and Path(argv[0].decode()).name == executable:
-                            process_found = True
-                            break
-                    except (OSError, UnicodeError):
-                        continue
-                if not found and not process_found:
+                if not found and not process_running(node_name):
                     return None
                 error = f"{node_name} exists but its parameters are unreachable"
                 continue
@@ -321,8 +333,9 @@ def main():
                           ROS_STATIC_PEERS=peer, ROS_LOCALHOST_ONLY="0")
     cache = BallModelInspectionCache(inspection_cache_path(args.role),
         lambda: inspection_identity(path, args.config_dir, args.role, base_config=args.base_config))
-    print(json.dumps(handle(path, args.config_dir, args.role, request, base_config=args.base_config,
-                            inspection_cache=cache)))
+    read_live = display_parameters if request.get("op") == "inspect_ball_model" else live_parameters
+    print(json.dumps(handle(path, args.config_dir, args.role, request, read_live=read_live,
+                            base_config=args.base_config, inspection_cache=cache)))
 
 
 if __name__ == "__main__":

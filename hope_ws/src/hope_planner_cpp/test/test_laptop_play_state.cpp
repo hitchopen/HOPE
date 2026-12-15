@@ -151,7 +151,7 @@ TEST(LaptopPlayState, RepeatedContactsRequire100msSourceSeparation) {
           const double after = t - .15 - separation;
           z = .02 + .65 * after - 4.905 * after * after;
         }
-        const double x = 1.45 + 2.2 * t;
+        const double x = 1.30 + 2.2 * t;
         auto s = sample(t, {direction > 0 ? x : 2.74 - x, -.7, z});
         s.source_time_s = epoch + t;
         s.source_time_ns = std::llround(s.source_time_s * 1e9);
@@ -227,7 +227,7 @@ TEST(LaptopPlayState, ShortIncomingOcclusionPausesOutputAndDropsOldFitWithoutLos
     for(const auto& s:c.samples()) EXPECT_GE(s.source_time_s,10.15);
     EXPECT_EQ(c.striker_bounces(),0); EXPECT_EQ(c.receiver_bounces(),0);
     c.input_unavailable("ball_pose_missing",10'250'000'000LL);
-    c.poll(60'000'000'000LL);
+    c.poll(11'400'000'000LL);
     EXPECT_EQ(c.state(),PlayState::OPPONENT_RALLY); EXPECT_FALSE(c.may_forward());
   }
 }
@@ -451,7 +451,8 @@ void trace_until(LaptopPlayState& c, TraceBall& b, int hz, double until,
 TEST(LaptopPlayState, EndLineExitWithoutReceivingBounceEndsTheShot) {
   for (int hz : {150, 300}) for (int direction : {-1, 1}) {
     LaptopPlayState c;
-    arc(c, hz, {direction > 0 ? 2.4 : .34, -.7, .6}, {direction * 3., 0, .5}, .20);
+    // Seen from the striker's half: our own shot cannot start at the far end.
+    arc(c, hz, {direction > 0 ? 1.0 : 1.74, -.7, .6}, {direction * 4., 0, 1.2}, .48);
     EXPECT_EQ(c.state(), PlayState::INVALID);
     EXPECT_EQ(c.reason(), "no_receiver_bounce");
     EXPECT_STREQ(c.substate_name(), "Missed bounce");
@@ -911,9 +912,11 @@ TEST(LaptopPlayState, RecordedLaunchSurvivesUnobservedServeContextAndTimestampBu
   }
   EXPECT_GT(n,500);EXPECT_NE(c.state(),PlayState::INVALID);
   EXPECT_LT(last-last_forwarded,.020); // Last useful exposure, not a dropped duplicate.
-  c.poll(std::llround((last-origin+5)*1e9));
+  c.poll(std::llround((last-origin+.2)*1e9));
   EXPECT_NE(c.state(),PlayState::INVALID);EXPECT_FALSE(c.may_forward());
   EXPECT_TRUE(c.observation_missing());EXPECT_EQ(c.retained_samples(),0U);
+  c.poll(std::llround((last-origin+5)*1e9));
+  EXPECT_EQ(c.state(),PlayState::INVALID);EXPECT_EQ(c.reason(),"shot_over");
 }
 
 TEST(LaptopPlayState, RecordedSecondReceiverBounceStillRejectsWithExplicitReason) {
@@ -933,15 +936,19 @@ TEST(LaptopPlayState, RecordedSecondReceiverBounceStillRejectsWithExplicitReason
   EXPECT_EQ(c.state(),PlayState::INVALID);EXPECT_FALSE(c.may_forward());
 }
 
-TEST(LaptopPlayState, LongLossPreservesEveryEstablishedLabelAndStopStillOverrides) {
+TEST(LaptopPlayState, ShortLossPreservesTheLabelAndALongOneEndsTheShot) {
   for(int hz:{150,300})for(bool serve:{false,true})for(int dir:{-1,1}) {
     LaptopPlayState c;
     arc(c,hz,{dir>0?.04:2.70,-.7,.4},{dir*3.5,0,serve?-2.:.5},serve?.19:.1);
     const auto label=c.state();ASSERT_NE(label,PlayState::INVALID);
     c.input_unavailable("ball_pose_missing",11'000'000'000LL);
-    c.poll(131'000'000'000LL);
+    c.poll(11'400'000'000LL);
     EXPECT_EQ(c.state(),label);EXPECT_TRUE(c.observation_missing());
     EXPECT_FALSE(c.may_forward());EXPECT_EQ(c.retained_samples(),0U);
+    // No flight lasts this long: the Console must not go on showing it.
+    c.poll(12'000'000'000LL);
+    EXPECT_EQ(c.state(),PlayState::INVALID);EXPECT_EQ(c.reason(),"shot_over");
+    EXPECT_TRUE(c.observation_missing());EXPECT_FALSE(c.may_forward());
     c.local_intent("STOP");arc(c,hz,{1.4,-.7,.7},{-5,0,0},.12,122.);
     EXPECT_EQ(c.state(),PlayState::INVALID);EXPECT_EQ(c.reason(),"local_stop");
   }
@@ -1013,9 +1020,9 @@ TEST(LaptopPlayState, OpponentVolleyAfterMissedBounceStillReachesTheRobot) {
     bool faulted = false;
     while (b.t < .70 - 1e-8) {
       trace_until(c, b, hz, b.t + 1. / hz);
-      faulted = faulted || c.reason() == "return_before_receiver_bounce";
+      faulted = faulted || c.state() == PlayState::INVALID;
     }
-    ASSERT_TRUE(faulted);
+    EXPECT_FALSE(faulted);  // The next ball at once, not a fault to rearm from.
     EXPECT_EQ(c.state(), PlayState::OPPONENT_RALLY) << c.reason();
     EXPECT_TRUE(c.may_forward());
     EXPECT_TRUE(c.history_known());
@@ -1060,6 +1067,80 @@ TEST(LaptopPlayState, MidTableVolleyAfterFaultRearmsOnTheNextHitBack) {
     trace_until(c, b, hz, 1.05);
     EXPECT_EQ(c.state(), PlayState::OPPONENT_RALLY) << c.reason();
     EXPECT_TRUE(c.may_forward());
+  }
+}
+
+// Practice option (PlayStateConfig::incoming_striker_bounce_is_serve): the robot's return lands, the other
+// player catches it and plays the ball on with a bounce on the own half first (a serve in the middle of what
+// the tracker still holds for a rally). Rules-true this ends the point; with the option it is a serve, but
+// only at the speed of one.
+TEST(LaptopPlayState, IncomingStrikerBounceIsAServeOnlyWithThePracticeOptionAndAtServeSpeed) {
+  for (int hz : {150, 300}) for (bool option : {false, true}) for (double speed : {3.0, 1.3}) {
+    PlayStateConfig config;
+    config.incoming_striker_bounce_is_serve = option;
+    LaptopPlayState c(config); c.set_hit_plane(.35);
+    TraceBall b{{2.70, -.7, .4}, {-3., 0, -2.}};
+    trace_until(c, b, hz, .85);
+    ASSERT_EQ(c.state(), PlayState::OPPONENT_SERVE) << c.reason();
+    const double hit_time = b.t;
+    b.v = {4., 0, 1.6}; b.contacts = 0;
+    trace_until(c, b, hz, hit_time + .50);
+    ASSERT_EQ(c.state(), PlayState::RALLY) << c.reason();
+    ASSERT_EQ(c.receiver_bounces(), 1) << b.p.transpose();
+    ASSERT_GT(b.p.x(), 1.37 + .25);
+    b.v = {-speed, 0, -2.}; b.contacts = 0;
+    trace_until(c, b, hz, hit_time + .50 + .22);
+    const bool serve = option && speed > 1.5;
+    EXPECT_EQ(c.state(), serve ? PlayState::OPPONENT_SERVE : PlayState::INVALID)
+        << hz << ' ' << option << ' ' << speed << ' ' << c.reason();
+    EXPECT_EQ(c.may_forward(), serve);
+    if (serve) {
+      EXPECT_EQ(c.reason(), "observed_striker_bounce");
+      EXPECT_EQ(c.striker_bounces(), 1);
+    } else {
+      EXPECT_EQ(c.reason(), "return_bounced_on_striker_side") << hz << ' ' << option << ' ' << speed;
+    }
+  }
+}
+
+// The robot's shot lands, the other player picks the ball up and serves. Every
+// recorded serve missed on 2026-12-14 looked like this: the new serve was taken
+// for the return of the old shot and its first bounce for a foul.
+TEST(LaptopPlayState, ServeAfterOurShotLandedIsNewWhetherOrNotTheBallWasSeenInBetween) {
+  for (int hz : {150, 300}) for (bool seen : {false, true}) for (double pause : {1.2, 1.7, 4.0}) {
+    SCOPED_TRACE(::testing::Message() << hz << " Hz, seen " << seen << ", " << pause << " s");
+    LaptopPlayState c; c.set_hit_plane(.35);
+    TraceBall b{{.3, -.7, .3}, {4., 0, 1.6}};
+    trace_until(c, b, hz, .55);
+    ASSERT_EQ(c.state(), PlayState::RALLY) << c.reason();
+    ASSERT_EQ(c.receiver_bounces(), 1);
+    const double landed = c.last_bounce_time() - 10.;
+    // Carried slowly outwards in the hand up to the toss, or out of view.
+    const double serve = landed + pause;
+    for (double t = seen ? b.t : serve - .3; t < serve - 1e-9; t += 1. / hz)
+      c.observe(sample(t, {2.7 - .3 * (serve - t), -.7, .40}));
+    b = {{2.70, -.7, .4}, {-3.5, 0, -2.}, serve};
+    bool forwarded_before_net = false;
+    while (b.t < serve + .55) {
+      trace_until(c, b, hz, b.t + 1. / hz);
+      forwarded_before_net |= c.may_forward() && b.p.x() > 1.37;
+    }
+    EXPECT_TRUE(forwarded_before_net);
+    EXPECT_EQ(c.state(), PlayState::OPPONENT_SERVE) << c.reason();
+    EXPECT_EQ(c.striker_bounces(), 1);
+    EXPECT_TRUE(c.may_forward());
+  }
+}
+
+TEST(LaptopPlayState, BallHandledAtTheOtherEndIsNobodysShot) {
+  for (int hz : {150, 300}) for (double vx : {-.8, -.4, .4, .8, 1.6}) {
+    LaptopPlayState c;
+    TraceBall b{{2.2, -.7, .5}, {vx, 0, .5}};
+    for (int i = 0; i < std::lround(.30 * hz); ++i) {
+      trace_until(c, b, hz, b.t + 1. / hz);
+      ASSERT_EQ(c.state(), PlayState::INVALID) << vx << ' ' << c.reason();
+    }
+    EXPECT_FALSE(c.may_forward());
   }
 }
 

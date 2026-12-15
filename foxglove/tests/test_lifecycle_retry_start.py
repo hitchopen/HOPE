@@ -23,6 +23,7 @@ def node(monkeypatch):
         _player_positions=Mock(),
         _session_mode="OPTITRACK", _hardware_operation_lock=object(),
         _backend=Mock(), _pool=Mock(), _run_start=Mock(), _on_event=Mock(),
+        _log_collector=Mock(), _refresh_ball_models=Mock(),
         _field=SimpleNamespace(recorder=Mock(), runner_selection=Mock(return_value=("OPTITRACK", "")), status=lambda: {}),
         _wait_for_authoritative_runner=Mock(), get_logger=Mock(return_value=Mock()),
     )

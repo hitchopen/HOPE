@@ -73,7 +73,16 @@ emit() { :; }
     code = "set -eu\n" + parser + starter + stubs + '\nparse_common "$@"; start_laptop'
     result = subprocess.run(["bash", "-c", code, "test", *common], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-6:] == common[-5:] + ["false"]
+    # Callers that predate the world-frame selection start the hope world.
+    assert result.stdout.splitlines()[-7:] == common[-5:] + ["false", "hope"]
+    selected = subprocess.run(["bash", "-c", code, "test", *common, "true", "center_xpos"],
+                              capture_output=True, text=True)
+    assert selected.returncode == 0, selected.stderr
+    assert selected.stdout.splitlines()[-7:] == common[-5:] + ["true", "center_xpos"]
+    for invalid in ("center", "HOPE", "center_zpos"):
+        rejected = subprocess.run(["bash", "-c", code, "test", *common, "false", invalid],
+                                  capture_output=True, text=True)
+        assert rejected.returncode != 0, invalid
     result = subprocess.run(["bash", "-c", code, "test", *common], capture_output=True,
                             text=True, env={**os.environ, "EXISTING_STACK": "0"})
     assert result.returncode != 0 and "UNMANAGED_BRIDGE_PRESENT" in result.stdout

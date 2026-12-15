@@ -37,6 +37,13 @@ class BatchPhysicsEstimator {
   // The same for a window that holds one free flight and no contact (a receiver
   // that is sent the samples after the contact only). Cleared by reset().
   void set_free_flight_spin(const Vec3& omega_rad_s) noexcept;
+  // EstimatorConfig::post_bounce_prior_enabled for the estimates that follow. The
+  // Planner sets it per flight packet (kPostBouncePriorMarker, flight_packet.hpp):
+  // the option is switched at the packetizer while the Planner keeps running.
+  void set_post_bounce_prior_enabled(bool enabled) noexcept {
+    config_.post_bounce_prior_enabled = enabled;
+  }
+  bool post_bounce_prior_enabled() const noexcept { return config_.post_bounce_prior_enabled; }
 
   std::size_t sample_count() const noexcept { return sample_count_; }
   double sample_span_s() const noexcept;
@@ -56,6 +63,8 @@ class BatchPhysicsEstimator {
       State6* latest_state = nullptr, Vec3* latest_spin = nullptr) const noexcept;
   bool propagate(State6& state, double duration_s, const Vec3& omega) const noexcept;
   bool apply_table_bounce(State6& state, Vec3& omega) const noexcept;
+  // Whether a height minimum at this sample can be the table.
+  bool contact_minimum(std::size_t center) const noexcept;
   void prepare_spin() noexcept;
   void append(const BallSample& sample) noexcept;
   void drop_prefix(std::size_t count) noexcept;
@@ -83,9 +92,15 @@ class BatchPhysicsEstimator {
   Vec3 free_flight_spin_ = Vec3::Zero();
   bool free_flight_spin_valid_ = false;
 
-  // Reused scratch space: seven trajectories = baseline + one forward
-  // finite-difference trajectory per state component.
-  std::array<std::array<Vec3, kMaxEstimatorSamples>, 7> predicted_{};
+  // post_bounce_prior: the correction of the velocity after the observed
+  // contact (added to the nominal table impulse in simulate_positions), and the
+  // velocity the simulated ball met the table with.
+  Vec3 bounce_velocity_offset_ = Vec3::Zero();
+  mutable Vec3 contact_velocity_in_ = Vec3::Zero();
+
+  // Reused scratch space: baseline + one forward finite-difference trajectory
+  // per state component (+ three for the post-contact velocity correction).
+  std::array<std::array<Vec3, kMaxEstimatorSamples>, 10> predicted_{};
 };
 
 }  // namespace hope_planner_cpp

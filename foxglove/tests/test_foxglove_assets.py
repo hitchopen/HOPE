@@ -421,6 +421,21 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertIs(scene3d["scene"]["transforms"]["visible"], False)
         self.assertIs(scene3d["topics"]["/hope/pelvis/marker"]["visible"], True)
 
+    def test_console_3d_layout_uses_the_live_3d_panel_only(self):
+        layout = json.loads((FOXGLOVE_DIR / "layouts/console_3d.json").read_text())
+        panels = set(layout["configById"])
+        self.assertEqual(panels, {
+            "hope-a3-console.HOPE Live 3D!scene",
+            "hope-a3-console.HOPE Live Telemetry!telemetry",
+            "hope-a3-console.HOPE A3 Console!operator"})
+        # The accept-range preview goes through the layout variable; ownsPreview
+        # would open a second, built-in 3D panel next to the new one.
+        self.assertTrue(layout["configById"]["hope-a3-console.HOPE A3 Console!operator"]["liveStatusOwnsPreview"])
+        self.assertNotIn("ownsPreview", layout["configById"]["hope-a3-console.HOPE Live Telemetry!telemetry"])
+        index = (FOXGLOVE_DIR / "extensions/hope-a3-console/src/index.ts").read_text()
+        for panel in panels:
+            self.assertIn(f'name: "{panel.split(".", 1)[1].split("!")[0]}"', index)
+
     def test_live_scene_unit_clears_container_strays_on_start_and_stop(self):
         unit = (FOXGLOVE_DIR / "laptop/hope-live-scene.service").read_text()
         stop = "/usr/bin/python3 ${HOPE_ROOT}/foxglove/helpers/hope-live-scene-stop"

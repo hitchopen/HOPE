@@ -40,3 +40,14 @@ test('event strip lights only the current generation evidence and reports |delta
  const noDelta = liveShotEvents(parseLiveTelemetry(packet({policy_frozen:{generation:3,racket_xyz:[1,2,3],delta_xyz:null,sample_age_ms:1}})));
  assert.equal(noDelta.strike, true); assert.equal(noDelta.deltaMm, undefined);
 });
+
+test('the robot card shows the pose of now with mocap alone, and the last one with its age without it', () => {
+ const {robotPose} = require('./loadSource.cjs')('liveTelemetry');
+ const plain = value => JSON.parse(JSON.stringify(value));
+ const now = {base_available:true, base_age_ms:12, robot_xyz:[-.58,-.57,.28], robot_rpy_deg:[-2,0,-9]};
+ assert.deepEqual(plain(robotPose(now)), {live:true, joints:false, xyz:[-.58,-.57,.28], rpy:[-2,0,-9]});
+ assert.equal(robotPose({...now, robot_available:true, robot_age_ms:20}).joints, true);
+ const lost = {base_available:false, robot_xyz:null, last_robot_xyz:[-.5,-.6,.27], last_robot_rpy_deg:[0,1,2], last_pose_age_s:12.7};
+ assert.deepEqual(plain(robotPose(lost)), {live:false, joints:false, heldSeconds:12, xyz:[-.5,-.6,.27], rpy:[0,1,2]});
+ assert.equal(robotPose(undefined).live, false);
+});

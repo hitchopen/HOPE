@@ -160,6 +160,71 @@ TEST(BatchPhysicsEstimator, UsesPreBounceHistoryAsSoonAsBounceIsConfirmed) {
   EXPECT_LT((state.velocity - first_post_velocity).norm(), 0.75);
 }
 
+TEST(BatchPhysicsEstimator, PostBouncePriorIsSwitchedPerEstimateAndOffKeepsTheWait) {
+  // The deployed single-flight settings: after the bounce the estimator waits for
+  // 24 samples and 0.08 s of the new flight. The switch (packetizer feature
+  // bounce_prior, followed by the Planner per packet) fits through the contact
+  // meanwhile; switched off again the answer is the wait it was before.
+  BallPhysics physics;
+  EstimatorConfig config;
+  config.window_s = 0.18;
+  config.single_flight_only = true;
+  config.min_span_s = 0.08;
+  config.min_samples = 24;
+  config.post_bounce_min_span_s = 0.08;
+  BatchPhysicsEstimator estimator(physics, config);
+  EXPECT_FALSE(estimator.post_bounce_prior_enabled());
+
+  Vec3 position(1.55, -0.60, 0.145);
+  Vec3 velocity(-4.1, 0.35, -1.30);
+  constexpr double sensor_dt = 1.0 / 360.0;
+  double time_s = 40.0;
+  bool bounced = false;
+  int samples_after_bounce = 0;
+  Vec3 truth_velocity = Vec3::Zero();
+  for (int sample_index = 0; sample_index < 120 && samples_after_bounce < 16; ++sample_index) {
+    BallSample measurement;
+    measurement.source_time_s = time_s;
+    measurement.position = position;
+    measurement.sequence = static_cast<std::uint64_t>(sample_index + 1);
+    estimator.push(measurement);
+    truth_velocity = velocity;
+    if (bounced) ++samples_after_bounce;
+
+    integrate(position, velocity, physics, sensor_dt);
+    if (!bounced && position.z() <= 0.02 && velocity.z() < 0.0) {
+      position.z() = 0.02;
+      const double tangential_speed = velocity.head<2>().norm();
+      const double impulse = std::min(
+          physics.table_tangential_gain * tangential_speed,
+          physics.table_friction_cap_mu * (1.0 + physics.restitution_v) *
+              std::abs(velocity.z()));
+      velocity.head<2>() -= (impulse / tangential_speed) * velocity.head<2>();
+      velocity.z() = -physics.restitution_v * velocity.z();
+      bounced = true;
+    }
+    time_s += sensor_dt;
+  }
+  ASSERT_TRUE(bounced);
+  ASSERT_EQ(samples_after_bounce, 16);  // 0.042 s of the new flight: past the prior's 0.035 s, short of 0.08 s
+
+  const BallState waiting = estimator.estimate();
+  EXPECT_FALSE(waiting.valid);
+  EXPECT_EQ(waiting.reason, "post_bounce_segment_not_ready");
+
+  estimator.set_post_bounce_prior_enabled(true);
+  const BallState through_bounce = estimator.estimate();
+  ASSERT_TRUE(through_bounce.valid) << through_bounce.reason;
+  EXPECT_EQ(through_bounce.reason, "post_bounce_prior_fit");
+  EXPECT_GT(through_bounce.velocity.z(), 0.0);
+  EXPECT_LT((through_bounce.velocity - truth_velocity).norm(), 0.25);
+
+  estimator.set_post_bounce_prior_enabled(false);
+  const BallState waiting_again = estimator.estimate();
+  EXPECT_FALSE(waiting_again.valid);
+  EXPECT_EQ(waiting_again.reason, "post_bounce_segment_not_ready");
+}
+
 TEST(BatchPhysicsEstimator, DoesNotResplitOnPostBounceNoiseMinimum) {
   BallPhysics physics;
   EstimatorConfig config;
@@ -221,6 +286,48 @@ TEST(BatchPhysicsEstimator, ConfirmsLargeSparseRiseAfterTrackingGap) {
   ASSERT_TRUE(state.valid) << state.reason;
   EXPECT_EQ(state.post_bounce_samples, 1U);
   EXPECT_GT(state.velocity.z(), 0.0);
+}
+
+// Recorded 2026-12-14: a serve whose second hop peaks below 0.20 m. Half a
+// millimetre of tracker noise at the top made a height minimum there, which
+// was taken for the table, and the ball was never played.
+TEST(BatchPhysicsEstimator, NoiseAtTheTopOfALowFlightIsNotTheTable) {
+  BallPhysics physics;
+  EstimatorConfig config;
+  config.single_flight_only = true;
+  BatchPhysicsEstimator estimator(physics, config);
+  Vec3 position(1.5, -0.5, 0.15);
+  Vec3 velocity(-3.2, 0.0, 0.80);
+  int refused = 0;
+  for (int i = 0; i < 60; ++i) {
+    BallSample sample;
+    sample.source_time_s = 30.0 + i / 360.0;
+    sample.position = position;
+    sample.position.z() += i % 3 == 0 ? -0.0005 : 0.0003;
+    estimator.push(sample);
+    integrate(position, velocity, physics, 1.0 / 360.0);
+    if (i >= 36 && !estimator.estimate().valid) ++refused;
+  }
+  EXPECT_EQ(refused, 0);
+  EXPECT_FALSE(estimator.bounce_epoch_active());
+}
+
+// A ball that clips the net turns upwards well above the table. The flight
+// before it must not be fitted together with the flight after it.
+TEST(BatchPhysicsEstimator, AClippedNetAboveTheTableStillStartsANewFlight) {
+  BallPhysics physics;
+  EstimatorConfig config;
+  config.single_flight_only = true;
+  BatchPhysicsEstimator estimator(physics, config);
+  for (int i = 0; i < 80; ++i) {
+    const double t = (i - 40) / 360.0;  // contact at t = 0
+    BallSample sample;
+    sample.source_time_s = 30.0 + t;
+    sample.position = Vec3(1.37 - 3.5 * t, -0.5,
+                           0.16 + (t < 0 ? -2.0 * t : 1.0 * t) - 4.9 * t * t);
+    estimator.push(sample);
+  }
+  EXPECT_TRUE(estimator.bounce_epoch_active());
 }
 
 TEST(BatchPhysicsEstimator, KeepsOneBounceEpochAfterContactLeavesWindow) {

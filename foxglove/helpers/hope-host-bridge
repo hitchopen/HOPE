@@ -12,8 +12,27 @@ set -u
 # Keep DDS on the robot-route IPv4, including discovery of local publishers.
 # A mixed loopback/NIC participant can hit Fast DDS partial-bind cleanup crashes.
 # The WebSocket listener remains loopback-only in the Host bridge parameters.
-display_peer="$(ip -o -4 route get "$HOPE_LIFECYCLE_HDU_IP" | awk '{for (i=1; i<=NF; ++i) if ($i == "src") {print $(i+1); exit}}')"
+route_source() {
+  ip -o -4 route get "$HOPE_LIFECYCLE_HDU_IP" | awk '{for (i=1; i<=NF; ++i) if ($i == "src") {print $(i+1); exit}}'
+}
+display_peer="$(route_source)"
 [[ -n "$display_peer" ]] || { echo '[display] no IPv4 source for robot route' >&2; exit 1; }
+# The robot NIC can come up after this service (Laptop boot, robot powered on later). The peer
+# above then names another interface for the life of the bridge and the robot's configuration
+# audit never matches. Restart once the robot route uses the configured Laptop address; a bridge
+# already on that address is never restarted from here. The field VM watcher owns its children.
+if [[ "$display_peer" != "$HOPE_LIFECYCLE_LAPTOP_IP" && -z "${HOPE_FIELD_HDU_IP:-}" ]] &&
+    command -v systemctl >/dev/null; then
+  (
+    set +e
+    # $$ stays this launcher's PID through the exec below; stop polling when the bridge is gone.
+    while sleep 2 && kill -0 $$ 2>/dev/null; do
+      [[ "$(route_source 2>/dev/null)" == "$HOPE_LIFECYCLE_LAPTOP_IP" ]] || continue
+      echo "[display] robot route now uses $HOPE_LIFECYCLE_LAPTOP_IP; restarting Host bridge" >&2
+      exec systemctl --user try-restart --no-block hope-host-bridge.service
+    done
+  ) &
+fi
 runtime_dir="${XDG_RUNTIME_DIR:-/tmp/hope-host-bridge-$UID}/hope-host-bridge"
 mkdir -p "$runtime_dir"
 chmod 700 "$runtime_dir"

@@ -44,7 +44,7 @@ export function BallYFilterControls({ state, available, kernelMode, onApply, ini
     <label className="ball-y-filter-toggle">
       <input type="checkbox" checked={enabled} disabled={pending || kernelMode}
         onChange={(event) => { edit(); setEnabled(event.target.checked); }} />
-      {t("ballYFilterControls.ppp3Ppp4YFilterDraftApplyToActivate")} <span className={state?.enabled === true ? "filter-on" : "filter-off"}>
+      {t("ballYFilterControls.onlyHitBallsInsideBoundaries")} <span className={state?.enabled === true ? "filter-on" : "filter-off"}>
         {state == undefined ? t("ballYFilterControls.waitingForPlannerFeedbackActiveStateUnknown") : state.enabled ? t("ballYFilterControls.plannerFilterEnabled") : t("ballYFilterControls.plannerFilterDisabled")}
       </span>
     </label>

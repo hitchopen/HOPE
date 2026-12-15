@@ -56,6 +56,8 @@ IncomingTrajectoryConfig declare_trajectory_config(rclcpp::Node& node) {
   config.adaptive.evaluation_period_s = node.declare_parameter<double>("adaptive_evaluation_period_s", 0.01);
   config.adaptive.stream_period_s = node.declare_parameter<double>("adaptive_stream_period_s", 0.0);
   config.adaptive.stream_floor_s = node.declare_parameter<double>("adaptive_stream_floor_s", 0.04);
+  config.adaptive.post_bounce_prior_may_commit =
+      node.declare_parameter<bool>("adaptive_post_bounce_prior_may_commit", false);
   config.carried_spin.enabled = node.declare_parameter<bool>("first_bounce_spin_enabled", false);
   config.flight_spin.enabled = node.declare_parameter<bool>("flight_spin_enabled", false);
   config.flight_spin.prior_rad_s = node.declare_parameter<double>("flight_spin_prior_rad_s", config.flight_spin.prior_rad_s);
@@ -116,6 +118,20 @@ CommitPredictionConfig declare_prediction_config(rclcpp::Node& node) {
       "batch_post_bounce_min_span_s", 0.0);
   config.estimator.post_bounce_exclusion_s = node.declare_parameter<double>(
       "batch_post_bounce_exclusion_s", 0.008);
+  config.estimator.post_bounce_prior_enabled = node.declare_parameter<bool>(
+      "batch_post_bounce_prior_enabled", false);
+  config.estimator.post_bounce_prior_sigma_h = node.declare_parameter<double>(
+      "batch_post_bounce_prior_sigma_h", 0.10);
+  config.estimator.post_bounce_prior_sigma_v = node.declare_parameter<double>(
+      "batch_post_bounce_prior_sigma_v", 0.065);
+  config.estimator.post_bounce_prior_sample_sigma_m = node.declare_parameter<double>(
+      "batch_post_bounce_prior_sample_sigma_m", 0.015);
+  config.estimator.post_bounce_prior_min_pre_samples = static_cast<std::size_t>(std::max(
+      3, static_cast<int>(node.declare_parameter<int>("batch_post_bounce_prior_min_pre_samples", 8))));
+  config.estimator.post_bounce_prior_min_post_samples = static_cast<std::size_t>(std::max(
+      1, static_cast<int>(node.declare_parameter<int>("batch_post_bounce_prior_min_post_samples", 4))));
+  config.estimator.post_bounce_prior_min_post_span_s = node.declare_parameter<double>(
+      "batch_post_bounce_prior_min_post_span_s", 0.035);
   return config;
 }
 
@@ -129,12 +145,23 @@ PlayStateConfig declare_play_state_config(rclcpp::Node& node) {
   c.launch_span_s = node.declare_parameter<double>("play_state_launch_span_s", c.launch_span_s);
   c.held_span_s = node.declare_parameter<double>("play_state_held_span_s", c.held_span_s);
   c.contact_height_m = node.declare_parameter<double>("play_state_contact_height_m", c.contact_height_m);
+  c.return_window_s = node.declare_parameter<double>("play_state_return_window_s", c.return_window_s);
+  c.incoming_min_speed_mps = node.declare_parameter<double>("play_state_incoming_min_speed_mps", c.incoming_min_speed_mps);
+  c.shot_timeout_s = node.declare_parameter<double>("play_state_shot_timeout_s", c.shot_timeout_s);
+  c.incoming_striker_bounce_is_serve = node.declare_parameter<bool>(
+      "play_state_incoming_striker_bounce_is_serve", c.incoming_striker_bounce_is_serve);
+  c.incoming_serve_min_speed_mps = node.declare_parameter<double>(
+      "play_state_incoming_serve_min_speed_mps", c.incoming_serve_min_speed_mps);
   if (!(c.input_timeout_s > 0 && c.input_timeout_s <= 1 && c.direction_speed_mps > 0 &&
         c.rally_min_speed_mps > 0 && c.rally_min_speed_mps <= 0.10 &&
         c.rally_slow_confirm_s >= 0.100 && c.rally_slow_confirm_s <= 1 &&
         c.direction_confirm_s > 0 && c.launch_span_s >= 0.03 && c.launch_span_s <= 0.2 &&
         c.held_span_s >= c.launch_span_s && c.held_span_s <= 0.24 && c.contact_height_m > 0 &&
-        c.contact_height_m < 0.10)) throw std::invalid_argument("invalid play state thresholds");
+        c.contact_height_m < 0.10 && c.return_window_s > 0 &&
+        c.incoming_min_speed_mps > 0 && c.incoming_min_speed_mps <= 2 &&
+        c.shot_timeout_s >= c.return_window_s && c.shot_timeout_s <= 10 &&
+        c.incoming_serve_min_speed_mps >= 0 &&
+        c.incoming_serve_min_speed_mps <= 10)) throw std::invalid_argument("invalid play state thresholds");
   return c;
 }
 
@@ -421,13 +448,22 @@ void FlightPacketizerNode::pose_callback(
   }
 }
 
+unsigned FlightPacketizerNode::active_features() const {
+  return trajectory_.feature_mask() | (play_state_.incoming_striker_bounce_is_serve() ? 64U : 0U);
+}
+
 void FlightPacketizerNode::apply_features(unsigned mask) {
+  // bounce_serve belongs to the play state: at once, without touching the ball in flight.
+  play_state_.set_incoming_striker_bounce_is_serve((mask & 64U) != 0);
+  if (((mask ^ requested_features_) & 63U) == 0) { requested_features_ = mask; return; }
   auto config = trajectory_config_;
   config.commit_gate_x = (mask & 1U) ? 2.2 : config.net_x;
   config.adaptive.stream_period_s = (mask & 2U) ? 0.02 : 0.0;
   config.carried_spin.enabled = (mask & 4U) != 0;
   config.flight_spin.enabled = (mask & 8U) != 0;
+  config.own_bounce_spin.enabled = (mask & 16U) != 0;
   auto prediction = prediction_config_;
+  prediction.estimator.post_bounce_prior_enabled = (mask & 32U) != 0;
   prediction.planner.x_hit = last_hit_plane_x_;
   trajectory_.queue_features(config, prediction);
   requested_features_ = mask;
@@ -435,22 +471,34 @@ void FlightPacketizerNode::apply_features(unsigned mask) {
 
 void FlightPacketizerNode::publish_features() {
   std_msgs::msg::UInt8MultiArray msg;
-  msg.data = {static_cast<uint8_t>(trajectory_.feature_mask()), static_cast<uint8_t>(requested_features_)};
+  msg.data = {static_cast<uint8_t>(active_features()), static_cast<uint8_t>(requested_features_)};
   feature_status_->publish(msg);
 }
 
 void FlightPacketizerNode::configure_feature_controls() {
   feature_state_file_ = declare_parameter<std::string>("ft89_feature_state_file", "");
   if (feature_state_file_.empty()) return;
-  requested_features_ = trajectory_.feature_mask();
-  if (std::filesystem::exists(feature_state_file_)) {
-    std::ifstream in(feature_state_file_);
+  requested_features_ = active_features();
+  // Three files. The first holds the four original switches in its original form, so an
+  // earlier build still reads it; the second (".ext") holds the later ones, own_spin and
+  // bounce_prior, as (mask >> 4) & 3; the third (".play") holds bounce_serve. A missing file leaves its switches as the yaml has them:
+  // a state saved before the later switches existed changes nothing about them.
+  const auto read_state = [](const std::string& path, unsigned limit, unsigned fallback) {
+    if (!std::filesystem::exists(path)) return fallback;
+    std::ifstream in(path);
     unsigned stored; std::string extra;
-    if (!(in >> stored) || stored > 15 || in >> extra) throw std::runtime_error("Invalid FT89 feature state");
-    apply_features(stored);
-  }
+    if (!(in >> stored) || stored > limit || in >> extra) throw std::runtime_error("Invalid FT89 feature state");
+    return stored;
+  };
+  const unsigned stored = read_state(feature_state_file_, 15U, requested_features_ & 15U) |
+      (read_state(feature_state_file_ + ".ext", 3U, (requested_features_ >> 4U) & 3U) << 4U) |
+      (read_state(feature_state_file_ + ".play", 1U, requested_features_ >> 6U) << 6U);
+  if (std::filesystem::exists(feature_state_file_) ||
+      std::filesystem::exists(feature_state_file_ + ".ext") ||
+      std::filesystem::exists(feature_state_file_ + ".play")) apply_features(stored);
   feature_status_ = create_publisher<std_msgs::msg::UInt8MultiArray>("/hope/planner/ft89_features", 1);
-  const std::array<const char*, 4> names{"pre_net", "stream", "serve_spin", "flight_spin"};
+  const std::array<const char*, 7> names{"pre_net", "stream", "serve_spin", "flight_spin", "own_spin", "bounce_prior",
+      "bounce_serve"};
   for (unsigned i = 0; i < names.size(); ++i) {
     auto cb = [this, i](const std_srvs::srv::SetBool::Request::SharedPtr request,
                         std_srvs::srv::SetBool::Response::SharedPtr response) {
@@ -459,14 +507,19 @@ void FlightPacketizerNode::configure_feature_controls() {
         if (mask != requested_features_) {
           const auto parent = std::filesystem::path(feature_state_file_).parent_path();
           if (!parent.empty()) std::filesystem::create_directories(parent);
-          std::string tmp = feature_state_file_ + ".tmp";
-          std::ofstream file(tmp, std::ios::trunc); file.exceptions(std::ios::failbit | std::ios::badbit);
-          file << mask << '\n'; file.close();
-          std::filesystem::rename(tmp, feature_state_file_);
+          const auto save = [](const std::string& path, unsigned value) {
+            const std::string tmp = path + ".tmp";
+            std::ofstream file(tmp, std::ios::trunc); file.exceptions(std::ios::failbit | std::ios::badbit);
+            file << value << '\n'; file.close();
+            std::filesystem::rename(tmp, path);
+          };
+          if ((mask ^ requested_features_) & 15U) save(feature_state_file_, mask & 15U);
+          if ((mask ^ requested_features_) & 48U) save(feature_state_file_ + ".ext", (mask >> 4U) & 3U);
+          if ((mask ^ requested_features_) & 64U) save(feature_state_file_ + ".play", mask >> 6U);
           apply_features(mask);
         }
         response->success = true;
-        response->message = trajectory_.feature_mask() == mask ? "applied" : "queued_for_next_ball";
+        response->message = active_features() == mask ? "applied" : "queued_for_next_ball";
         publish_features();
       } catch (const std::exception& err) { response->success = false; response->message = err.what(); }
     };
@@ -521,6 +574,8 @@ void FlightPacketizerNode::prepare_snapshot(
   packet.payload_hash_algorithm = kBallFlightPacketHashAlgorithm;
   packet.frame_id = metadata.frame_id;
   packet.segment_boundary_reason = snapshot.segment_boundary_reason;
+  // The Planner fits this packet the way it was fitted here (flight_packet.hpp).
+  if (trajectory_.feature_mask() & 32U) packet.segment_boundary_reason += kPostBouncePriorMarker;
   packet.net_x = trajectory_config_.net_x;
   packet.post_net_delay_s = trajectory_config_.adaptive.enabled
       ? std::max(0.0, snapshot.one_shot.commit_source_time_s -

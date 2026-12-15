@@ -76,6 +76,7 @@ class OperatorProfileTests(unittest.TestCase):
         session = "model21800_20261018T050406Z"
         backend.start(config, session, lambda event: None)
         backend.kill_all_and_collect(config, session, lambda event: None)
+        backend.cancel_collect(config, session)
         backend.exchange_recording("laptop", config, {"op": "status"})
         backend.exchange_assets("laptop", config, {"op": "list"})
 
@@ -140,14 +141,14 @@ class OperatorProfileTests(unittest.TestCase):
                     laptop_calls = [argv for argv in ssh_calls if argv[host_index] != "agi@10.42.10.12"]
                     helper = mac_helper if profile == "mac" else linux_helper
                     target = f"{mac_user}@hope-mac-operator" if profile == "mac" else f"{linux_user}@{address}"
-                    self.assertEqual(len(laptop_calls), 8)
+                    self.assertEqual(len(laptop_calls), 9)
                     actions = []
                     for argv in laptop_calls:
                         self.assertEqual(argv[host_index], target)
                         command = argv[host_index + 1:]
                         offset = 0
                         if command[0] == "/usr/bin/env":
-                            self.assertRegex(command[1], r"^HOPE_PACKETIZER_PROFILE=(default|model23700|model54000|model137000|model159000|model163000)$")
+                            self.assertRegex(command[1], r"^HOPE_PACKETIZER_PROFILE=(default|model23700|model54000|model137000|model159000|model163000|model196000|model199000|model205000|model213000|model221000)$")
                             self.assertRegex(command[2], r"^HOPE_LIFECYCLE_MACHINE_ID=[0-9a-f]{32}$")
                             offset = 3
                         self.assertEqual(command[offset], helper)
@@ -155,7 +156,7 @@ class OperatorProfileTests(unittest.TestCase):
                         if profile == "mac":
                             self.assert_dispatched(command, mac_user, mac_helper)
                     self.assertCountEqual(actions, ["preflight-laptop", "prepare-laptop", "reconnect-laptop",
-                        "stop-capture-laptop", "collect", "record-control", "field-assets-laptop", "ball-model-laptop"])
+                        "stop-capture-laptop", "collect", "cancel-collect", "record-control", "field-assets-laptop", "ball-model-laptop"])
                     for argv in ssh_calls:
                         if argv[host_index] == "agi@10.42.10.12":
                             self.assertEqual(argv[host_index + 1], "/usr/local/libexec/hope-lifecycle")
@@ -178,7 +179,7 @@ class OperatorProfileTests(unittest.TestCase):
                     session_index = argv.index("model21800_20261018T050406Z")
                     self.assertEqual(argv[session_index + 6:session_index + 9], [mode, "DEFAULT", "new_20261015"])
                     if "reconnect-laptop" in argv:
-                        self.assertEqual(argv[session_index + 9:], ["none", "NONE", "3883", "mm", "v2", "false"])
+                        self.assertEqual(argv[session_index + 9:], ["none", "NONE", "3883", "mm", "v2", "false", "hope"])
 
     def test_kernel_mode_never_contacts_either_operator(self):
         namespace = backend_namespace({})

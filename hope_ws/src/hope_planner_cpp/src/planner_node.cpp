@@ -263,6 +263,20 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       declare_parameter<double>("batch_post_bounce_min_span_s", 0.0);
   estimator_config_.post_bounce_exclusion_s =
       declare_parameter<double>("batch_post_bounce_exclusion_s", 0.008);
+  estimator_config_.post_bounce_prior_enabled =
+      declare_parameter<bool>("batch_post_bounce_prior_enabled", false);
+  estimator_config_.post_bounce_prior_sigma_h =
+      declare_parameter<double>("batch_post_bounce_prior_sigma_h", 0.10);
+  estimator_config_.post_bounce_prior_sigma_v =
+      declare_parameter<double>("batch_post_bounce_prior_sigma_v", 0.065);
+  estimator_config_.post_bounce_prior_sample_sigma_m =
+      declare_parameter<double>("batch_post_bounce_prior_sample_sigma_m", 0.015);
+  estimator_config_.post_bounce_prior_min_pre_samples = static_cast<std::size_t>(std::max(
+      3, static_cast<int>(declare_parameter<int>("batch_post_bounce_prior_min_pre_samples", 8))));
+  estimator_config_.post_bounce_prior_min_post_samples = static_cast<std::size_t>(std::max(
+      1, static_cast<int>(declare_parameter<int>("batch_post_bounce_prior_min_post_samples", 4))));
+  estimator_config_.post_bounce_prior_min_post_span_s =
+      declare_parameter<double>("batch_post_bounce_prior_min_post_span_s", 0.035);
   estimator_config_.min_samples = static_cast<std::size_t>(std::max(
       6, static_cast<int>(declare_parameter<int>("batch_estimator_min_samples", 12))));
   estimator_config_.huber_delta_m =
@@ -1450,6 +1464,11 @@ void PlannerNode::solver_loop() noexcept {
         if (snapshot_available &&
             snapshot.sample_count > 0 && snapshot.latest_sample()) {
           estimator_->reset();
+          // Fit through the bounce when the yaml says so, or when the packetizer that
+          // sent this packet did (flight_packet.hpp): switched there, followed here.
+          estimator_->set_post_bounce_prior_enabled(
+              estimator_config_.post_bounce_prior_enabled ||
+              post_bounce_prior_requested(snapshot.segment_boundary_reason));
           spin_estimator_->reset();
           for (std::size_t i = 0; i < snapshot.sample_count; ++i) {
             estimator_->push(snapshot.samples[i]);

@@ -19,6 +19,14 @@ test('only a fresh complete applied report permits controls', () => {
   assert.equal(configRuntimeReady(decode(report({services:[]})),100,101),false);
   assert.equal(configRuntimeReady(decode(report({services:[{service:'coordinator',matches:false,expected_peers:'192.168.8.150',actual_peers:'192.168.8.194'}]})),100,101),false);
 });
+test('the laptop report tells which mocap system answers; an older helper reports nothing', () => {
+  const servers=(mocap_servers)=>decode(report({laptop:{matches:true,mocap_servers}})).mocapServers;
+  const row={motive:{ip:'10.0.0.1',answers:false},vrpn:{ip:'10.0.0.2',answers:true}};
+  assert.equal(JSON.stringify(servers(row)),JSON.stringify(row));
+  assert.equal(servers({motive:{ip:'10.0.0.1',answers:null},vrpn:{ip:'',answers:null}}).motive.answers,undefined);
+  assert.equal(servers(undefined),undefined);
+  assert.equal(servers({motive:{ip:'10.0.0.1'}}),undefined);
+});
 test('service success alone cannot acknowledge a new saved generation', () => {
   const request={revision:54,values:report().values};
   assert.equal(savedConfigObserved(decode(report()),request),false);
@@ -96,4 +104,48 @@ test('hduApplied needs the robot flag and every listed HDU service matching', ()
   assert.equal(decode(report({hdu_applied:true,services:[]})).hduApplied,false);
   assert.equal(decode(report({hdu_applied:true,services:[{service:'coordinator',matches:false,expected_peers:'a',actual_peers:'b'}]})).hduApplied,false);
   assert.equal(decode(report({hdu_applied:true,revision:0})).hduApplied,false);
+});
+
+test('world_frame is optional in the robot report and is only sent back to a robot that reports it', () => {
+  const old = decode(report());
+  assert.equal(old.values.world_frame, undefined);
+  const current = decode(report({values: {...report().values, world_frame: 'center_xpos'}}));
+  assert.equal(current.values.world_frame, 'center_xpos');
+  assert.equal(decode(report({values: {...report().values, world_frame: 7}})), undefined);
+  const draft = {...report().values, world_frame: ''};
+  assert.equal('world_frame' in configForSave(draft, old.values), false);
+  assert.equal(sameMocapBinding(draft, old.values), true);
+  assert.equal(configForSave({...draft, world_frame: 'hope'}, current.values).world_frame, 'hope');
+});
+test('changing the world frame is a new mocap binding and must be read back', () => {
+  const saved = {...report().values, mocap_source: 'vrpn', vrpn_world_frame_confirmed: 'true', world_frame: 'hope'};
+  assert.equal(configForSave({...saved}, saved).vrpn_world_frame_confirmed, 'true');
+  const changed = configForSave({...saved, world_frame: 'center_xneg'}, saved);
+  assert.equal(changed.vrpn_world_frame_confirmed, 'false');
+  assert.equal(changed.world_frame, 'center_xneg');
+  const request = {revision: 54, values: {...report().values, world_frame: 'center_xneg'}};
+  assert.equal(savedConfigObserved(decode(report({revision: 55, values: {...report().values, world_frame: 'hope'}})), request), false);
+  assert.equal(savedConfigObserved(decode(report({revision: 55, values: request.values})), request), true);
+});
+
+test('the table-centre layout follows where the robot stands', () => {
+  const { centerFrameFromPosition } = loadSource('configRuntime');
+  // Stream positions of a robot 0.53 m behind an end and 0.18 m off the centre line, on each stream axis side.
+  const stands = { center_xneg: [-1.9, 0.18], center_ypos: [-0.18, 1.9], center_xpos: [1.9, -0.18], center_yneg: [0.18, -1.9] };
+  const turns = { center_xneg: [1, 0], center_ypos: [0, 1], center_xpos: [-1, 0], center_yneg: [0, -1] };
+  const seen = (frame, [sx, sy]) => { const [c, s] = turns[frame]; return [c * sx - s * sy + 1.37, s * sx + c * sy - 0.7625]; };
+  const opposite = { center_xneg: 'center_xpos', center_xpos: 'center_xneg', center_ypos: 'center_yneg', center_yneg: 'center_ypos' };
+  for (const [truth, stream] of Object.entries(stands)) {
+    for (const saved of Object.keys(stands)) {
+      const [x, y] = seen(saved, stream);
+      // P1 is brought to x < 0; P2 is left at x > 2.74 for the receiver to turn.
+      assert.equal(centerFrameFromPosition('P1', saved, x, y), truth);
+      assert.equal(centerFrameFromPosition('P2', saved, x, y), opposite[truth]);
+    }
+  }
+  // Beside the table, over it, diagonal to it, or without a centre layout nothing fits.
+  assert.equal(centerFrameFromPosition('P1', 'center_xneg', 1.37, -0.7625), undefined);
+  assert.equal(centerFrameFromPosition('P1', 'center_xneg', 1.37 + 1.9, -0.7625 + 1.9), undefined);
+  assert.equal(centerFrameFromPosition('P1', 'hope', -0.53, -0.9), undefined);
+  assert.equal(centerFrameFromPosition('P1', 'center_xneg', NaN, 0), undefined);
 });

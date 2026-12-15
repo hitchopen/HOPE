@@ -1,3 +1,4 @@
+import type { MocapServers } from "./configRuntime";
 import { Translator, defaultTranslator } from "./i18n";
 
 export type MocapRecovery = {
@@ -9,7 +10,7 @@ export type MocapRecovery = {
   blocked_reason: string;
   /** Why an operator reconnect is refused now ("" = allowed). Absent on older robots. */
   manual_blocked_reason?: string;
-  /** Stable code for manual_blocked_reason: RUNNING, TELEMETRY, BUSY, STOPPING, CONFIG, NONE, OTHER or "". */
+  /** Stable code for manual_blocked_reason: RUNNING, STARTING, TELEMETRY, BUSY, STOPPING, CONFIG, NONE, OTHER or "". */
   manual_blocked_code?: string;
   error: string;
 };
@@ -29,7 +30,35 @@ export type MocapConnectionInput = {
   requesting: boolean;
   /** Time calibration owns the hardware interlock (the robot would refuse the reconnect). */
   calibrating: boolean;
+  /** A session is starting, running or stopping: the receiver restarts underneath it. */
+  inSession?: boolean;
+  /** Mocap system is None: what "Connect mocap" connects (pickMocap), with its display name. */
+  connect?: MocapPick & { name: string };
+  /** Mocap system is None, nothing was used before and nothing answers; the ChingMu address may be missing. */
+  silent?: "silent" | "noVrpnIp";
 };
+
+export type MocapPick = { source: "motive" | "vrpn"; ip: string; /** Found now, not remembered. */ found: boolean };
+
+/**
+ * OptiTrack or ChingMu, while the mocap system is None (operator rule 2026-12-12): the one used last, at once.
+ * Only without a last one, the one that is switched on.
+ */
+export function pickMocap(saved: { motive_ip: string; vrpn_ip: string }, last: string | null | undefined,
+  servers: MocapServers | undefined): MocapPick | undefined {
+  if (last === "motive" && saved.motive_ip !== "") { return { source: last, ip: saved.motive_ip, found: false }; }
+  if (last === "vrpn" && saved.vrpn_ip !== "") { return { source: last, ip: saved.vrpn_ip, found: false }; }
+  const on = (["motive", "vrpn"] as const).find((source) => servers?.[source].answers === true);
+  return servers != undefined && on != undefined ? { source: on, ip: servers[on].ip, found: true } : undefined;
+}
+
+/**
+ * Runner modes that steer by mocap. Reconnecting while poses are live drops them for a few seconds and
+ * the Runner falls back to its protective PD stand, so the Console asks for a second click there.
+ */
+export function reconnectNeedsConfirm(runnerMode: string | undefined, anyTracked: boolean): boolean {
+  return anyTracked && ["MOTION", "SERVE", "DOCK"].includes(runnerMode ?? "");
+}
 
 export type MocapConnectionView = {
   tone: "ok" | "warn" | "bad" | "idle" | "busy";
@@ -40,7 +69,7 @@ export type MocapConnectionView = {
 };
 
 const MANUAL_BLOCK_KEYS = {
-  RUNNING: "mocapConnection.blockRunning", TELEMETRY: "mocapConnection.blockTelemetry",
+  RUNNING: "mocapConnection.blockRunning", STARTING: "mocapConnection.blockStarting", TELEMETRY: "mocapConnection.blockTelemetry",
   BUSY: "mocapConnection.blockBusy", STOPPING: "mocapConnection.blockStopping",
   CONFIG: "mocapConnection.blockConfig", NONE: "mocapConnection.blockNone",
 } as const;
@@ -70,9 +99,17 @@ export function mocapConnectionView(input: MocapConnectionInput, t: Translator =
   }
   const canReconnect = !reconnecting && recovery?.manual_allowed === true && blockedTitle == undefined;
   const buttonTitle = reconnecting ? t("mocapRecovery.reconnecting")
-    : blockedTitle ?? t("mocapConnection.buttonHint", { target });
+    : blockedTitle ?? t(input.inSession === true ? "mocapConnection.buttonHintSession" : "mocapConnection.buttonHint", { target });
   if (source === "none") {
-    return { tone: "idle", text: t("mocapConnection.none"), canReconnect: false, buttonTitle: t("mocapConnection.blockNone") };
+    const { connect, silent } = input;
+    const silentText = silent && t(silent === "noVrpnIp" ? "mocapConnection.noneSilentNoVrpnIp" : "mocapConnection.noneSilent");
+    return { tone: "idle",
+      text: connect?.found === true ? t("mocapConnection.noneFound", connect) : connect == undefined && silentText || t("mocapConnection.none"),
+      canReconnect: connect != undefined && input.inSession !== true && !calibrating && !requesting,
+      buttonTitle: connect == undefined ? t("mocapConnection.blockNone")
+        : calibrating ? t("mocapConnection.blockCalibrating")
+          : input.inSession === true ? t("mocapConnection.connectStopFirst")
+            : t(connect.source === "vrpn" ? "mocapConnection.connectHintVrpn" : "mocapConnection.connectHint", connect) };
   }
   if (reconnecting) {
     return { tone: "busy", text: t("mocapRecovery.reconnecting"), canReconnect: false, buttonTitle };

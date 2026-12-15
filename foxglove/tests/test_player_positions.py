@@ -69,7 +69,7 @@ def test_actual_start_checks_once_before_backend_and_offline_kernel_is_preserved
         _field=SimpleNamespace(status=lambda: {'mode': mode}, recorder=Mock(),
                                runner_selection=Mock(return_value=(mode, 'DEFAULT'))),
         _backend=Mock(), _on_event=Mock(), _wait_for_authoritative_runner=Mock(),
-        _hardware_operation_lock=None, get_logger=Mock(return_value=Mock()))
+        _hardware_operation_lock=None, _log_collector=Mock(), get_logger=Mock(return_value=Mock()))
     # Losing/moving the player after admission never reruns the position gate.
     node._backend.start.side_effect = lambda *a, **kw: tracker._samples.clear()
     module.HopeLifecycleSupervisor._run_start(node, SimpleNamespace(table_side=side), 'test')

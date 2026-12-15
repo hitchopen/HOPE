@@ -1,5 +1,6 @@
 import sys
 import threading
+from contextlib import nullcontext
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +74,8 @@ class Harness(MocapRecoveryMixin):
         self._state = "STOPPED"
         self._stopping = self._closed = self._busy = self._field_busy = False
         self._hardware_operation_lock = None
+        self._start_owns_receiver = False
+        self._session_id, self._session_mode = "model21800_20261212T213906Z", "OPTITRACK"
         self._config = LifecycleConfig(mocap_source="vrpn", revision=56)
         self._mocap_policy = RecoveryPolicy()
         self._mocap_recovery_active = False
@@ -80,6 +83,7 @@ class Harness(MocapRecoveryMixin):
         self._mocap_runner_flags = {key: (False, time.monotonic()) for key in ("alive", "command_publishing")}
         self._field_pool = DeferredPool()
         self._backend = Mock()
+        self._field = Mock(changing=nullcontext)
         self._refresh_field = Mock()
         self._logger = Mock()
         self._player_positions = Mock(status=Mock(return_value={"players_x_m": {}, "P1": False, "P2": False}))
@@ -96,19 +100,64 @@ def node(monkeypatch):
     monkeypatch.setattr(recovery, "require_receiver_recovery", lambda config: None)
     monkeypatch.setattr(recovery, "try_acquire_hardware_operation_lock",
                         lambda: h.hardware_lock if h.hardware_lock.acquire(False) else None)
-    monkeypatch.setattr(recovery, "release_hardware_operation_lock", lambda lock: lock.release())
+    monkeypatch.setattr(recovery, "release_hardware_operation_lock", lambda lock: lock and lock.release())
     return h
 
 
 @pytest.mark.parametrize("state", ["STARTING", "RUNNING", "FAILED", "KILLING", "CONFIG_ERROR"])
-def test_manual_and_auto_never_reconnect_nonstopped_robot(node, state):
+def test_auto_never_reconnects_nonstopped_robot(node, state):
     node._state = state
     node._mocap_policy.missing_since = time.monotonic() - 100
     node._watch_mocap()
     with pytest.raises(ValueError):
-        node._request_mocap_reconnect(automatic=False)
+        node._request_mocap_reconnect(automatic=True)
     assert not node._field_pool.calls
     node._backend.reconnect_mocap.assert_not_called()
+
+
+@pytest.mark.parametrize("state,busy", [("STARTING", True), ("RUNNING", False), ("KILLING", True), ("FAILED", False)])
+@pytest.mark.parametrize("mode", ["OPTITRACK", "KERNEL"])
+def test_operator_reconnect_during_a_session_keeps_its_identity(node, state, busy, mode):
+    # The lifecycle owns the interlock and the Runner is alive: neither blocks the operator.
+    node._state, node._busy, node._session_mode = state, busy, mode
+    owned = node._hardware_operation_lock = object()
+    node._mocap_runner_flags = {key: (True, time.monotonic()) for key in ("alive", "command_publishing")}
+    assert node._mocap_recovery_status()["manual_allowed"]
+    assert node._request_mocap_reconnect(automatic=False)["state"] == "RECONNECTING"
+    assert node._field_busy and not node.hardware_lock.locked()
+    node._field_pool.run()
+    node._backend.reconnect_mocap.assert_called_once_with(node._config, node._session_id, mode)
+    assert node._hardware_operation_lock is owned and not node._field_busy
+    assert not node._mocap_policy.error
+
+
+def test_session_reconnect_survives_start_and_stop_completing_meanwhile(node):
+    for before, after in (("STARTING", "RUNNING"), ("KILLING", "STOPPED")):
+        node._state, node._hardware_operation_lock = before, object()
+        node._mocap_policy.manual_next_attempt = 0
+        node._request_mocap_reconnect(automatic=False)
+        node._state = after
+        node._field_pool.run()
+        assert not node._mocap_policy.error
+    assert node._backend.reconnect_mocap.call_count == 2
+
+
+def test_reconnect_waits_only_while_start_restarts_the_receiver_itself(node):
+    node._state, node._busy, node._start_owns_receiver = "STARTING", True, True
+    assert node._mocap_recovery_status()["manual_blocked_code"] == "STARTING"
+    with pytest.raises(ValueError, match="START is restarting"):
+        node._request_mocap_reconnect(automatic=False)
+    event = lambda state, reason: SimpleNamespace(step="HAL", state=state, reason=reason)
+    LifecycleModule._on_event(node, event("COMPLETE", "HAL_STOPPED"))  # cleanup of the previous session
+    assert node._start_owns_receiver
+    LifecycleModule._on_event(node, event("STARTING", "REQUESTED"))
+    assert node._mocap_recovery_status()["manual_allowed"]
+
+
+def test_stop_is_accepted_during_a_session_reconnect(node):
+    node._state, node._hardware_operation_lock, node._pool, node._run_kill = "RUNNING", object(), Mock(), Mock()
+    node._request_mocap_reconnect(automatic=False)
+    assert LifecycleModule._kill_all_and_collect(node, None, SimpleNamespace()).success
 
 
 @pytest.mark.parametrize("key", ["alive", "command_publishing"])
@@ -276,11 +325,11 @@ def test_manual_reconnect_is_not_held_by_the_automatic_back_off(node):
 
 
 @pytest.mark.parametrize("setup,code", [
-    (lambda n: setattr(n, "_state", "RUNNING"), "RUNNING"),
+    (lambda n: setattr(n, "_state", "CONFIG_ERROR"), "RUNNING"),
     (lambda n: n._mocap_runner_flags.update(alive=(True, time.monotonic())), "TELEMETRY"),
     (lambda n: setattr(n, "_hardware_operation_lock", object()), "BUSY"),
     (lambda n: setattr(n, "_field_busy", True), "BUSY"),
-    (lambda n: setattr(n, "_state", "FAILED"), "RUNNING"),
+    (lambda n: (setattr(n, "_state", "STARTING"), setattr(n, "_busy", True), setattr(n, "_start_owns_receiver", True)), "STARTING"),
     (lambda n: setattr(n, "_config", LifecycleConfig(mocap_source="vrpn", revision=0)), "CONFIG")])
 def test_every_manual_refusal_has_a_stable_code(node, setup, code):
     setup(node)

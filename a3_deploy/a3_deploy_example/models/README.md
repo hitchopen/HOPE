@@ -14,6 +14,12 @@ For native packaging of FT89, pass
 `--policy-dir a3_deploy/a3_deploy_example/models/foxglove_policies/model159000/ft89_159000/policy`
 as an absolute path when invoking the example packager.
 
+The Console's "Body tilt" row (policy roll / pitch from the pelvis IMU instead of the mocap) appears only for a
+model whose installed launcher supports it: `run_a3_pingpong.sh` exports `HOPE_BASE_TILT_FROM_IMU=1` when the file
+`base_tilt_from_imu` next to it contains `1`, and the Runner then takes roll and pitch from the IMU and heading and
+position from the mocap. A launcher that does not read that file always uses the mocap and the row stays hidden; the
+FT48 137000, FT89 159000 and FT128 163000 launchers are of this kind.
+
 For reproducing experiments with retired actors, use the repository tree at
 `27dedcd580f0b84043b8d617949e5be5424018f6`. This revision also contains the
 21800 Gate3 bundle and the 14600 training baseline.

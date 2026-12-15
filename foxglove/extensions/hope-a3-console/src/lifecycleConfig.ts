@@ -11,3 +11,10 @@ export function mergeConfirmedConfig<T extends Record<string, string>>(
   }
   return next;
 }
+
+/** Fields whose draft differs from the saved value; a field the robot does not report counts as its default. */
+export function changedConfigFields<T extends Record<string, string>>(
+  draft: T, confirmed: Partial<T>, defaults: T,
+): (keyof T)[] {
+  return (Object.keys(defaults) as (keyof T)[]).filter((name) => draft[name] !== (confirmed[name] ?? defaults[name]));
+}

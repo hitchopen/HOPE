@@ -202,3 +202,25 @@ def test_policy_catalog_reports_only_declared_digests(tmp_path):
     path.write_text(json.dumps({'version': 1, 'models': {
         'model23700': {'policy_sha256': '1' * 64}, 'model400': {}, 'bad': None}}))
     assert m.policy_catalog_digests(path) == {'model23700': '1' * 64}
+
+
+def test_laptop_receipt_must_carry_the_selected_world_frame(config):
+    def result(receipt):
+        return {'receipt': receipt, 'display_active': True,
+                'processes': [{'pid': 1, 'kind': 'display', 'matches': True}]}
+    receipt = {'HOPE_LIFECYCLE_HDU_IP': config.hdu_wifi_ip, 'HOPE_LIFECYCLE_TABLE_SIDE': config.table_side,
+               'HOPE_LIFECYCLE_LAPTOP_IP': config.laptop_wifi_ip, 'HOPE_LIFECYCLE_MDU_IP': config.mdu_internal_ip,
+               'HOPE_LIFECYCLE_MOCAP_SOURCE': 'none', 'HOPE_LIFECYCLE_PANTS_PROFILE': 'v2',
+               'HOPE_LIFECYCLE_VRPN_IP': '', 'HOPE_LIFECYCLE_VRPN_PORT': '3883',
+               'HOPE_LIFECYCLE_VRPN_UNITS': 'mm', 'HOPE_LIFECYCLE_MOTIVE_IP': '',
+               'HOPE_VRPN_WORLD_FRAME_CONFIRMED': 'false'}
+    # A Laptop helper that predates the selection wrote no value: it started the hope world.
+    assert m.laptop_matches(config, result(receipt))['matches']
+    assert m.laptop_matches(config, result({**receipt, 'HOPE_LIFECYCLE_WORLD_FRAME': 'hope'}))['matches']
+    centre = replace(config, world_frame='center_xpos')
+    for stale in (receipt, {**receipt, 'HOPE_LIFECYCLE_WORLD_FRAME': 'hope'},
+                  {**receipt, 'HOPE_LIFECYCLE_WORLD_FRAME': 'center_xneg'}):
+        status = m.laptop_matches(centre, result(stale))
+        assert not status['matches']
+        assert status['mismatches']['HOPE_LIFECYCLE_WORLD_FRAME']['expected'] == 'center_xpos'
+    assert m.laptop_matches(centre, result({**receipt, 'HOPE_LIFECYCLE_WORLD_FRAME': 'center_xpos'}))['matches']

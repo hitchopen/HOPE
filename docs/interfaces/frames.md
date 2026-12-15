@@ -43,10 +43,62 @@ frame contract, not a tunable.
 
 ## Mocap frame and calibrated transforms
 
+In Motive our robot's rigid body is named after the robot, `UCB_A3` (launch
+argument `robot_body_name`, env `HOPE_ROBOT_BODY_NAME` for the managed
+receiver). P1 / P2 is a table end, not a body name: the driver renames
+`UCB_A3` to the canonical body of the selected end (`UCB_P1` or `UCB_P2`, the
+names every downstream topic, TF frame and robot-side check still uses), and
+the relays apply that end's coordinate transform. A body that is still named
+exactly `UCB_P1` / `UCB_P2` keeps working. The VRPN relay accepts a tracker
+called `robot_object` (default `UCB_A3`) the same way.
+
 HOPE bringup canonicalizes robot names to `UCB_P1` and `UCB_P2`. The driver
 applies `motive_to_world` once to published world poses and live points; local
 ModelDef coordinates remain in the rigid-body frame. P2's table-side transform
 is applied downstream.
+
+### Selectable source frame (`world_frame`)
+
+The lifecycle config field `world_frame` (Console: 本场设置 → 坐标系) says
+which frame the mocap stream itself is expressed in. Everything downstream of
+the Laptop mocap bridge (Planner, policy, HDU) always sees the canonical HOPE
+frame above; only the source transform changes.
+
+| `world_frame` | Stream origin | Our robot stands on | Yaw applied | Translation applied |
+| --- | --- | --- | --- | --- |
+| `hope` (default) | our near-left table-surface corner | — | `motive_to_world` from `hope_world_frame.yaml` | same |
+| `center_xneg` | table-surface centre (HITTER origin) | stream −X side | 0° | (L/2, −W/2, 0) |
+| `center_ypos` | table-surface centre | stream +Y side | +90° | (L/2, −W/2, 0) |
+| `center_xpos` | table-surface centre | stream +X side | 180° | (L/2, −W/2, 0) |
+| `center_yneg` | table-surface centre | stream −Y side | −90° | (L/2, −W/2, 0) |
+
+The Console offers only `hope` and the table centre, and for the table centre
+starts from `center_xneg` (X along the table). P1 / P2 then works the same way
+in both frames (+X leaves P1): P1 stands at the origin / −X end and P2 at the
+far / +X end. With Motive the managed receiver is launched with `table_side`
+set to the selection, so for P2 the relays turn every relayed robot and ball
+pose half a turn about the table centre (`table_side_transform.py`); with VRPN
+the relay latches the physical end from the live pose instead.
+
+A venue's table-centre stream need not have X along the table (the lab stream
+of 2026-12-11 has Y along it, our robot on +Y). When the Motive check finds
+the selected body away from its end line and its position fits exactly one
+other `center_*` layout, the Console offers 「按实测位置校正朝向」, which
+selects that layout (`centerFrameFromPosition` in `configRuntime.ts`); it is
+saved on Confirm like any other choice.
+
+`canonical = Rz(yaw) · p_stream + t`, with L = 2.74 m and W = 1.525 m, so the
+table centre lands at canonical (1.37, −0.7625, 0) and our robot at x < 0. The
+centre frames assume a Z-up stream whose origin lies on the table surface.
+With Motive the driver applies the selected yaw/translation in place of
+`motive_to_world`; with VRPN the relay applies it before the pants/table-side
+contract. The selection reaches the launch files through
+`HOPE_LIFECYCLE_WORLD_FRAME` in the Laptop receipt (absent = `hope`); the
+implementation is `hope_bringup/scripts/world_frame_selection.py`.
+
+With Motive the Console checks the selected body against its own end line in
+the unrotated table frame (P1: x < 0, P2: x > 2.74 m) and shows a red warning
+under the selector otherwise. Do not start in that state.
 
 Default `motive_live` localization assumes the imported body already has the
 pelvis origin and axes, so its nominal local correction is identity. It does

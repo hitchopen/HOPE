@@ -119,7 +119,7 @@ audit_stopped_policy() {
 }
 
 parse_common() {
-  [[ "$#" == 6 || "$#" == 8 || "$#" == 9 || "$#" == 14 || "$#" == 15 ]] || return 1
+  [[ "$#" == 6 || "$#" == 8 || "$#" == 9 || "$#" == 14 || "$#" == 15 || "$#" == 16 ]] || return 1
   SESSION_ID="$1"
   LAPTOP_WIFI_IP="$2"
   HDU_WIFI_IP="$3"
@@ -139,6 +139,12 @@ parse_common() {
   for confirmed in "$HOPE_VRPN_WORLD_FRAME_CONFIRMED"; do
     [[ "$confirmed" == true || "$confirmed" == false ]] || return 1
   done
+  # Layout of the venue mocap world (world_frame_selection.py); older callers mean hope.
+  WORLD_FRAME="${16:-hope}"
+  case "$WORLD_FRAME" in
+    hope|center_xneg|center_xpos|center_yneg|center_ypos) ;;
+    *) return 1 ;;
+  esac
   [[ "$MOCAP_SOURCE" == none || "$MOCAP_SOURCE" == motive || "$MOCAP_SOURCE" == vrpn ]] || return 1
   [[ "$VRPN_IP" == NONE ]] || valid_ipv4 "$VRPN_IP" motive || return 1
   [[ "$VRPN_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( VRPN_PORT <= 65535 )) || return 1
@@ -534,7 +540,11 @@ prepare_laptop() {
   cd "$HOPE_ROOT"
   mkdir -p "real_logs/$SESSION_ID/laptop"
   mkdir -p calibration
-  # TABLE_SIDE is the legacy field name for pants identity; world stays canonical.
+  # Motive: P1 stands at the origin end; P2 stands at the far end, so its receiver turns every
+  # relayed pose half a turn about the table centre. VRPN latches the end from the live pose.
+  if [[ "$MOCAP_SOURCE" == motive && "$TABLE_SIDE" == P2 ]]; then
+    world_transform=rotate_z_pi_about_table_center
+  fi
   printf '%s\n' "$SESSION_ID" > real_logs/.active_session_id
   {
     printf 'session_id=%s\n' "$SESSION_ID"
@@ -1032,6 +1042,8 @@ refresh_laptop_display() {
   local peer
   peer="$(grep -E '^HOPE_LIFECYCLE_(HDU_IP|LAPTOP_IP|ROOT)=' "$runtime_env" 2>/dev/null | sort)"
   local -a units=(hope-live-scene.service hope-xbox-input.service)
+  # A receiver reconnect during a Kernel session must not interrupt Xbox control.
+  [[ "${FIELD_MODE:-}" != KERNEL ]] || units=(hope-live-scene.service)
   # Foxglove is connected to the Host bridge: restarting it on every START
   # drops the Console connection (flicker, stale state, lost clicks). It only
   # depends on the robot peer and code root, so restart it only when they change.
@@ -1070,6 +1082,7 @@ write_laptop_runtime() {
     printf 'HOPE_LIFECYCLE_VRPN_UNITS=%q\n' "$VRPN_UNITS"
     printf 'HOPE_LIFECYCLE_PANTS_PROFILE=%q\n' "$PANTS_PROFILE"
     printf 'HOPE_VRPN_WORLD_FRAME_CONFIRMED=%q\n' "${HOPE_VRPN_WORLD_FRAME_CONFIRMED:-false}"
+    printf 'HOPE_LIFECYCLE_WORLD_FRAME=%q\n' "${WORLD_FRAME:-hope}"
   } > "$runtime_env_tmp"
   mv -f -- "$runtime_env_tmp" "$runtime_env"
 }
@@ -1077,8 +1090,12 @@ write_laptop_runtime() {
 run_laptop() {
   require_user "$LAPTOP_USER" OPTITRACK
   validate_laptop_mocap
+  local runtime_env="$HOME/.config/hope-foxglove/laptop-runtime.env" previous
+  previous="$(cat "$runtime_env" 2>/dev/null || true)"
   write_laptop_runtime
-  refresh_laptop_display
+  # Reconnecting within the running session rewrites the same receipt: leave the display and
+  # the Xbox input (robot control) running.
+  [[ "$previous" == "$(cat "$runtime_env")" ]] || refresh_laptop_display
   case "${HOPE_LAPTOP_RUNTIME:-distrobox}" in
     direct) exec "$HOPE_ROOT/foxglove/helpers/hope-laptop-container-runtime" ;;
     distrobox) exec /usr/bin/distrobox enter hope -- \
@@ -1218,7 +1235,7 @@ start_laptop() {
     "$SESSION_ID" "$LAPTOP_WIFI_IP" "$HDU_WIFI_IP" \
     "$MDU_INTERNAL_IP" "$MOTIVE_IP" "$TABLE_SIDE" "$FIELD_MODE" "$SERVE_CSV_SHA" "$GRIPPER_PROFILE" \
     "$MOCAP_SOURCE" "$VRPN_IP" "$VRPN_PORT" "$VRPN_UNITS" "$PANTS_PROFILE" \
-    "$HOPE_VRPN_WORLD_FRAME_CONFIRMED" || \
+    "$HOPE_VRPN_WORLD_FRAME_CONFIRMED" "$WORLD_FRAME" || \
     die OPTITRACK ALREADY_RUNNING
   sleep 2
   tmux_exists "$LAPTOP_SESSION" || die OPTITRACK START_FAILED
@@ -1923,7 +1940,13 @@ collect_logs() {
   mkdir -p "$root/hdu" "$root/mdu"
   local collect_lock
   exec {collect_lock}>"$root/.collect.lock"
-  flock -x "$collect_lock"
+  # A previous copy whose controller went away may still be finishing; the caller retries later.
+  flock -w 20 "$collect_lock" || die COLLECT ALREADY_RUNNING
+  printf '%s\n' "$$" > "$root/.collect.pid"
+  # A dead WiFi link must end the copy instead of hanging it, and an interrupted multi-GB file
+  # continues where it stopped (cancel-collect makes room for START).
+  local link="-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
+  local -a copy=(rsync -az --timeout=120 --partial-dir=.rsync-partial)
 
   # A managed-stack preflight rejection can require STOP recovery before the
   # new session reaches prepare-{laptop,hdu,mdu}. In that case the remote log
@@ -1945,7 +1968,7 @@ collect_logs() {
   case "$check_rc" in
     0)
       hdu_present=1
-      rsync -az "$ROBOT_USER@$HDU_WIFI_IP:$hdu_remote/" "$root/hdu/"
+      "${copy[@]}" -e "ssh $link" "$ROBOT_USER@$HDU_WIFI_IP:$hdu_remote/" "$root/hdu/"
       ;;
     1) ;;
     255) die COLLECT HDU_UNREACHABLE ;;
@@ -1968,7 +1991,7 @@ collect_logs() {
   case "$check_rc" in
     0)
       mdu_present=1
-      rsync -az -e "ssh -J $ROBOT_USER@$HDU_WIFI_IP" \
+      "${copy[@]}" -e "ssh $link -J $ROBOT_USER@$HDU_WIFI_IP" \
         "$ROBOT_USER@$MDU_INTERNAL_IP:$mdu_remote/" "$root/mdu/"
       ;;
     1) ;;
@@ -2006,6 +2029,33 @@ collect_logs() {
   esac
 }
 
+cancel_collect() {
+  # Interrupt this session's copy so START gets the WiFi; the next collect continues it.
+  require_user "$LAPTOP_USER" COLLECT
+  local root="$HOPE_ROOT/real_logs/$SESSION_ID" pid signal wait_s cancel_lock
+  local -a tree=() next=()
+  if [[ ! -e "$root/.collect.lock" ]]; then emit COLLECT COMPLETE NOT_RUNNING; return; fi
+  exec {cancel_lock}<"$root/.collect.lock"
+  if flock -n "$cancel_lock"; then emit COLLECT COMPLETE NOT_RUNNING; return; fi
+  pid="$(cat "$root/.collect.pid" 2>/dev/null || true)"
+  # The pid file can outlive its process: only this session's own collect is ever signalled.
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
+      tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF "hope-lifecycle collect $SESSION_ID "; then
+    next=("$pid")
+    while (( ${#next[@]} )); do
+      tree+=("${next[@]}")
+      mapfile -t next < <(pgrep -P "$(IFS=,; printf '%s' "${next[*]}")" || true)
+    done
+  fi
+  for signal in TERM KILL; do
+    if (( ${#tree[@]} )); then kill -s "$signal" "${tree[@]}" 2>/dev/null || true; fi
+    wait_s=3
+    [[ "$signal" != KILL ]] || wait_s=2
+    if flock -w "$wait_s" "$cancel_lock"; then emit COLLECT COMPLETE INTERRUPTED; return; fi
+  done
+  die COLLECT STILL_RUNNING
+}
+
 main() {
   [[ "$#" -ge 1 ]] || exit 64
   local action="$1"
@@ -2017,9 +2067,13 @@ main() {
       ;;
     ball-model-hdu)
       require_user "$ROBOT_USER" BALL_MODEL
-      set +u
-      source /opt/ros/jazzy/setup.bash
-      set -u
+      # The operations service already runs inside this ROS environment;
+      # sourcing it again costs about a second of every Console refresh.
+      if [[ "${ROS_DISTRO:-}" != jazzy || ":${PYTHONPATH:-}" != *":/opt/ros/jazzy/"* ]]; then
+        set +u
+        source /opt/ros/jazzy/setup.bash
+        set -u
+      fi
       exec python3 /usr/local/bin/hope_ball_models.py --role hdu \
         --config-dir "$HDU_WS/src/hope_planner_cpp/config"
       ;;
@@ -2115,6 +2169,7 @@ main() {
     stop-laptop) stop_laptop ;;
     stop-capture-laptop) stop_laptop_capture ;;
     collect) collect_logs ;;
+    cancel-collect) cancel_collect ;;
     _run-laptop) run_laptop ;;
     _run-base) run_base ;;
     _run-transport-gateway) run_transport_gateway ;;

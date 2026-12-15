@@ -1,7 +1,9 @@
-"""Bounded receiver recovery while the managed robot is stopped.
+"""Bounded mocap receiver recovery.
 
-Recovery restores receiver diagnostics; player visibility does not gate PASSIVE START.
-The shared hardware interlock excludes START, clock calibration and recovery.
+Automatic recovery runs only while the managed robot is stopped, under the shared hardware
+interlock that excludes START and clock calibration. The operator may also reconnect during a
+session: the receiver restarts with the running session's identity, the Runner treats the gap
+as ordinary mocap loss (protective PD stand when it needs mocap), and STOP stays available.
 """
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -20,12 +22,17 @@ MANUAL_COOLDOWN_S = 10.0
 _MANUAL_BLOCK_CODES = {
     "Operations owner is stopping": "STOPPING",
     "Stop the managed lifecycle before reconnecting mocap": "RUNNING",
+    "START is restarting the mocap receiver itself": "STARTING",
     "Another lifecycle or configuration operation is in progress": "BUSY",
     "A hardware operation owns the interlock": "BUSY",
     "Save the configuration first": "CONFIG",
     "Mocap system is None; select Motive or VRPN and confirm first": "NONE",
     "Waiting for fresh Runner stopped telemetry": "TELEMETRY",
 }
+
+
+# The lifecycle itself holds the hardware interlock in these states.
+SESSION_STATES = {"STARTING", "RUNNING", "KILLING", "FAILED"}
 
 
 @dataclass
@@ -110,11 +117,14 @@ class MocapRecoveryMixin:
         """
         if self._stopping or self._closed:
             return "Operations owner is stopping"
-        if self._busy or self._field_busy:
+        in_session = manual and self._state in SESSION_STATES
+        if self._field_busy or (self._busy and not in_session):
             return "Another lifecycle or configuration operation is in progress"
-        if self._state != "STOPPED":
+        if in_session and self._busy and self._start_owns_receiver:
+            return "START is restarting the mocap receiver itself"
+        if self._state != "STOPPED" and not in_session:
             return "Stop the managed lifecycle before reconnecting mocap"
-        if self._hardware_operation_lock is not None:
+        if self._hardware_operation_lock is not None and not in_session:
             return "A hardware operation owns the interlock"
         if self._config.revision < 1:
             return "Save the configuration first"
@@ -122,6 +132,8 @@ class MocapRecoveryMixin:
             return "Mocap system is None; select Motive or VRPN and confirm first"
         if self._config.mocap_source not in ({"vrpn", "motive"} if manual else {"vrpn"}):
             return "Save the VRPN configuration first"
+        if in_session:
+            return ""
         for name in ("alive", "command_publishing"):
             value, received = self._mocap_runner_flags.get(name, (None, -math.inf))
             if value is not False or not 0 <= now - received <= 1.5:
@@ -181,15 +193,19 @@ class MocapRecoveryMixin:
             # The config object and selected receiver owner cannot change while
             # field_busy is held. The helper also checks laptop ownership.
             require_receiver_recovery(self._config)
-            operation_lock = try_acquire_hardware_operation_lock()
-            if operation_lock is None:
-                raise ValueError("Another lifecycle or clock operation owns the interlock")
+            # During a session the lifecycle owns the interlock. field_busy refuses START and
+            # configuration changes until the receiver is back; STOP never waits for it.
+            in_session = self._state in SESSION_STATES
+            if not in_session:
+                operation_lock = try_acquire_hardware_operation_lock()
+                if operation_lock is None:
+                    raise ValueError("Another lifecycle or clock operation owns the interlock")
             self._field_busy = True
             self._mocap_recovery_active = True
             self._mocap_policy.begin(now, manual=not automatic)
             config = self._config
             try:
-                self._field_pool.submit(self._run_mocap_reconnect, config, operation_lock, automatic)
+                self._field_pool.submit(self._run_mocap_reconnect, config, operation_lock, automatic, in_session)
             except Exception as exc:
                 self._field_busy = False
                 self._mocap_recovery_active = False
@@ -198,21 +214,29 @@ class MocapRecoveryMixin:
                 raise ValueError("Recovery worker unavailable") from exc
         return {"state": "RECONNECTING", "automatic": automatic}
 
-    def _run_mocap_reconnect(self, config, operation_lock, automatic):
+    def _run_mocap_reconnect(self, config, operation_lock, automatic, in_session=False):
         error = ""
+        session = ()
         try:
             # Recheck fresh telemetry after waiting behind any field worker.
             with self._lock:
                 now = time.monotonic()
-                if self._stopping or self._closed or self._state != "STOPPED" or self._busy or self._config is not config:
+                if self._stopping or self._closed or self._config is not config:
                     raise ValueError("State changed before mocap reconnect")
-                for name in ("alive", "command_publishing"):
-                    value, received = self._mocap_runner_flags.get(name, (None, -math.inf))
-                    if value is not False or not 0 <= now - received <= 1.5:
-                        raise ValueError("Runner stopped telemetry changed before reconnect")
+                if in_session:
+                    # Also right when STOP completed meanwhile: the receiver already carries this id.
+                    session = (self._session_id, self._session_mode)
+                else:
+                    if self._state != "STOPPED" or self._busy:
+                        raise ValueError("State changed before mocap reconnect")
+                    for name in ("alive", "command_publishing"):
+                        value, received = self._mocap_runner_flags.get(name, (None, -math.inf))
+                        if value is not False or not 0 <= now - received <= 1.5:
+                            raise ValueError("Runner stopped telemetry changed before reconnect")
             if automatic and self._mocap_positions(time.monotonic()).get("players_x_m"):
                 return  # The stream recovered while the worker was queued.
-            self._backend.reconnect_mocap(config)
+            with self._field.changing():
+                self._backend.reconnect_mocap(config, *session)
         except Exception as exc:
             error = str(exc)[:400] or type(exc).__name__
             self.get_logger().warning("Mocap reconnect failed: " + error)

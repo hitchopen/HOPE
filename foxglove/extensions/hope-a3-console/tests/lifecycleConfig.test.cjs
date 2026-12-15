@@ -8,7 +8,7 @@ const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/lifecycleConfig.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: exportsObject });
-const { mergeConfirmedConfig } = exportsObject;
+const { changedConfigFields, mergeConfirmedConfig } = exportsObject;
 const draft = { mocap_source: '', table_side: '', pants_profile: '', gripper_profile: '', operator_profile: '' };
 
 test('legacy supervisor fills received menus without the newer operator field', () => {
@@ -32,4 +32,12 @@ test('asynchronous and missing fields preserve prior values; explicit empty valu
 test('incoming telemetry cannot overwrite unsaved operator edits', () => {
   const edited = { ...draft, table_side: 'P2' };
   assert.equal(mergeConfirmedConfig(edited, { table_side: 'P1' }, true), edited);
+});
+
+test('a draft equal to the saved values has nothing to confirm', () => {
+  const saved = { mocap_source: 'motive', table_side: 'P1', pants_profile: 'v2', gripper_profile: 'legacy' };
+  const names = (edited) => Array.from(changedConfigFields({ ...draft, ...saved, ...edited }, saved, draft));
+  assert.deepEqual(names({}), []);
+  assert.deepEqual(names({ table_side: 'P2' }), ['table_side']);
+  assert.deepEqual(names({ operator_profile: 'mac' }), ['operator_profile']);
 });

@@ -146,6 +146,8 @@ class IncomingTrajectory {
 
   void adopt_features() noexcept;
   std::unique_ptr<IncomingTrajectory> pending_features_;
+  // CommitPredictionConfig::estimator.post_bounce_prior_enabled of the estimators in use.
+  bool post_bounce_prior_ = false;
   IncomingTrajectoryConfig config_;
   std::unique_ptr<AdaptiveFlightCommit> adaptive_commit_;
   std::unique_ptr<FirstBounceSpin> first_bounce_;

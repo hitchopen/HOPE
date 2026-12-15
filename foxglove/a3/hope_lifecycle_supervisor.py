@@ -38,6 +38,7 @@ from hope_elink_clock import ClockQualificationGuard
 from hope_elink_telemetry import ElinkTelemetryTracker, load_telemetry_contract
 from hope_elink_telemetry_ros import ElinkTelemetrySubscriptions
 from hope_player_positions import PlayerPositions
+from hope_log_collection import LogCollector
 from hope_mocap_recovery import MocapRecoveryMixin
 from hope_operations_recovery import SessionReceipt
 
@@ -93,6 +94,10 @@ RUNNER_START_VERIFY_TIMEOUT_S = 15.0
 
 class LifecycleFailure(RuntimeError):
     pass
+
+
+class RunModeNotSwitched(Exception):
+    """The configuration is saved, but the run mode could not follow its mocap system."""
 
 
 def _suspend_elink_telemetry(node):
@@ -188,7 +193,7 @@ class LifecycleBackend:
             model = json.loads(path.read_text())["model"]
         except FileNotFoundError:
             model = None
-        return "HOPE_PACKETIZER_PROFILE=" + (model if model in {"model23700", "model54000", "model137000", "model159000", "model163000"} else "default")
+        return "HOPE_PACKETIZER_PROFILE=" + (model if model in {"model23700", "model54000", "model137000", "model159000", "model163000", "model196000", "model199000", "model205000", "model213000", "model221000"} else "default")
 
     def start(self, config: LifecycleConfig, session_id: str, event_callback,
               mode: str = "OPTITRACK", csv_sha: str = "DEFAULT", ball_model: str | None = None,
@@ -226,7 +231,7 @@ class LifecycleBackend:
                                config.mocap_source, config.vrpn_ip or "NONE",
                                config.vrpn_port, config.vrpn_units, config.pants_profile,
                                # stop (<=5 s) + retire the old receiver (13 s of stages + polling) + start
-                               config.vrpn_world_frame_confirmed), 40.0),
+                               config.vrpn_world_frame_confirmed, config.world_frame), 40.0),
             ("SESSION", [LIFECYCLE_HELPER, "prepare-hdu", *common], 15.0),
             ("SESSION", self._ssh(mdu, LIFECYCLE_HELPER, "prepare-mdu", *common), 15.0),
             # The receiver above is bound to the same session as the Runner
@@ -273,8 +278,9 @@ class LifecycleBackend:
 
     def kill_all_and_collect(
         self, config: LifecycleConfig, session_id: str, event_callback,
-        mode: str = "OPTITRACK"
+        mode: str = "OPTITRACK", collect: bool = True
     ) -> str:
+        # collect=False: the caller copies the recording in the background (LogCollector).
         validate_session_id(session_id)
         laptop, laptop_helper = self._laptop(config)
         mdu = f"{ROBOT_USER}@{config.mdu_internal_ip}"
@@ -296,12 +302,14 @@ class LifecycleBackend:
             ("COLLECT", self._ssh(laptop, laptop_helper, "stop-capture-laptop", *common), 30.0),
             ("COLLECT", self._ssh(laptop, laptop_helper, "collect", *common), 1800.0),
         )
-        if mode == "KERNEL":
+        if mode == "KERNEL" or not collect:
             commands = tuple(item for item in commands if item[0] != "COLLECT")
         errors: list[str] = []
         collection_reason = "COLLECTION_RESULT_MISSING"
         for step, argv, timeout_s in commands:
-            event_callback(HelperEvent(step=step, state="KILLING", reason="REQUESTED"))
+            # CONTROL_STOPPED: Runner, HAL and Planner have all confirmed their stop.
+            event_callback(HelperEvent(step=step, state="KILLING", reason=(
+                "CONTROL_STOPPED" if step == "VENDOR_RESTORE" and not errors else "REQUESTED")))
             try:
                 output = self._invoke(
                     list(argv), timeout_s=timeout_s, event_callback=event_callback
@@ -341,6 +349,8 @@ class LifecycleBackend:
             raise LifecycleFailure("; ".join(errors))
         if mode == "KERNEL":
             return "LOGS_RETAINED_ON_ROBOT"
+        if not collect:
+            return "LOGS_COPY_QUEUED"
         if collection_reason not in {
             "LOGS_COLLECTED",
             "PARTIAL_LOGS_COLLECTED",
@@ -351,15 +361,42 @@ class LifecycleBackend:
             )
         return collection_reason
 
+    def _collect_command(self, action: str, config: LifecycleConfig, session_id: str) -> list[str]:
+        validate_session_id(session_id)
+        laptop, laptop_helper = self._laptop(config)
+        return self._ssh(laptop, laptop_helper, action, session_id, config.laptop_wifi_ip,
+                         config.hdu_wifi_ip, config.mdu_internal_ip, config.motive_ip or "NONE",
+                         config.table_side)
 
-    def reconnect_mocap(self, config: LifecycleConfig) -> None:
+    def collect_logs(self, config: LifecycleConfig, session_id: str, interrupted=lambda: False) -> str:
+        """Copy one stopped session to the operator computer; resumable after cancel_collect."""
+        self._invoke(self._collect_command("stop-capture-laptop", config, session_id),
+                     timeout_s=30.0, event_callback=lambda _event: None)
+        if interrupted():
+            raise LifecycleFailure("COLLECT: interrupted before the copy")
+        output = self._invoke(self._collect_command("collect", config, session_id),
+                              timeout_s=3600.0, event_callback=lambda _event: None)
+        reasons = [event.reason for event in map(parse_helper_event, output.splitlines())
+                   if event is not None and event.step == "COLLECT" and event.state == "COMPLETE"]
+        if not reasons or reasons[-1] not in {
+                "LOGS_COLLECTED", "PARTIAL_LOGS_COLLECTED", "NO_REMOTE_SESSION_LOGS"}:
+            raise LifecycleFailure("COLLECT: helper returned no collection result")
+        return reasons[-1]
+
+    def cancel_collect(self, config: LifecycleConfig, session_id: str) -> None:
+        self._invoke(self._collect_command("cancel-collect", config, session_id),
+                     timeout_s=12.0, event_callback=lambda _event: None)
+
+    def reconnect_mocap(self, config: LifecycleConfig, session_id: str | None = None,
+                        mode: str = "OPTITRACK") -> None:
+        """Restart the receiver. A live session passes its own id so the Runner keeps accepting it."""
         target, helper = self._laptop(config)
-        session_id = datetime.now(timezone.utc).strftime("model21800_%Y%m%dT%H%M%SZ")
+        session_id = session_id or datetime.now(timezone.utc).strftime("model21800_%Y%m%dT%H%M%SZ")
         common = [session_id, config.laptop_wifi_ip, config.hdu_wifi_ip,
                   config.mdu_internal_ip, config.motive_ip or "NONE", config.table_side,
-                  "OPTITRACK", "DEFAULT", config.gripper_profile, config.mocap_source,
+                  mode, "DEFAULT", config.gripper_profile, config.mocap_source,
                   config.vrpn_ip or "NONE", config.vrpn_port, config.vrpn_units, config.pants_profile,
-                  config.vrpn_world_frame_confirmed]
+                  config.vrpn_world_frame_confirmed, config.world_frame]
         self._invoke(self._ssh(target, "/usr/bin/env",
                                     self._packetizer_profile_env(), "HOPE_LIFECYCLE_MACHINE_ID=" + Path("/etc/machine-id").read_text().strip(),
                                     helper, "reconnect-laptop", *common),
@@ -386,7 +423,8 @@ class LifecycleBackend:
             raise ValueError("confirm network configuration first")
         target, helper = (self._laptop(config) if host == "laptop"
                           else (f"{ROBOT_USER}@{config.mdu_internal_ip}", LIFECYCLE_HELPER))
-        if request.get("op") in {"read_policy_model", "select_policy_model", "verify_policy_model", "list_policy_models"}:
+        if request.get("op") in {"read_policy_model", "select_policy_model", "verify_policy_model", "list_policy_models",
+                                 "set_base_tilt"}:
             if host not in {"hdu", "mdu"}: raise ValueError("policy selection belongs to HDU and MDU")
             command = ([LIFECYCLE_HELPER, "policy-model-hdu"] if host == "hdu" else
                        self._ssh(target, helper, "policy-model-mdu"))
@@ -430,6 +468,8 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         self._field_refresh_running = False
         self._session_mode = "OPTITRACK"
         self._field_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hope-field")
+        # The periodic checks take seconds; an operator click must never queue behind them.
+        self._refresh_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hope-field-refresh")
         try:
             self._config = load_config(CONFIG_PATH)
             self._state = "STOPPED"
@@ -441,6 +481,10 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         self._step = "IDLE"
         self._session_id = ""
         self._busy = False
+        # STOP has confirmed Runner, HAL and Planner are down; only vendor software is still restoring.
+        self._control_stopped = False
+        # START restarts the mocap receiver itself; until that is done an operator reconnect would collide.
+        self._start_owns_receiver = False
         self._runner_mode = ""
         self._runner_mode_received = 0.0
         self._runner_session_matches = False
@@ -558,6 +602,13 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         self._refresh_timer = self.create_timer(15.0, self._refresh_ball_models)
         self._elink_timer = self.create_timer(1.0, self._observe_elink)
         self._init_mocap_recovery()
+        self._time_calibration_busy = False
+        self.create_subscription(Bool, "/hope/lifecycle/time_calibration/busy",
+                                 self._on_time_calibration_busy, 10, callback_group=self._callback_group)
+        self._log_collector = LogCollector(
+            CONFIG_PATH.parent / "pending_log_copies.json", self._copy_logs, self._cancel_log_copy,
+            self._log_copy_allowed, lambda text: self.get_logger().warning(text))
+        self._log_copy_timer = self.create_timer(1.0, self._log_collector.tick)
         self._recovery_receipt = None
         self._session_receipt = SessionReceipt(CONFIG_PATH.parent / "operations_session.json", self._elink_clock_boot_id)
         try:
@@ -608,6 +659,9 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         with (nullcontext() if getattr(self._player_positions, "status_threadsafe", False) is True else self._lock):
             field_status["player_positions"] = self._player_positions.status(time.monotonic())
         field_status["mocap_recovery"] = self._mocap_recovery_status()
+        field_status["log_collection"] = self._log_collector.status()
+        with self._lock:
+            field_status["assets_editable"] = self._assets_editable_locked()
         field_status["elink_observation"] = elink
         field_status["ball_model_verification"] = (getattr(self._backend, "ball_model_verification", None)
                                                      if state == "RUNNING" else None)
@@ -639,7 +693,7 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             "table_side": config.table_side, "state": state, "busy": busy,
             "mocap_source": config.mocap_source, "motive_ip": config.motive_ip,
             "vrpn_ip": config.vrpn_ip, "vrpn_port": config.vrpn_port,
-            "vrpn_units": config.vrpn_units,
+            "vrpn_units": config.vrpn_units, "world_frame": config.world_frame,
         }, sort_keys=True)))
 
     def _elink_status_locked(self, now: float) -> dict:
@@ -744,13 +798,38 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                 # Never stop, restart, latch an admission fault, or alter the
                 # lifecycle mode from this diagnostic callback.
 
+    def _assets_editable_locked(self) -> bool:
+        """Model, ball, mode and CSV only need Runner and Planner down, not the vendor restore."""
+        return (self._state == "STOPPED" and not self._busy
+                or self._state == "KILLING" and self._control_stopped)
+
+    def _on_time_calibration_busy(self, message: Bool) -> None:
+        with self._lock:
+            self._time_calibration_busy = bool(message.data)
+
+    def _log_copy_allowed(self) -> bool:
+        # The copy fills the WiFi that carries live mocap and clock measurements.
+        with self._lock:
+            return (self._state == "STOPPED" and not self._busy and not self._time_calibration_busy
+                    and not self._stopping and not self._closed and self._config.revision > 0)
+
+    def _copy_logs(self, session: str, interrupted) -> str:
+        # Cancel must reach the computer that is copying, also after an address change.
+        self._log_copy_config = self._config
+        return self._backend.collect_logs(self._log_copy_config, session, interrupted)
+
+    def _cancel_log_copy(self, session: str) -> None:
+        self._backend.cancel_collect(self._log_copy_config, session)
+
     def _refresh_ball_models(self) -> None:
         with self._lock:
-            if self._stopping or self._closed or self._busy or self._field_busy or self._field_refresh_running or self._config.revision < 1:
+            editable = self._assets_editable_locked()
+            if (self._stopping or self._closed or (self._busy and not editable) or self._field_busy
+                    or self._field_refresh_running or self._config.revision < 1):
                 return
             self._field_refresh_running = True
             config = self._config
-            verify_policy_inventory = self._state == "STOPPED"
+            verify_policy_inventory = editable
         def refresh():
             try:
                 # Hashing all installed Runner bundles belongs to the stopped
@@ -768,7 +847,7 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                 self._field_refresh_running = False
                 return
             try:
-                self._field_pool.submit(refresh)
+                self._refresh_pool.submit(refresh)
             except RuntimeError:
                 self._field_refresh_running = False
 
@@ -789,7 +868,7 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                 self._field_refresh_running = False
                 return
             try:
-                self._field_pool.submit(refresh)
+                self._refresh_pool.submit(refresh)
             except RuntimeError:
                 self._field_refresh_running = False
 
@@ -831,12 +910,13 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             with self._lock:
                 if self._field_busy:
                     raise ValueError("another field operation is in progress")
-                stopped = self._state == "STOPPED" and not self._busy
+                stopped = self._assets_editable_locked()
                 config = self._config
                 self._field_busy = True
             try:
-                # Share the single asset worker with refresh so an old refresh
-                # can never overwrite a just-loaded file's receipt or label.
+                # Operator changes share one worker. FieldOperations.changing()
+                # discards a refresh that overlapped, so it cannot overwrite a
+                # just-loaded file's receipt or label.
                 if payload.get("op") in {"set_mode", "upload_csv", "use_default_csv"}:
                     # Kernel Mode selections never queue behind laptop SSH.
                     result = self._field.command(payload, config, stopped=stopped)
@@ -846,6 +926,8 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             finally:
                 with self._lock:
                     self._field_busy = False
+            if payload.get("op") == "set_policy_model":
+                self._refresh_ball_models()  # keep the list selectable; the next timer may be 15 s away
             response.results = [SetParametersResult(successful=True, reason=json.dumps(result, ensure_ascii=False))]
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
             response.results = [SetParametersResult(successful=False, reason=str(exc))]
@@ -899,7 +981,7 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                 claimed = True
                 reconnect = any(getattr(current, name) != getattr(updated, name) for name in (
                     "operator_profile", "hdu_wifi_ip", "laptop_wifi_ip", "motive_ip", "vrpn_ip", "mocap_source", "vrpn_port",
-                    "vrpn_units", "pants_profile", "table_side",
+                    "vrpn_units", "pants_profile", "table_side", "world_frame",
                     "vrpn_world_frame_confirmed")) or "MOCAP_FAILED" in self._last_result or not read_status(current)["applied"]
             if migrating:
                 validate_network_migration(current, updated, proofs[0] if proofs else "")
@@ -911,8 +993,16 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                 self._state = "STOPPED"
                 self._last_result = (f"CONFIG_UNCHANGED_REVISION_{updated.revision}" if unchanged
                                      else f"CONFIG_SAVED_REVISION_{updated.revision}")
+            mode_error = ""
+            try:
+                self._field.follow_mocap_source(current, updated)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                mode_error = str(exc)  # The saved configuration stands; still bring the receiver in line.
             if reconnect:
-                self._field_pool.submit(self._backend.reconnect_mocap, updated).result()
+                with self._field.changing():
+                    self._field_pool.submit(self._backend.reconnect_mocap, updated).result()
+            if mode_error:
+                raise RunModeNotSwitched(mode_error)
             with self._lock:
                 self._last_result = (f"CONFIG_UNCHANGED_REVISION_{updated.revision}" if unchanged
                                      else f"CONFIG_SAVED_PENDING_RUNTIME_REVISION_{updated.revision}")
@@ -920,6 +1010,11 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                       f"{updated.revision}; runtime re-checked on /hope/lifecycle/config/status" if unchanged
                       else "Configuration saved; awaiting runtime readback on /hope/lifecycle/config/status")
             response.results = [SetParametersResult(successful=True, reason=reason) for _ in request.parameters]
+        except RunModeNotSwitched as exc:
+            with self._lock:
+                self._last_result = f"CONFIG_SAVED_MODE_FAILED: {exc}"
+            reason = f"Configuration saved; the run mode did not follow the mocap system: {exc}"
+            response.results = [SetParametersResult(successful=False, reason=reason) for _ in request.parameters]
         except (OSError, ValueError, LifecycleFailure, subprocess.SubprocessError) as exc:
             reason = (f"Configuration saved; mocap connection failed: {exc}" if saved
                       else f"CONFIG_UNCHANGED: mocap connection failed: {exc}" if unchanged and reconnect
@@ -939,6 +1034,9 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         with self._lock:
             self._step = event.step
             self._last_result = f"{event.state}:{event.reason}"
+            if (event.step, event.state, event.reason) == ("HAL", "STARTING", "REQUESTED"):
+                # START's laptop steps (receiver restart, packetizer check) all precede HAL.
+                self._start_owns_receiver = False
 
     def _on_runner_mode(self, message: String) -> None:
         with self._lock:
@@ -1066,6 +1164,8 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             config = self._config
             session_id = datetime.now(timezone.utc).strftime("model21800_%Y%m%dT%H%M%SZ")
             self._busy = True
+            self._control_stopped = False
+            self._start_owns_receiver = True
             self._state = "KILLING" if cleanup_session else "STARTING"
             self._step = "RECOVERY_CLEANUP" if cleanup_session else "SESSION"
             self._session_id = cleanup_session or session_id
@@ -1106,16 +1206,22 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
                                    cleanup_mode if recovering else self._session_mode, config)
                 except (OSError, ValueError) as exc:
                     self.get_logger().warning(f"Session receipt unavailable; operation unchanged: {exc}")
+            # Queue the copy now: a session that ends in a power-off instead of STOP is copied too.
+            if (cleanup_mode if recovering else self._session_mode) != "KERNEL":
+                self._log_collector.add(cleanup_session if recovering else session_id)
             with self._lock:
                 _suspend_elink_telemetry(self)
                 mutation_started = True
 
         try:
+            # The state already left STOPPED, so no new copy can begin behind this.
+            self._log_collector.pause()
             if recovering:
                 before_mutation()
                 self._field.recorder.stop(wait=False)
+                # False: copied in the background after the next STOP, not before this START.
                 self._backend.kill_all_and_collect(
-                    config, cleanup_session, self._on_event, cleanup_mode)
+                    config, cleanup_session, self._on_event, cleanup_mode, False)
                 _retire_session_receipt(self)
                 # Never release the operation lock between cleanup and retry.
                 recovering = False
@@ -1278,6 +1384,8 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             config = self._config
             session_id = self._session_id
             self._busy = True
+            self._control_stopped = False
+            self._start_owns_receiver = False
             self._state = "KILLING"
             self._step = "RUNNER_HAL"
             self._last_result = "KILL_ACCEPTED"
@@ -1298,12 +1406,22 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         return response
 
     def _run_kill(self, config: LifecycleConfig, session_id: str) -> None:
+        def on_event(event):
+            self._on_event(event)
+            if event.reason == "CONTROL_STOPPED":
+                with self._lock:
+                    self._control_stopped = True
+                self._refresh_ball_models()  # the operator can pick the next model during vendor restore
+
         try:
             with self._lock:
                 _suspend_elink_telemetry(self)
             self._field.recorder.stop(wait=False)
+            if self._session_mode != "KERNEL":
+                self._log_collector.add(session_id)
+            # False: the recording is copied in the background once STOPPED is published.
             collection_reason = self._backend.kill_all_and_collect(
-                config, session_id, self._on_event, self._session_mode
+                config, session_id, on_event, self._session_mode, False
             )
         except (LifecycleFailure, OSError, ValueError, subprocess.TimeoutExpired) as exc:
             self.get_logger().error(
@@ -1339,6 +1457,7 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
             self._busy = False
             release_hardware_operation_lock(self._hardware_operation_lock)
             self._hardware_operation_lock = None
+        self._refresh_ball_models()
 
     def stop_accepting(self):
         self._admission.seal()
@@ -1349,6 +1468,8 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         self._field_snapshot.stop_refreshing()
         self._refresh_timer.cancel()
         self._elink_timer.cancel()
+        if hasattr(self, "_log_copy_timer"):
+            self._log_copy_timer.cancel()
         if hasattr(self, "_mocap_recovery_timer"):
             self._mocap_recovery_timer.cancel()
 
@@ -1368,10 +1489,13 @@ class LifecycleModule(MocapRecoveryMixin, RosComponent):
         finish(self.stop_accepting)
         finish(self._rpc_workers.close)
         finish(self._record_workers.close)
+        if hasattr(self, "_log_collector"):
+            finish(self._log_collector.close)
         # Never release the hardware interlock while an accepted START/KILL
         # worker can still mutate the managed session.
         lifecycle_joined = finish(lambda: self._pool.shutdown(wait=True, cancel_futures=True))
         finish(lambda: self._field_pool.shutdown(wait=True, cancel_futures=True))
+        finish(lambda: self._refresh_pool.shutdown(wait=True, cancel_futures=True))
         finish(self._field_snapshot.close)
         finish(lambda: self._elink_pool.shutdown(wait=True, cancel_futures=True))
         finish(self._elink_telemetry_subscriptions.close)

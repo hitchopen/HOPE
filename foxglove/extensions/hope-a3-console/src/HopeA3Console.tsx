@@ -22,20 +22,21 @@ import { BallModelStatus, ballModelDisplay } from "./ballModelStatus";
 import { BallPlayState, readLocalBallPlayState, currentBallPlayState, localIntentForAction, sendLocalBallIntent, readLocalControlKey, saveLocalControlKey } from "./ballPlayState";
 import { BALL_Y_FILTER_SERVICE, BallYFilterState, ballYFilterRequest, decodeBallYFilter } from "./ballYFilter";
 import { BallYFilterDraft, withBallYPreview } from "./ballYFilterPreview";
-import { confirmedRobotHost, configForSave, configUnchangedReply, sameMocapBinding, ConfigRuntime, RuntimeConfigValues, decodeConfigRuntime, configRuntimeReady, savedConfigObserved } from "./configRuntime";
+import { confirmedRobotHost, configForSave, configUnchangedReply, sameMocapBinding, ConfigRuntime, RuntimeConfigValues, decodeConfigRuntime, configRuntimeReady, savedConfigObserved, WORLD_FRAMES, CENTER_FRAME, ROBOT_BODY, behindOwnEnd, centerFrameFromPosition } from "./configRuntime";
 import { decodeDockState, dockPhaseName, dockRepositionReason, formatDockStatus } from "./dockStatus";
 import { decodeDockTuning } from "./dockTuning";
 import { FLIGHT_TIME_SERVICE, FlightTimeState, decodeFlightTime, flightTimeRequest } from "./flightTime";
 import { HIT_SPEED_SCALE_SERVICE, HitSpeedScaleState, decodeHitSpeedScale, hitSpeedScaleRequest } from "./hitSpeedScale";
 import { message as msg, LocalizedError, errorText, LocalText, Translator, Locale, readLocale, createTranslator, LANGUAGE_VARIABLE } from "./i18n";
 import { LifecycleButtonTone, lifecycleButtons } from "./lifecycleButtons";
-import { mergeConfirmedConfig } from "./lifecycleConfig";
+import { changedConfigFields, mergeConfirmedConfig } from "./lifecycleConfig";
 import { lifecycleResultView } from "./lifecycleResult";
 import { MocapSafety, decodeMocapSafety, mocapSafetyText, pelvisReady } from "./mocapSafety";
 import { MOCAP_LABELS, mocapSetupCommand } from "./mocapSetup";
 import { PLANE_MODE_LABELS, PLANE_MODE_SERVICE, PlaneMode, PlaneModeState, decodePlaneMode, planeModeRequest } from "./planeMode";
 import { PlayerPosition, decodePlayerPosition, selectedPlayerAvailable } from "./playerPositions";
-import { MocapRecovery, StartCheckId, StartEvidence, mocapRecoveryText, startBlockReason, startChecks, mocapConnectionView } from "./mocapRecovery";
+import { CHOICE_READBACK_MS, PendingChoice, choiceConfirmed, fieldReplyLimitMs, isPendingChoice } from "./pendingChoice";
+import { MocapRecovery, StartCheckId, StartEvidence, mocapRecoveryText, startBlockReason, startChecks, mocapConnectionView, MocapPick, pickMocap, reconnectNeedsConfirm } from "./mocapRecovery";
 import { reconcileRobotTarget, robotConnectionUrl, confirmRobotConnection } from "./robotConnection";
 import { KeyboardWalk } from "./keyboardWalk";
 import { sessionFingerprint } from "./operatorHeartbeat";
@@ -127,6 +128,7 @@ const TOPICS = {
   mduInternalIp: "/hope/lifecycle/config/mdu_internal_ip",
   motiveIp: "/hope/lifecycle/config/motive_ip",
   tableSide: "/hope/lifecycle/config/table_side",
+  worldFrame: "/hope/lifecycle/config/world_frame",
   gripperProfile: "/hope/lifecycle/config/gripper_profile",
   pantsProfile: "/hope/lifecycle/config/pants_profile",
   mocapSource: "/hope/lifecycle/config/mocap_source",
@@ -161,14 +163,24 @@ const SERVICES = {
 type ServiceKey = keyof typeof SERVICES;
 type TopicName = (typeof TOPICS)[keyof typeof TOPICS];
 
-type PolicyModel = "model163000" | "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
+type PolicyModel = "model213000" | "model205000" | "model199000" | "model196000" | "model221000" | "model163000" | "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
+type ServeSegments = { version: number; branch_frame: number; policy_ready_s: number | null; policy_blend_s: number;
+  policy_sha256: string; clips: Record<string, { frames: number; duration_s: number } | undefined> };
 type FieldStatus = {
   mocap_recovery?: MocapRecovery;
   player_positions?: { P1: boolean; P2: boolean; players_x_m?: Record<string, number> };
   ball_model_status?: BallModelStatus;
   policy_model?: PolicyModel | null;
   policy_models?: Partial<Record<PolicyModel, { available: boolean; reason: string; receive_only?: boolean;
-    serve_csv?: { name: string; sha256: string } | null }>>;
+    /** Installed for Kernel mode only: not offered in the normal list. */
+    kernel_only?: boolean;
+    /** Roll / pitch source the next START gives this model: true = pelvis IMU, false = mocap, null = no such switch. */
+    base_tilt_from_imu?: boolean | null;
+    serve_csv?: { name: string; sha256: string; segments?: ServeSegments } | null }>>;
+  /** What Kernel mode replaced; the robot selects it again on return to normal play. */
+  mocap_policy_model?: PolicyModel | null;
+  /** Mocap system in use before it was set to None ("Connect mocap" goes back to it). */
+  last_mocap_source?: string | null;
   policy_catalog?: PolicyModel[];
   policy_models_age_s?: number | null;
   policy_models_config_revision?: number | null;
@@ -178,12 +190,17 @@ type FieldStatus = {
   calibration?: { name: string; sha256: string; profile: string; table_side: string } | null;
   calibration_sync: string;
   csv?: { name: string; sha256: string; frames: number; hz: number;
-    segments?: { version: number; branch_frame: number; policy_ready_s: number | null; policy_blend_s: number;
-      policy_sha256: string; clips: Record<string, { frames: number; duration_s: number }> } } | null;
+    segments?: ServeSegments } | null;
   recording: { state: string; output: string; error: string };
+  /** Model, ball, mode and CSV can be changed: STOPPED, or Runner/Planner already down during STOP. */
+  assets_editable?: boolean;
+  log_collection?: { state: string; session: string; pending: number; error: string };
   busy?: boolean;
   error?: string;
 };
+
+const tiltSource = (entry: { base_tilt_from_imu?: boolean | null } | undefined): "imu" | "mocap" | undefined =>
+  entry?.base_tilt_from_imu == undefined ? undefined : entry.base_tilt_from_imu ? "imu" : "mocap";
 
 type CpuSample = { at: number; value: number };
 
@@ -201,7 +218,10 @@ const CONFIG_FIELDS = {
   pants_profile: { label: msg("hopeA3Console.markerPants"), topic: TOPICS.pantsProfile },
   operator_profile: { label: msg("hopeA3Console.operatorComputer"), topic: TOPICS.operatorProfile },
   vrpn_world_frame_confirmed: { label: msg("configRuntime.worldConfirmed"), topic: TOPICS.worldConfirmed },
+  world_frame: { label: msg("console2.worldFrame"), topic: TOPICS.worldFrame },
 } as const;
+// Reported only by newer supervisors: shown and submitted only when the robot reports them.
+const OPTIONAL_CONFIG_FIELDS: readonly ConfigField[] = ["operator_profile", "world_frame"];
 
 type ConfigField = keyof typeof CONFIG_FIELDS;
 const RUNNER_NETWORK_CONFIG_FIELDS: ConfigField[] = [
@@ -230,6 +250,7 @@ const EMPTY_CONFIG: LifecycleConfigDraft = {
   vrpn_units: "",
   operator_profile: "",
   vrpn_world_frame_confirmed: "false",
+  world_frame: "",
 };
 
 type XboxPreview = {
@@ -658,6 +679,9 @@ function applyMessage(next: Snapshot, event: MessageEvent, receivedAt: number): 
     case TOPICS.tableSide:
       next.lifecycleConfig.table_side = stringValue(event.message);
       break;
+    case TOPICS.worldFrame:
+      next.lifecycleConfig.world_frame = stringValue(event.message);
+      break;
     case TOPICS.operatorProfile:
       next.lifecycleConfig.operator_profile = stringValue(event.message);
       break;
@@ -941,6 +965,11 @@ type PolicyRow = { model: PolicyModel; name: string; label?: LocalText; note?: L
   /** Kept in the catalog but not shown in the dropdown. */
   hidden?: boolean };
 const POLICY_ROWS: PolicyRow[] = [
+  { model: "model213000", name: "FT211 213000", label: msg("hopeA3Console.model213000"), serve: false },
+  { model: "model205000", name: "FT200 205000", label: msg("hopeA3Console.model205000"), serve: false },
+  { model: "model199000", name: "FT172 199000", label: msg("hopeA3Console.model199000"), serve: false },
+  { model: "model196000", name: "FT166 196000", label: msg("hopeA3Console.model196000"), serve: false },
+  { model: "model221000", name: "FT158 221000", label: msg("hopeA3Console.model221000"), serve: false },
   { model: "model163000", name: "FT128 163000", label: msg("hopeA3Console.model163000"), serve: false },
   { model: "model159000", name: "FT89 159000", label: msg("hopeA3Console.model159000"), serve: false },
   { model: "model137000", name: "FT48 137000", label: msg("hopeA3Console.model137000"), serve: false },
@@ -965,7 +994,7 @@ const POLICY_NAMES: Partial<Record<PolicyModel, string>> = {
   model14600: "14600", model11999: "11999", model12600: "12600", model17400: "17400", model12000: "12000",
   model13800: "13800", modelfusion: "Fusion", model13800astra: "13800 Astra", model14200: "14200",
   model14200fusion: "14200 Fusion", model15200body: "15200 BODY", model14200best: "14200 Best", model19000: "19000 GRU", model26500: "26500",
-  model163000: "FT128 163000", model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
+  model213000: "FT211 213000", model205000: "FT200 205000", model199000: "FT172 199000", model196000: "FT166 196000", model221000: "FT158 221000", model163000: "FT128 163000", model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
 };
 // Hashes from model14200best/manifest.json; the matched serve CSV identifies which bundle is installed.
 const BEST_14200_VARIANTS = [
@@ -1015,7 +1044,8 @@ function actionGates(s: Snapshot, now: number) {
   // Ready, Start to Serve and Serve fail closed without a fresh pelvis from this Runner.
   const pelvisOk = playPelvisReady(s, now);
   // Ready / Start to Serve without their role term; the role term is applied below.
-  const readyExceptRole = !runnerUsable || !runnerStanding || !pelvisOk;
+  // Without mocap the session only tests serves: the policy waits until mocap is connected (operator 2026-12-12).
+  const readyExceptRole = !runnerUsable || !runnerStanding || !pelvisOk || s.field?.mode === "KERNEL";
   const prepareServeExceptRole = !runnerUsable || !serveAvailable || !pelvisOk ||
     !["PD_STAND", "WALK_STAND", "MOTION"].includes(s.runnerMode ?? "") ||
     !["IDLE", "COMPLETE", "ABORTED"].includes(serveState);
@@ -1035,7 +1065,8 @@ function actionGates(s: Snapshot, now: number) {
 function selectedMarkerAsset(snapshot: Snapshot, t: Translator): string {
   const configuredSide = snapshot.lifecycleConfig.table_side?.trim();
   if (configuredSide === "P1" || configuredSide === "P2") {
-    return `UCB_${configuredSide}`;
+    // With Motive the robot's body keeps its own name at either end; VRPN selects a pants asset.
+    return snapshot.lifecycleConfig.mocap_source === "motive" ? ROBOT_BODY : `UCB_${configuredSide}`;
   }
   const reportedAsset = snapshot.markerAsset?.trim();
   return reportedAsset === "UCB_P1" || reportedAsset === "UCB_P2"
@@ -1169,7 +1200,9 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   try { robotConnectionUrl(robotTarget.trim()); validRobotTarget = true; } catch { /* incomplete input */ }
 
   const [fieldBusy, setFieldBusy] = useState(false);
+  const [pendingChoice, setPendingChoice] = useState<PendingChoice>();
   const [mocapRequesting, setMocapRequesting] = useState(false);
+  const [mocapConfirmAt, setMocapConfirmAt] = useState(0);
   const [recordBusy, setRecordBusy] = useState(false);
   const csvInput = useRef<HTMLInputElement>(null);
   const previewBallYFilter = useCallback((draft: BallYFilterDraft, options: { kernelMode: boolean; edited: boolean }) => {
@@ -1259,6 +1292,12 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     setConfigDraft((current) => mergeConfirmedConfig(current, snapshot.lifecycleConfig, configTouched));
   }, [configTouched, snapshot.lifecycleConfig]);
 
+  // An edit that ends on the saved values is no edit: nothing is left to confirm.
+  useEffect(() => {
+    if (configTouched && awaitingConfig == undefined &&
+        changedConfigFields(configDraft, snapshot.lifecycleConfig, EMPTY_CONFIG).length === 0) { setConfigTouched(false); }
+  }, [configTouched, awaitingConfig, configDraft, snapshot.lifecycleConfig]);
+
   // Resolves true only when the service explicitly accepted the request.
   const invoke = useCallback(
     async (key: ServiceKey, cycle?: AbortController): Promise<boolean> => {
@@ -1311,13 +1350,15 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     setPending(true);
     try {
       if (context.callService == undefined) {throw new LocalizedError(msg("hopeA3Console.connectToTheControlBridge8766"));}
-      const raw = (await context.callService("/hope/field/command", {
+      // A reply is lost for good when the robot service restarts meanwhile; without a limit every Setup
+      // control would stay locked. The robot's own `busy` still locks them while it really works.
+      const raw = (await Promise.race([context.callService("/hope/field/command", {
         parameters: [{ name: "request", value: {
           type: 4, string_value: JSON.stringify(payload), bool_value: false,
           integer_value: 0, double_value: 0, byte_array_value: [], bool_array_value: [],
           integer_array_value: [], double_array_value: [], string_array_value: [],
         } }],
-      })) as SetParametersResponse;
+      }), timeoutAfter(fieldReplyLimitMs(String(payload.op)))])) as SetParametersResponse;
       const result = raw.results?.[0];
       if (result?.successful !== true) {throw new LocalizedError(typeof result?.reason === "string" ? result.reason : msg("hopeA3Console.invalidResponse"));}
       setNotice(msg("hopeA3Console.acceptedFollowTheStatusShownBelow", {operation: String(payload.op)}));
@@ -1329,6 +1370,26 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       setPending(false);
     }
   }, [context]);
+
+  // Mark the clicked choice at once; the robot's own status then replaces the mark.
+  const choose = useCallback(async (choice: PendingChoice, payload: Record<string, unknown>) => {
+    setPendingChoice(choice);
+    if (!(await fieldCommand(payload))) { setPendingChoice(undefined); }
+  }, [fieldCommand]);
+  const confirmedPolicy = snapshot.field?.policy_model ?? undefined;
+  const confirmedBall = snapshot.field?.ball_model ?? undefined;
+  const confirmedTilt = confirmedPolicy == undefined ? undefined
+    : tiltSource(snapshot.field?.policy_models?.[confirmedPolicy]);
+  const confirmedMode = snapshot.field?.mode;
+  useEffect(() => {
+    if (pendingChoice == undefined || fieldBusy) { return undefined; }
+    if (choiceConfirmed(pendingChoice, { policy: confirmedPolicy, ball: confirmedBall, mode: confirmedMode, tilt: confirmedTilt })) {
+      setPendingChoice(undefined);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => { setPendingChoice(undefined); }, CHOICE_READBACK_MS);
+    return () => { window.clearTimeout(timer); };
+  }, [pendingChoice, fieldBusy, confirmedPolicy, confirmedBall, confirmedMode, confirmedTilt]);
 
   const applyFlightTime = useCallback(async (scale: number) => {
     if (context.callService == undefined) { throw new LocalizedError(msg("hopeA3Console.connectToControlPort8766")); }
@@ -1534,11 +1595,12 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       return false;
     }
     const requestedRevision = latest.current.lifecycleConfigRevision ?? 0;
-    setConfigDraft(requestedValues);
+    setConfigDraft({ ...EMPTY_CONFIG, ...requestedValues });
     setBusy((current) => ({ ...current, [key]: true }));
     setNotice(msg("hopeA3Console.validatingAndConfirmingLifecycleConfiguration"));
     const parameters: { name: string; value: ParameterValue }[] = (Object.keys(CONFIG_FIELDS) as ConfigField[])
-      .filter((name) => name !== "operator_profile" || snapshot.lifecycleConfig.operator_profile != undefined)
+      .filter((name) => !OPTIONAL_CONFIG_FIELDS.includes(name) ||
+        (snapshot.lifecycleConfig[name] != undefined && requestedValues[name] != undefined))
       .map((name) => ({
       name,
       value: {
@@ -1546,7 +1608,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         bool_value: false,
         integer_value: 0,
         double_value: 0,
-        string_value: requestedValues[name],
+        string_value: requestedValues[name] ?? "",
         byte_array_value: [],
         bool_array_value: [],
         integer_array_value: [],
@@ -1592,7 +1654,14 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     } finally {
       setBusy((current) => ({ ...current, [key]: false }));
     }
-  }, [busy, context, snapshot.lifecycleConfig.operator_profile]);
+  }, [busy, context, snapshot.lifecycleConfig]);
+
+  /** "Connect OptiTrack / ChingMu": save that mocap system, everything else unchanged. */
+  const connectMocapSystem = useCallback(async ({ source, ip }: MocapPick): Promise<boolean> => {
+    const saved = latest.current.lifecycleConfig;
+    return await submitLifecycleConfig(configForSave({ ...EMPTY_CONFIG, ...saved, mocap_source: source,
+      [source === "vrpn" ? "vrpn_ip" : "motive_ip"]: ip }, saved));
+  }, [submitLifecycleConfig]);
 
   const confirmLifecycleConfig = useCallback(async (): Promise<boolean> => {
     // Address changes (network migration) are validated by the robot against the live
@@ -1791,13 +1860,16 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const field = snapshot.field;
   const kernelMode = field?.mode === "KERNEL";
   const ballDisplay = ballModelDisplay(field?.ball_model_status, fieldFresh, t);
-  const assetEditable = fieldFresh && lifecycleState === "STOPPED" && !lifecycleBusy &&
-    !fieldBusy && field?.busy !== true && !configTouched && (snapshot.lifecycleConfigRevision ?? 0) > 0;
+  // During STOP the robot unlocks these as soon as Runner and Planner are down (assets_editable).
+  // Unconfirmed configuration edits do not lock them: the robot stores model, ball and tilt apart from the
+  // network configuration, and START still waits for the confirmation. Only a save in progress does.
+  const assetEditable = fieldFresh && lifecycleFresh &&
+    ((lifecycleState === "STOPPED" && !lifecycleBusy) || field?.assets_editable === true) &&
+    !fieldBusy && field?.busy !== true && awaitingConfig == undefined && busy.applyLifecycleConfig !== true &&
+    (snapshot.lifecycleConfigRevision ?? 0) > 0;
   const policyModelsFresh = fieldFresh && typeof field?.policy_models_age_s === "number" &&
     field.policy_models_age_s >= 0 && field.policy_models_age_s <= 30 &&
     field.policy_models_config_revision === snapshot.lifecycleConfigRevision;
-  // 14200 Best runs in both modes, so switching mode is a single set_mode (no policy swap).
-  const switchMode = (mode: "OPTITRACK" | "KERNEL") => { void fieldCommand({ op: "set_mode", mode }); };
   const policyUnavailableReason = (model: PolicyModel): string => {
     if (!assetEditable) return t("hopeA3Console.confirmConfigurationAndStopTheLifecycleBeforeSelecting");
     if (kernelMode && !KERNEL_MODELS.has(model)) return t("hopeA3Console.selectOptitrackModeToUseThisPolicy");
@@ -1814,6 +1886,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const configComplete =
     RUNNER_NETWORK_CONFIG_FIELDS.every((name) => configDraft[name].trim().length > 0) &&
     ["P1", "P2"].includes(configDraft.table_side) &&
+    (snapshot.lifecycleConfig.world_frame == undefined || (WORLD_FRAMES as readonly string[]).includes(configDraft.world_frame)) &&
     (snapshot.lifecycleConfig.operator_profile == undefined || ["linux", "mac"].includes(configDraft.operator_profile)) &&
     ["legacy", "new_20261015"].includes(configDraft.gripper_profile) &&
     ["v2", "v4"].includes(configDraft.pants_profile) &&
@@ -2043,10 +2116,20 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
     snapshot.configRuntime?.policyDigests?.model23700 === "1b4adc3494d67d48cb548d0b5fc3b118df9079082f2135d49e5bc815480b821c";
   const speed104Name = "23700 Best · speed104";
   const catalogRows = field?.policy_catalog == undefined ? VISIBLE_POLICY_ROWS :
-    VISIBLE_POLICY_ROWS.filter(row => field.policy_catalog!.includes(row.model));
+    VISIBLE_POLICY_ROWS.filter(row => field.policy_catalog!.includes(row.model) &&
+      (field.mode === "KERNEL" || field.policy_model === row.model || field.policy_models?.[row.model]?.kernel_only !== true));
   const displayPolicyRows = speed104 ? catalogRows.map(row => row.model === "model23700"
     ? { ...row, name: speed104Name, label: msg("hopeA3Console.model23700Best") } : row) : catalogRows;
   const policyName = field?.policy_model === "model23700" && speed104 ? speed104Name : field?.policy_model ? POLICY_NAMES[field.policy_model] ?? field.policy_model : "—";
+  // Serve → policy needs its own recorded transition (SERVE_TO_POLICY clip) in the model's serve CSV. Judge the model
+  // that plays with mocap: during a serve test that is the one the robot will go back to.
+  const playModel = kernelMode ? field?.mocap_policy_model ?? field?.policy_model : field?.policy_model;
+  const playModelEntry = playModel != undefined ? field?.policy_models?.[playModel] : undefined;
+  const playCsv = playModel === field?.policy_model ? field?.csv ?? playModelEntry?.serve_csv : playModelEntry?.serve_csv;
+  const receiveOnly = playModelEntry?.receive_only === true;
+  const serveTransitionGap = !fieldFresh || playModel == undefined || playModelEntry == undefined ||
+    playCsv?.segments?.clips.SERVE_TO_POLICY != undefined || (receiveOnly && !kernelMode) ? undefined
+    : t(receiveOnly ? "console2.noServeTransition" : "console2.legacyServeTransition", { name: POLICY_NAMES[playModel] ?? playModel });
   const roleLabel = snapshot.localRole === "SERVER" ? t("console2.roleServer")
     : snapshot.localRole === "RECEIVER" ? t("console2.roleReceiver") : snapshot.localRole ?? t("hopeA3Console.unassigned");
   const connectionTone: Tone = hduFresh && snapshot.hduActive === true ? "ok" : lifecycleFresh ? "warn" : "bad";
@@ -2074,8 +2157,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
 
   // ---- setup ----
   const configLocked = !lifecycleStopped || lifecycleBusy;
-  const dirtyFields = configTouched ? (Object.keys(CONFIG_FIELDS) as ConfigField[]).filter((name) =>
-    configDraft[name] !== (snapshot.lifecycleConfig[name] ?? EMPTY_CONFIG[name])) : [];
+  const dirtyFields = configTouched ? changedConfigFields(configDraft, snapshot.lifecycleConfig, EMPTY_CONFIG) : [];
   const editDraft = (name: ConfigField, value: string) => {
     setConfigTouched(true);
     setConfigDraft((current) => ({ ...current, [name]: value }));
@@ -2270,12 +2352,36 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const savedMocapSource = snapshot.lifecycleConfig.mocap_source ?? "none";
   const mocapTarget = savedMocapSource === "none" ? "" : savedMocapTarget.trim();
   const livePlayers = fieldFresh ? field?.player_positions?.players_x_m ?? {} : {};
+  // Mocap system None: OptiTrack or ChingMu, the one used last, otherwise the one that is switched on.
+  const mocapServers = runtimeFresh ? snapshot.configRuntime?.mocapServers : undefined;
+  const savedVrpnIp = snapshot.lifecycleConfig.vrpn_ip ?? "";
+  const mocapPick = savedMocapSource !== "none" || configTouched ? undefined
+    : pickMocap({ motive_ip: snapshot.lifecycleConfig.motive_ip ?? "", vrpn_ip: savedVrpnIp }, field?.last_mocap_source, mocapServers);
+  const mocapConnect = mocapPick && { ...mocapPick,
+    name: t(mocapPick.source === "vrpn" ? "mocapConnection.nameVrpn" : "mocapConnection.nameMotive") };
   const mocapView = mocapConnectionView({
     source: savedMocapSource, target: mocapTarget, recovery: mocapRecovery,
     anyTracked: Object.keys(livePlayers).length > 0,
     selectedTracked: livePlayers[`UCB_${snapshot.lifecycleConfig.table_side ?? ""}`] != undefined,
-    kernelMode, requesting: mocapRequesting, calibrating: timeCalibrationBlocksStart || timeCalibrationBusy,
+    kernelMode, requesting: mocapRequesting || busy.applyLifecycleConfig === true, calibrating: timeCalibrationBlocksStart || timeCalibrationBusy,
+    inSession: !lifecycleStopped,
+    connect: mocapConnect, silent: mocapServers == undefined ? undefined : savedVrpnIp === "" ? "noVrpnIp" : "silent",
   }, t);
+  const mocapConfirmNeeded = reconnectNeedsConfirm(runnerFresh ? snapshot.runnerMode : undefined,
+    Object.keys(livePlayers).length > 0);
+  const mocapConfirming = mocapConfirmNeeded && mocapView.canReconnect && now - mocapConfirmAt < 5_000;
+  const reconnectMocap = () => {
+    if (mocapPick != undefined) { void connectMocapSystem(mocapPick); return; }
+    if (mocapConfirmNeeded && !mocapConfirming) { setMocapConfirmAt(Date.now()); return; }
+    setMocapConfirmAt(0);
+    setMocapRequesting(true);
+    void fieldCommand({ op: "reconnect_mocap" }).finally(() => { setMocapRequesting(false); });
+  };
+  const mocapButtonText = mocapView.tone === "busy" ? t("mocapRecovery.reconnecting")
+    : mocapConfirming ? t("mocapConnection.confirmButton")
+      : mocapConnect != undefined ? t("mocapConnection.connectName", mocapConnect)
+        : savedMocapSource === "none" ? t("mocapConnection.connect") : t("mocapRecovery.reconnect");
+  const mocapButtonTitle = mocapConfirming ? t("mocapConnection.confirmTitle") : mocapView.buttonTitle;
   const receiverMissing = runtimeFresh ? snapshot.configRuntime?.laptopMissing ?? [] : [];
   const mocapRow = (
     <div className="c-lsub" data-card="mocapconn">
@@ -2287,19 +2393,16 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         </div>
         <div className="c-cfgtext c-trunc" title={receiverMissing.length > 0
           ? `${mocapView.text}\n${t("mocapConnection.receiverMissing", { kinds: receiverMissing.join(", ") })}`
-          : mocapView.text}>{mocapView.text}</div>
+          : mocapView.text}>{mocapConfirming ? t("mocapConnection.confirmTitle") : mocapView.text}</div>
       </div>
       <button
         className="c-btn c-sm"
         type="button"
         disabled={!mocapView.canReconnect}
-        title={mocapView.buttonTitle}
-        onClick={() => {
-          setMocapRequesting(true);
-          void fieldCommand({ op: "reconnect_mocap" }).finally(() => { setMocapRequesting(false); });
-        }}
+        title={mocapButtonTitle}
+        onClick={reconnectMocap}
       >
-        {mocapView.tone === "busy" ? t("mocapRecovery.reconnecting") : t("mocapRecovery.reconnect")}
+        {mocapButtonText}
       </button>
     </div>
   );
@@ -2307,6 +2410,11 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   // as the header REC pill, where the status is read.
   const recordingTone: Tone = recordingState === "ERROR" ? "bad" : recordingState === "ON" ? "ok"
     : recordingState === "STARTING" || recordingState === "STOPPING" ? "busy" : "idle";
+  const logCopy = fieldFresh ? field?.log_collection : undefined;
+  const logCopyText = logCopy?.state === "COPYING"
+    ? t("console2.logCopying", { count: logCopy.pending, session: logCopy.session })
+    : logCopy?.state === "RETRY" && lifecycleStopped
+      ? t("console2.logRetry", { count: logCopy.pending, error: logCopy.error }) : undefined;
   const recordingRow = (
     <div className="c-lsub c-recsub" data-card="recording">
       <span className={`c-dot c-${recordingTone}`} />
@@ -2319,6 +2427,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           <div className="c-hint">{field?.mode === "KERNEL" ? t("console2.recDescKernel") : t("console2.recDesc")}</div>
           {field?.recording.output != undefined && field.recording.output !== "" && <div className="c-mono c-dim c-trunc" title={field.recording.output}>{field.recording.output}</div>}
           {field?.recording.error != undefined && field.recording.error !== "" && <div className="c-bad-text">{field.recording.error}</div>}
+          {logCopyText != undefined && <div className="c-hint c-trunc" title={logCopyText}>{logCopyText}</div>}
         </div>
       </div>
       <div className="c-seg c-seg-sm" role="group" aria-label={t("console2.recording")}>
@@ -2436,7 +2545,9 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const sideRow = (
     <>
       <div className="c-k" title={t("hopeA3Console.bothMocapSystemsUseUcbP1UcbP2")}>
-        {t("console2.ourSide")}<i>{t("console2.lockedAtStart")}</i>
+        {configDraft.mocap_source === "motive"
+          ? <>{t("console2.ourEnd")}<i>{t("console2.ourEndSub")}</i></>
+          : <>{t("console2.ourSide")}<i>{t("console2.lockedAtStart")}</i></>}
       </div>
       <div className="c-seg" role="group" aria-label={t("hopeA3Console.ourTableSide")}>
         {(["P1", "P2"] as const).map((side) => {
@@ -2449,10 +2560,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
               aria-label={side === "P1" ? t("hopeA3Console.ucbP1Direct") : t("hopeA3Console.ucbP2Rotate180")}
               aria-pressed={configDraft.table_side === side}
               disabled={configLocked}
-              onClick={() => {
-                setConfigTouched(true);
-                setConfigDraft((current) => ({ ...current, table_side: side }));
-              }}
+              onClick={() => { selectDraft("table_side", side); }}
             >
               {side === "P1" ? t("console2.sideP1") : t("console2.sideP2")}
               {!kernelMode && (
@@ -2465,6 +2573,61 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
           );
         })}
       </div>
+    </>
+  );
+
+  // Mocap world layout. Offered only when the robot reports it: older supervisors only run "hope".
+  const centerFrame = configDraft.world_frame.startsWith("center_");
+  const savedFrame = snapshot.lifecycleConfig.world_frame ?? "";
+  const ourSide = snapshot.lifecycleConfig.table_side ?? "";
+  const ourBody = `UCB_${ourSide}`;
+  const ourX = (fieldFresh ? field?.player_positions?.players_x_m : undefined)?.[ourBody];
+  // The player poses are in the unrotated HOPE table frame (table over x = 0…2.74 m): P1 stands
+  // behind the origin end (x < 0), P2 behind the far end (x > 2.74), where the Motive receiver
+  // turns the world for it. A wrong P1 / P2 or a stream whose axes lie differently leaves the body
+  // elsewhere; VRPN latches the end by itself.
+  const frameCheck = configDraft.world_frame !== savedFrame || configDraft.table_side !== ourSide ||
+    snapshot.lifecycleConfig.mocap_source !== "motive" || ourX == undefined ? undefined
+    : { wrong: !behindOwnEnd(ourSide, ourX), values: { body: ROBOT_BODY, side: ourSide, x: ourX.toFixed(2),
+        expected: t(ourSide === "P2" ? "console2.worldFrameEndP2" : "console2.worldFrameEndP1") } };
+  // With a table-centre stream the robot's own position says how the stream axes lie on the table.
+  const ourPose = ourSide === "P1" ? snapshot.playerP1 : ourSide === "P2" ? snapshot.playerP2 : undefined;
+  const measuredFrame = frameCheck?.wrong === true && centerFrame && ourPose != undefined &&
+    now >= ourPose.receivedAt && now - ourPose.receivedAt <= 1000
+    ? centerFrameFromPosition(ourSide, savedFrame, ourPose.x, ourPose.y) : undefined;
+  const frameTone = frameCheck == undefined ? "idle" : frameCheck.wrong ? "bad" : "ok";
+  const frameText = frameCheck == undefined ? t("console2.worldFrameCheckPending")
+    : t(frameCheck.wrong ? "console2.worldFrameCheckWrong" : "console2.worldFrameCheckOk", frameCheck.values) +
+      (!frameCheck.wrong && centerFrame && savedFrame !== CENTER_FRAME ? t("console2.worldFrameMeasuredNote") : "");
+  const frameRow = snapshot.lifecycleConfig.world_frame != undefined && !kernelMode && (
+    <>
+      <div className="c-k" title={t("console2.worldFrameTitle")}>
+        {t("console2.worldFrame")}<i>{t("console2.worldFrameSub")}</i>
+      </div>
+      <div className="c-seg" role="group" aria-label={t("console2.worldFrame")}>
+        <button type="button" aria-pressed={configDraft.world_frame === "hope"} disabled={configLocked}
+          aria-label={t("console2.worldFrameHopeLabel")} title={t("console2.worldFrameHopeTitle")} onClick={() => { selectDraft("world_frame", "hope"); }}>
+          {t("console2.worldFrameHope")}<small>{t("console2.worldFrameHopeSub")}</small>
+        </button>
+        <button type="button" aria-pressed={centerFrame} disabled={configLocked}
+          aria-label={t("console2.worldFrameCenterLabel")} title={t("console2.worldFrameCenterTitle")}
+          onClick={() => { if (!centerFrame) { selectDraft("world_frame", CENTER_FRAME); } }}>
+          {t("console2.worldFrameCenter")}<small>{t("console2.worldFrameCenterSub")}</small>
+        </button>
+      </div>
+      {(centerFrame || frameCheck != undefined) && <>
+        <div className="c-k" />
+        {frameCheck?.wrong === true ? <div className="c-why c-bad">
+          <span>{measuredFrame != undefined ? `${frameText} ${t("console2.worldFrameMeasured")} ` : frameText}</span>
+          {measuredFrame != undefined && <button type="button" className="c-btn c-sm" disabled={configLocked}
+            onClick={() => { selectDraft("world_frame", measuredFrame); }}>{t("console2.worldFrameMeasuredApply")}</button>}
+        </div> : (
+          <div className={`c-status c-${frameTone}`} title={frameText}>
+            <span className={`c-dot c-${frameTone}`} />
+            <span>{frameText}</span>
+          </div>
+        )}
+      </>}
     </>
   );
 
@@ -2574,6 +2737,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       return unavailable !== 0 ? unavailable : x.index - y.index;
     });
   const currentPolicy = selectedPolicyRow == undefined ? undefined : policyRowView(selectedPolicyRow);
+  const pendingPolicy = pendingChoice?.kind === "policy"
+    ? displayPolicyRows.find((row) => row.model === pendingChoice.value) : undefined;
   const policyPicker = (
     <div className="c-pick">
       <button type="button" className="c-pick-cur" aria-haspopup="listbox" aria-expanded={policyOpen}
@@ -2583,7 +2748,8 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         <span className="c-pn">{selectedPolicyRow?.name ?? (field?.policy_model != undefined
           ? POLICY_NAMES[field.policy_model] ?? field.policy_model : t("console2.policyNone"))}</span>
         {currentPolicy != undefined ? policyCaps(currentPolicy) : <span />}
-        <span className="c-pnote">{currentPolicy?.note ?? ""}</span>
+        <span className="c-pnote">{pendingPolicy != undefined
+          ? t("console2.switchingTo", { name: pendingPolicy.name }) : currentPolicy?.note ?? ""}</span>
         <span className={`c-pstate ${currentPolicy?.live === true ? "c-live" : ""}`}>{currentPolicy?.state ?? ""}</span>
         <span className="c-caret" aria-hidden="true">{"▾"}</span>
       </button>
@@ -2600,7 +2766,10 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             title={view.reason !== "" ? view.reason : undefined}
             aria-label={row.label == undefined ? row.name : t.text(row.label)}
             aria-selected={view.selected} aria-pressed={view.selected}
-            onClick={() => { setPolicyOpen(false); void fieldCommand({op: "set_policy_model", model: row.model}); }}>
+            onClick={() => {
+              setPolicyOpen(false);
+              void choose({ kind: "policy", value: row.model }, { op: "set_policy_model", model: row.model });
+            }}>
             <span className="c-radio" />
             <span className="c-pn">{row.name}</span>
             {policyCaps(view)}
@@ -2612,28 +2781,51 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       </div>
     </div>
   );
+  // Saved with the model on the robot and read at START, so it is locked like the model choice itself.
+  const tiltRow = !kernelMode && confirmedPolicy != undefined && confirmedTilt != undefined && (
+    <>
+      <div className="c-k" data-card="tilt" title={t("console2.tiltTitle")}>
+        {t("console2.tilt")}<i>{t("console2.tiltSub")}</i>
+      </div>
+      <div className="c-seg" role="group" aria-label={t("console2.tilt")}>
+        {(["mocap", "imu"] as const).map((source) => (
+          <button key={source} type="button" aria-pressed={confirmedTilt === source}
+            aria-busy={isPendingChoice(pendingChoice, "tilt", source)} disabled={!assetEditable}
+            title={t(source === "imu" ? "console2.tiltImuTitle" : "console2.tiltMocapTitle")}
+            onClick={() => {
+              if (confirmedTilt === source) { return; }
+              void choose({ kind: "tilt", value: source },
+                { op: "set_base_tilt", model: confirmedPolicy, enabled: source === "imu" });
+            }}>
+            {t(source === "imu" ? "console2.tiltImu" : "console2.tiltMocap")}
+            <small>{t(source === "imu" ? "console2.tiltImuSub" : "console2.tiltMocapSub")}</small>
+          </button>
+        ))}
+      </div>
+      {confirmedTilt === "imu" && <><div className="c-k" /><div className="c-hint">{t("console2.tiltImuHint")}</div></>}
+    </>
+  );
   const sessionCard = (
     <div className={`c-card c-session ${kernelMode ? "c-kcard" : ""}`} data-card="mocap">
       <div className="c-lbl" title={t("hopeA3Console.switchWhileStoppedThenStartToLoadEach")}>
         {t("console2.sessionSettings")}
-        {!assetEditable && <span className="c-r" title={t("hopeA3Console.confirmConfigurationAndStopTheLifecycleBeforeSelecting")}>{t("console2.lockedHint")}</span>}
+        {pendingChoice != undefined ? <span className="c-r" role="status">{t("console2.switching")}</span>
+          : !assetEditable && <span className="c-r" title={t("hopeA3Console.confirmConfigurationAndStopTheLifecycleBeforeSelecting")}>{t("console2.lockedHint")}</span>}
       </div>
       <div className="c-setgrid">
-        <div className="c-k" data-card="mode">{t("console2.runMode")}</div>
+        {/* There is no run mode choice: mocap system "None" is the serve test (Kernel session on the robot).
+            Only a robot that reports it with a real mocap system still needs the way back. */}
+        {kernelMode && confirmedSource !== "none" && <><div className="c-k" data-card="mode">{t("console2.runMode")}</div>
         <div className="c-seg" role="group" aria-label={t("hopeA3Console.operatingMode")}>
-          <button type="button" aria-pressed={field?.mode === "OPTITRACK"} disabled={!assetEditable}
+          <button type="button" aria-pressed={false} disabled={!assetEditable}
+            aria-busy={isPendingChoice(pendingChoice, "mode", "OPTITRACK")}
             title={t("hopeA3Console.normalPlayStartsTheLaptopDataPipelineFor")}
-            onClick={() => { switchMode("OPTITRACK"); }}>
+            onClick={() => { void choose({ kind: "mode", value: "OPTITRACK" }, { op: "set_mode", mode: "OPTITRACK" }); }}>
             {t("console2.modeNormal")}<small>{t("console2.modeNormalSub")}</small>
           </button>
-          <button type="button" className="c-kopt" aria-pressed={kernelMode} disabled={!assetEditable}
-            title={t("hopeA3Console.noMocapImuStanceFootOdometryEstimatedLocal")}
-            onClick={() => { switchMode("KERNEL"); }}>
-            {t("console2.modeKernel")}<small>{t("console2.modeKernelSub")}</small>
-          </button>
-        </div>
+        </div></>}
         <div className="c-k" data-card="csv"
-          title={`${t("hopeA3Console.uploadsUseTheRunnerCsvValidatorAndNever")}\n${t("hopeA3Console.selectKernelModeUploadWhileStoppedThenRun")}`}>
+          title={t("hopeA3Console.uploadsUseTheRunnerCsvValidatorAndNever")}>
           {t("console2.serveCsv")}
         </div>
         <div className="c-filebox c-filebox-row">
@@ -2646,7 +2838,11 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
         {kernelMode && <><div className="c-k" /><div className="c-grow"><CsvTimeline csv={csvStatus} kernelMode={kernelMode} /></div></>}
         <div className="c-k" data-card="policy" title={selectedPolicyLabel}>{t("console2.policy")}</div>
         {policyPicker}
+        {kernelMode && field?.mocap_policy_model != undefined && <><div className="c-k" /><div className="c-hint">
+          {t("console2.kernelModelSwap", { current: policyName, name: POLICY_NAMES[field.mocap_policy_model] ?? field.mocap_policy_model })}</div></>}
+        {tiltRow}
         {sideRow}
+        {frameRow}
         {kernelMode ? <>
           <div className="c-k">{t("console2.localization")}</div>
           <div className="c-status c-kern" title={t("hopeA3Console.noMocapImuStanceFootOdometryEstimatedLocal")}>
@@ -2660,8 +2856,12 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             title={t("hopeA3Console.afterSwitchingRestartLaptopMocapBallBridgeThen")}>
             {ballModels.map((model) => (
               <button key={model.value} type="button" aria-pressed={ballDisplay.value === model.value}
+                aria-busy={isPendingChoice(pendingChoice, "ball", model.value)}
                 disabled={ballModelLocked} title={model.title}
-                onClick={() => { if (ballDisplay.value !== model.value) { void fieldCommand({ op: "set_ball_model", model: model.value }); } }}>
+                onClick={() => {
+                  if (ballDisplay.value === model.value) { return; }
+                  void choose({ kind: "ball", value: model.value }, { op: "set_ball_model", model: model.value });
+                }}>
                 {model.label}<small>{model.sub}</small>
               </button>
             ))}
@@ -2685,10 +2885,10 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
   const hwCard = (
     <div className="c-card" data-card="hw">
       <div className="c-lbl" title={`${t("hopeA3Console.editAndConfirmConfigurationWhileStoppedChangingThe")}\n${mocapHelp}`}>
-        {kernelMode ? t("console2.hardware") : t("console2.rig")}
+        {t("console2.rig")}
       </div>
       <div className="c-grid4">
-        {!kernelMode && <>
+        {(!kernelMode || confirmedSource === "none") && <>
           <div className="c-k">{t("console2.mocapSystem")}</div>
           <div className="c-seg c-span3" role="group" aria-label={t("hopeA3Console.mocapInput")}>
             {mocapSources.map((source) => (
@@ -2752,11 +2952,11 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             <div className="c-inrow c-span3">
               <span className="c-hint c-grow" role="status">{mocapRecoveryText(mocapRecovery, t)}</span>
               <button type="button" className="c-btn c-sm"
-                disabled={mocapRecovery?.manual_allowed !== true || !lifecycleStopped || lifecycleBusy ||
-                  fieldBusy || field?.busy === true || !(configApplied || hduConfigApplied) || configTouched ||
-                  timeCalibrationBlocksStart}
-                onClick={() => void fieldCommand({ op: "reconnect_mocap" })}>
-                {mocapRecovery?.state === "RECONNECTING" ? t("mocapRecovery.reconnecting") : t("mocapRecovery.reconnect")}
+                disabled={!mocapView.canReconnect || fieldBusy || field?.busy === true ||
+                  !(configApplied || hduConfigApplied) || configTouched}
+                title={mocapButtonTitle}
+                onClick={reconnectMocap}>
+                {mocapButtonText}
               </button>
             </div>
           </>}
@@ -2788,10 +2988,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
               <button key={profile} type="button"
                 aria-pressed={configDraft.operator_profile === profile}
                 disabled={configLocked}
-                onClick={() => {
-                  setConfigTouched(true);
-                  setConfigDraft((current) => ({ ...current, operator_profile: profile }));
-                  }}>
+                onClick={() => { selectDraft("operator_profile", profile); }}>
                 {profile === "mac" ? t("hopeA3Console.mac") : t("hopeA3Console.linux")}
               </button>
             ))}
@@ -2817,8 +3014,10 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
 
   // ---- play ----
   const plannerFresh = isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500);
-  // FT128 163000 runs FT48's packetizer, so it reads the same feature topics.
-  const featureKey = field?.policy_model === "model137000" || field?.policy_model === "model163000" ? "ft48IncomingFeatures"
+  // FT128 163000, FT158 221000, FT166 196000, FT172 199000, FT200 205000 and FT211 213000 run FT48's packetizer, so they read the same feature topics.
+  const featureKey = field?.policy_model === "model137000" || field?.policy_model === "model163000" ||
+    field?.policy_model === "model221000" || field?.policy_model === "model196000" ||
+    field?.policy_model === "model199000" || field?.policy_model === "model205000" || field?.policy_model === "model213000" ? "ft48IncomingFeatures"
     : field?.policy_model === "model159000" ? "incomingFeatures" : undefined;
   const featureTopic = featureKey && TOPICS[featureKey];
   const featureState = fieldFresh && featureKey && featureTopic && isFresh(snapshot, featureTopic, now, 2500)
@@ -2861,11 +3060,11 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
       current: currentNode === "stand", disabled: gates.standBlocked, busy: busy.stand === true,
       reason: offlineReason, shortcut: "stand", onClick: () => void invoke("stand") },
     { id: "receive",
-      label: kernelMode ? (currentNode === "receive" ? t("console2.nodeReceiveTestNow") : t("console2.nodeReceiveTest"))
-        : currentNode === "receive" ? t("console2.nodeReceiveNow") : t("console2.nodeReceive"),
-      sub: !receiveDisabled && snapshot.localRole !== "RECEIVER" ? t("console2.subSwitchToReceiver") : kernelMode ? "IMU · MOTION" : "MOTION",
+      label: currentNode === "receive" ? t("console2.nodeReceiveNow") : t("console2.nodeReceive"),
+      sub: !receiveDisabled && snapshot.localRole !== "RECEIVER" ? t("console2.subSwitchToReceiver") : kernelMode ? t("console2.subNeedsMocap") : "MOTION",
       kernelMode, current: currentNode === "receive", disabled: receiveDisabled, busy: receiveBusy,
-      reason: offlineReason ?? (!runnerStanding ? t("console2.reasonStandFirst") : !receiveRoleOk ? roleReason("RECEIVER") : undefined),
+      reason: offlineReason ?? (kernelMode ? t("console2.reasonNeedsMocap")
+        : !runnerStanding ? t("console2.reasonStandFirst") : !receiveRoleOk ? roleReason("RECEIVER") : undefined),
       shortcut: "ready",
       onClick: () => {
         if (snapshot.localRole === "RECEIVER") { void invoke("ready"); return; }
@@ -3340,6 +3539,9 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
               </div>
             </fieldset>
           )}
+          {serveTransitionGap != undefined && (
+            <div className="c-banner c-warn" role="status" data-card="serve-transition"><span>{serveTransitionGap}</span></div>
+          )}
           <div className="c-tabs" role="tablist" aria-label={t("console2.tabs")}>
             {tabs.map((entry) => (
               <button key={entry.id} type="button" role="tab" aria-selected={activeTab === entry.id}
@@ -3371,7 +3573,7 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
             <div className={`c-card ${kernelMode ? "c-kcard" : ""}`}>
               <div className="c-diagram" style={{ aspectRatio: `${GRAPH_W} / ${graphHeight({ kernelMode })}` }}>
                 <GraphEdges kernelMode={kernelMode} edge={edgeState} autoLive={currentNode === "serve"}
-                  receiveLabel={kernelMode ? t("console2.nodeReceiveTest") : t("console2.edgeReady")} />
+                  receiveLabel={t("console2.edgeReady")} />
                 {graphNodes.map((node) => <GraphNode key={node.id} {...node} />)}
               </div>
               <div className="c-keys c-hint" title={t("hopeA3Console.runnerShortcuts")}>

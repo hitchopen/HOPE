@@ -85,6 +85,27 @@ test('mocap connection row: in-flight, live, wrong body, failure and none', () =
   assert.equal(view({ recovery: allowed({ error: 'UNMANAGED_BRIDGE_PRESENT' }) }).tone, 'bad');
   const none = view({ source: 'none', target: '' });
   assert.deepEqual([none.tone, none.canReconnect], ['idle', false]);
+  const off = { source: 'none', target: '', connect: { source: 'motive', ip: '192.0.2.50', found: false, name: 'OptiTrack' } };
+  assert.equal(view(off).canReconnect, true);
+  assert.equal(view({ ...off, inSession: true }).canReconnect, false);
+  assert.equal(view({ ...off, requesting: true }).canReconnect, false);
+  assert.equal(view({ ...off, calibrating: true }).canReconnect, false);
+  assert.doesNotMatch(view(off).text, /检测到/);
+  assert.match(view({ ...off, connect: { ...off.connect, found: true } }).text, /检测到.*OptiTrack.*192\.0\.2\.50/);
+  assert.match(view({ source: 'none', target: '', silent: 'noVrpnIp' }).text, /青瞳地址还没填/);
+});
+test('connect mocap: the last system at once, otherwise the one that is switched on', () => {
+  const { pickMocap } = require('./loadSource.cjs')('mocapRecovery');
+  const saved = { motive_ip: '10.0.0.1', vrpn_ip: '10.0.0.2' };
+  const servers = (motive, vrpn) => ({ motive: { ip: '10.0.0.1', answers: motive }, vrpn: { ip: '10.0.0.2', answers: vrpn } });
+  const pick = (last, on, ips = saved) => { const p = pickMocap(ips, last, on); return p && [p.source, p.ip, p.found]; };
+  assert.deepEqual(pick('motive', servers(false, true)), ['motive', '10.0.0.1', false]);  // the last one wins over the answer
+  assert.deepEqual(pick('vrpn', undefined), ['vrpn', '10.0.0.2', false]);                 // and needs no answer at all
+  assert.deepEqual(pick(null, servers(false, true)), ['vrpn', '10.0.0.2', true]);
+  assert.deepEqual(pick(null, servers(true, false)), ['motive', '10.0.0.1', true]);
+  assert.deepEqual(pick('vrpn', servers(true, false), { ...saved, vrpn_ip: '' }), ['motive', '10.0.0.1', true]);
+  assert.equal(pick(null, servers(false, false)), undefined);
+  assert.equal(pick(null, undefined), undefined);
 });
 test('mocap connection row: disabled while time calibration owns the interlock', () => {
   const v = view({ calibrating: true });
@@ -96,4 +117,20 @@ test('normal-mode START blocked only by the missing mocap receiver says so', () 
   assert.notEqual(startBlockReason({...blocked, mocapDown:true}), startBlockReason(blocked));
   // Unconfirmed edits still win: they are the actionable cause.
   assert.equal(startBlockReason({...blocked, mocapDown:true, configTouched:true}), startBlockReason({...blocked, configTouched:true}));
+});
+
+test('reconnect during a session: allowed, explained, and confirmed only while mocap steers the robot', () => {
+  const {reconnectNeedsConfirm} = require('./loadSource.cjs')('mocapRecovery');
+  const running = view({ inSession: true });
+  assert.equal(running.canReconnect, true);
+  assert.match(running.buttonTitle, /PD 站立/);
+  assert.notEqual(running.buttonTitle, view().buttonTitle);
+  const starting = view({ inSession: true, recovery: allowed({ manual_allowed: false, manual_blocked_code: 'STARTING', manual_blocked_reason: 'x y' }) });
+  assert.equal(starting.canReconnect, false);
+  assert.match(starting.buttonTitle, /几秒/);
+  for (const mode of ['MOTION', 'SERVE', 'DOCK']) {
+    assert.equal(reconnectNeedsConfirm(mode, true), true);
+    assert.equal(reconnectNeedsConfirm(mode, false), false);  // mocap already gone: one click repairs it
+  }
+  for (const mode of ['PASSIVE', 'PD_STAND', 'WALK_STAND', undefined]) { assert.equal(reconnectNeedsConfirm(mode, true), false); }
 });

@@ -1,13 +1,15 @@
 import { ReactElement, useState } from "react";
 import { useI18n } from "./LanguageContext";
 
-const names = ["pre_net", "stream", "serve_spin", "flight_spin"] as const;
+// Bit order is the packetizer's feature mask: 1, 2, 4, 8, 16, 32, 64.
+const names = ["pre_net", "stream", "serve_spin", "flight_spin", "own_spin", "bounce_prior", "bounce_serve"] as const;
+const maskLimit = (1 << names.length) - 1;
 export type IncomingFeature = typeof names[number];
 export type IncomingState = { active: number; requested: number };
 export function decodeIncomingFeatures(data: unknown): IncomingState | undefined {
   if (!(Array.isArray(data) || data instanceof Uint8Array) || data.length !== 2) return undefined;
   const [active, requested] = data;
-  if (![active, requested].every(x => Number.isInteger(x) && x >= 0 && x <= 15)) return undefined;
+  if (![active, requested].every(x => Number.isInteger(x) && x >= 0 && x <= maskLimit)) return undefined;
   return { active, requested };
 }
 export function IncomingFeatures({state, available, apply}: {

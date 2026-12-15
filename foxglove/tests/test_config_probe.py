@@ -6,7 +6,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'laptop'))
-from hope_config_probe import read_receipt, probe
+import hope_config_probe
+from hope_config_probe import mocap_servers, motive_answers, read_receipt, probe
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    monkeypatch.setattr(hope_config_probe, 'mocap_servers', lambda *args: {})
 
 @pytest.fixture
 def receipt():
@@ -33,6 +38,34 @@ def test_current_receiver_matches(receipt,tmp_path):
     proc(tmp_path,'/opt/vrpn/client_node',dict(receipt,ROS_STATIC_PEERS='192.168.8.182;127.0.0.1'))
     value=probe(receipt,tmp_path,Mock(return_value=SimpleNamespace(stdout='active\n')))
     assert value['processes'][0]['matches']
+
+@pytest.mark.parametrize('saved,running,matches', [
+    (None, None, True),            # receipt and receiver both predate the selection: hope
+    (None, 'hope', True), ('hope', None, True), ('center_xpos', 'center_xpos', True),
+    ('center_xpos', None, False),  # receiver still on the hope world after the selection changed
+    ('center_xpos', 'center_xneg', False), ('hope', 'center_ypos', False)])
+def test_receiver_must_run_the_world_frame_of_the_receipt(receipt, tmp_path, saved, running, matches):
+    if saved is not None:
+        receipt = dict(receipt, HOPE_LIFECYCLE_WORLD_FRAME=saved)
+    env = dict(receipt, ROS_STATIC_PEERS='192.168.8.182;127.0.0.1')
+    env.pop('HOPE_LIFECYCLE_WORLD_FRAME', None)
+    if running is not None:
+        env['HOPE_LIFECYCLE_WORLD_FRAME'] = running
+    proc(tmp_path, '/opt/vrpn/client_node', env)
+    value = probe(receipt, tmp_path, Mock(return_value=SimpleNamespace(stdout='active\n')))
+    assert value['processes'][0]['matches'] is matches
+    assert value['processes'][0]['runtime_values']['WORLD_FRAME'] == (running or 'hope')
+
+
+def test_vrpn_relay_parameter_must_match_the_receipt_world_frame(receipt):
+    from mocap_config_evidence import endpoint_evidence
+    parameters = {'server': '192.168.100.99', 'port': 3883, 'position_scale': 0.001, 'pants_profile': 'v4',
+                  'table_side': 'P1', 'follow_lifecycle_config': True, 'world_frame_selection': 'hope'}
+    assert endpoint_evidence('vrpn_relay', parameters, receipt)['matches']
+    centre = dict(receipt, HOPE_LIFECYCLE_WORLD_FRAME='center_yneg')
+    assert not endpoint_evidence('vrpn_relay', parameters, centre)['matches']
+    assert endpoint_evidence('vrpn_relay', dict(parameters, world_frame_selection='center_yneg'), centre)['matches']
+
 
 def test_receipt_is_data_and_duplicates_rejected(tmp_path):
     p=tmp_path/'receipt';p.write_text("# generated\nKEY='a b'\nEMPTY=''\n")
@@ -130,3 +163,33 @@ def test_field_display_must_own_listening_socket(receipt, tmp_path, monkeypatch)
     assert probe(receipt, tmp_path)['display_active']
     tcp.write_text(tcp.read_text().replace('0100007F','00000000'))
     assert not probe(receipt, tmp_path)['display_active']
+
+
+@pytest.mark.parametrize('source,ips,motive_on,vrpn_on,expected', [
+    # Mocap None: both are asked, each at its own address.
+    ('none', ('10.0.0.1', '10.0.0.2'), True, True, {'motive': ('10.0.0.1', True), 'vrpn': ('10.0.0.2', True)}),
+    ('none', ('10.0.0.1', ''), False, True, {'motive': ('10.0.0.1', False), 'vrpn': ('10.0.0.1', True)}),
+    ('none', ('', ''), True, True, {'motive': ('', None), 'vrpn': ('', None)}),
+    # A mocap system is in use: nobody is asked.
+    ('motive', ('10.0.0.1', '10.0.0.2'), True, True, {'motive': ('10.0.0.1', None), 'vrpn': ('10.0.0.2', None)}),
+    ('vrpn', ('10.0.0.1', '10.0.0.2'), True, True, {'motive': ('10.0.0.1', None), 'vrpn': ('10.0.0.2', None)})])
+def test_mocap_servers_tells_optitrack_from_chingmu(source, ips, motive_on, vrpn_on, expected):
+    receipt = {'HOPE_LIFECYCLE_MOCAP_SOURCE': source, 'HOPE_LIFECYCLE_MOTIVE_IP': ips[0],
+               'HOPE_LIFECYCLE_VRPN_IP': ips[1], 'HOPE_LIFECYCLE_VRPN_PORT': '3883'}
+    value = mocap_servers(receipt, motive=lambda ip: motive_on, vrpn=lambda ip, port: vrpn_on and port == 3883)
+    assert {name: (row['ip'], row['answers']) for name, row in value.items()} == expected
+
+
+def test_motive_is_asked_without_registering_a_streaming_client():
+    import socket
+    import threading
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+        server.bind(('127.0.0.1', 0)); server.settimeout(2)
+        asked = []
+
+        def serve():
+            request, peer = server.recvfrom(64)
+            asked.append(request); server.sendto(b'\x01\x00\x06\x00Motive', peer)
+        thread = threading.Thread(target=serve); thread.start()
+        assert motive_answers('127.0.0.1', server.getsockname()[1]); thread.join()
+    assert asked == [b'\x0e\x00\x00\x00']

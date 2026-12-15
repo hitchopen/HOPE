@@ -63,6 +63,8 @@ class FlightPacketizerNode final : public rclcpp::Node {
 
   void configure_feature_controls();
   void apply_features(unsigned mask);
+  // The trajectory's switches (bits 1-32) and the play state's bounce_serve (64).
+  unsigned active_features() const;
   void publish_features();
   std::string feature_state_file_;
   unsigned requested_features_ = 0;

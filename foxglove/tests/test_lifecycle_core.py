@@ -58,6 +58,7 @@ class LifecycleConfigTests(unittest.TestCase):
                 "vrpn_port": "3883",
                 "vrpn_units": "mm",
                 "vrpn_world_frame_confirmed": "false",
+                "world_frame": "hope",
             },
         )
 
@@ -170,7 +171,7 @@ class LifecycleConfigTests(unittest.TestCase):
             save_config_atomic(path, config)
             self.assertEqual(load_config(path), config)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(json.loads(path.read_text())["schema_version"], 8)
+            self.assertEqual(json.loads(path.read_text())["schema_version"], 9)
 
     def test_unconfirmed_or_malformed_documents_fail(self):
         document = config_to_document(self.valid_config(revision=1))
@@ -317,3 +318,49 @@ def test_main_schema_3_4_upgrade_keeps_mac_identity_and_old_clients_keep_field_v
         updated = apply_config_updates(current, list(request.items()))
         assert updated.values() == {**current.values(), "laptop_wifi_ip": "192.168.8.182"}
         assert updated.revision == 36
+
+
+def test_world_frame_defaults_to_hope_and_survives_older_documents_and_clients(tmp_path):
+    from hope_lifecycle_core import MOCAP_BINDING_FIELDS, V8_CONFIG_FIELDS, WORLD_FRAMES
+    current = LifecycleConfig(
+        laptop_wifi_ip="10.42.20.1", hdu_wifi_ip="10.42.20.10", mdu_internal_ip="10.42.10.12",
+        motive_ip="169.254.10.221", mocap_source="motive", revision=50)
+    # A schema-8 file was saved before the selection existed: that setup is the hope world.
+    document = config_to_document(current)
+    document["schema_version"] = 8
+    document.pop("world_frame")
+    assert config_from_document(document).world_frame == "hope"
+    for frame in WORLD_FRAMES:
+        updated = apply_config_updates(current, list({**current.values(), "world_frame": frame}.items()))
+        path = tmp_path / "config.json"
+        save_config_atomic(path, updated)
+        assert json.loads(path.read_text())["world_frame"] == frame
+        assert load_config(path).world_frame == frame
+    for invalid in ("", "HOPE", "center", "center_zpos", "P1", None, 1):
+        try:
+            apply_config_updates(current, list({**current.values(), "world_frame": invalid}.items()))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"invalid world frame accepted: {invalid!r}")
+        try:
+            config_from_document({**config_to_document(current), "world_frame": invalid})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"invalid saved world frame accepted: {invalid!r}")
+    # A Console that predates the field (schema-8 request) must not move the world back to hope.
+    selected = apply_config_updates(current, list({**current.values(), "world_frame": "center_xpos"}.items()))
+    older = apply_config_updates(selected, [(name, selected.values()[name]) for name in V8_CONFIG_FIELDS])
+    assert older.world_frame == "center_xpos" and older.revision == selected.revision + 1
+    assert "world_frame" in MOCAP_BINDING_FIELDS
+
+
+def test_changing_the_world_frame_withdraws_the_vrpn_world_attestation():
+    attested = LifecycleConfig(
+        laptop_wifi_ip="10.42.20.1", hdu_wifi_ip="10.42.20.10", mdu_internal_ip="10.42.10.12",
+        vrpn_ip="192.168.100.99", mocap_source="vrpn", vrpn_world_frame_confirmed="true", revision=7)
+    same = apply_config_updates(attested, list(attested.values().items()))
+    assert same.vrpn_world_frame_confirmed == "true"
+    moved = apply_config_updates(attested, list({**attested.values(), "world_frame": "center_xneg"}.items()))
+    assert moved.world_frame == "center_xneg" and moved.vrpn_world_frame_confirmed == "false"

@@ -225,9 +225,12 @@ def laptop_matches(config, result):
                 'HOPE_LIFECYCLE_MOCAP_SOURCE': config.mocap_source, 'HOPE_LIFECYCLE_PANTS_PROFILE': config.pants_profile,
                 'HOPE_LIFECYCLE_VRPN_IP': config.vrpn_ip, 'HOPE_LIFECYCLE_VRPN_PORT': config.vrpn_port,
                 'HOPE_LIFECYCLE_VRPN_UNITS': config.vrpn_units, 'HOPE_LIFECYCLE_MOTIVE_IP': config.motive_ip,
-                'HOPE_VRPN_WORLD_FRAME_CONFIRMED': config.vrpn_world_frame_confirmed}
-    mismatches = {k: {'expected': v, 'actual': result.get('receipt', {}).get(k)} for k, v in expected.items()
-                  if result.get('receipt', {}).get(k) != v}
+                'HOPE_VRPN_WORLD_FRAME_CONFIRMED': config.vrpn_world_frame_confirmed,
+                'HOPE_LIFECYCLE_WORLD_FRAME': config.world_frame}
+    # A Laptop helper that predates the world-frame selection only ever started the hope world.
+    actual = {'HOPE_LIFECYCLE_WORLD_FRAME': 'hope', **result.get('receipt', {})}
+    mismatches = {k: {'expected': v, 'actual': actual.get(k)} for k, v in expected.items()
+                  if actual.get(k) != v}
     processes = result.get('processes', [])
     for process in processes:
         if process.get('matches') is not True:

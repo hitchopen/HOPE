@@ -1,29 +1,29 @@
 /*
  * HOPE A3 Console 2.0. Everything is scoped under .hope-console: Foxglove injects
  * extension CSS globally, so no rule may style other panels.
- * Single dark theme (Foxglove dark operator setup); Kernel debug is marked in violet.
+ * Single dark theme, the same blue-black as the live 3D panel; Kernel debug is marked in violet.
  */
 .hope-console {
-  --bg: #0d1014;
-  --chrome: #13171c;
-  --panel: #171b21;
-  --raised: #1e242c;
-  --raised2: #252c36;
-  --line: #2b333e;
-  --fg: #e7ebf0;
-  --muted: #8c97a6;
-  --dim: #5d6876;
-  --accent: #4ea1ff;
+  --bg: #080d14;
+  --chrome: #0d141d;
+  --panel: #0f1722;
+  --raised: #162131;
+  --raised2: #1e2d41;
+  --line: #26364a;
+  --fg: #e7edf5;
+  --muted: #8fa0b5;
+  --dim: #5f7288;
+  --accent: #6cb8ff;
   --accent-ink: #06121f;
   --ok: #38c98a;
-  --warn: #f0b544;
+  --warn: #ffb648;
   --bad: #f2555a;
-  --idle: #5d6876;
+  --idle: #5f7288;
   --kern: #b48cff;
   --ok-bg: rgb(56 201 138 / 12%);
-  --warn-bg: rgb(240 181 68 / 13%);
+  --warn-bg: rgb(255 182 72 / 13%);
   --bad-bg: rgb(242 85 90 / 14%);
-  --acc-bg: rgb(78 161 255 / 13%);
+  --acc-bg: rgb(108 184 255 / 13%);
   --kern-bg: rgb(180 140 255 / 14%);
   --font: "IBM Plex Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
@@ -275,6 +275,7 @@
   font-size: 12px;
   font-weight: 600;
 }
+.hope-console .c-banner.c-warn { background: var(--warn-bg); color: var(--warn); }
 .hope-console .c-banner.c-bad { background: var(--bad-bg); color: var(--bad); }
 .hope-console .c-banner button {
   padding: 4px 10px;
@@ -359,6 +360,9 @@
 .hope-console .c-seg button[aria-pressed="true"] small { color: var(--muted); }
 .hope-console .c-seg button.c-kopt[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--kern); color: var(--kern); }
 .hope-console .c-seg button:disabled { opacity: 0.45; }
+/* While switching, the frame sits on the clicked option only. */
+.hope-console .c-seg button[aria-busy="true"] { opacity: 1; background: var(--raised2); color: var(--fg); box-shadow: inset 0 0 0 1px var(--accent); }
+.hope-console .c-seg:has(> button[aria-busy="true"]) > button[aria-pressed="true"]:not([aria-busy="true"]) { background: transparent; color: var(--muted); box-shadow: none; }
 .hope-console .c-seg button[aria-pressed="true"]:disabled { opacity: 0.8; }
 .hope-console .c-seg button:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--fg); }
 .hope-console .c-seg.c-seg-sm button { padding: 5px 8px; font-size: 12px; }
@@ -964,7 +968,7 @@
   z-index: 4;
   margin: 0 -12px -12px;
   padding: 10px 12px 12px;
-  background: linear-gradient(180deg, rgb(23 27 33 / 0%), var(--panel) 28%);
+  background: linear-gradient(180deg, rgb(15 23 34 / 0%), var(--panel) 28%);
 }
 .hope-console .c-cfgbar .c-lsub { border: 1px solid var(--line); background: var(--raised); box-shadow: 0 -8px 20px rgb(0 0 0 / 35%); }
 .hope-console .c-cfgbar { display: flex; flex-direction: column; gap: 8px; }

@@ -18,6 +18,10 @@ export function mocapSetupCommand(config: Record<string, string>, session?: stri
     config.gripper_profile, config.mocap_source, config.vrpn_ip === "" ? "NONE" : config.vrpn_ip,
     config.vrpn_port, config.vrpn_units, config.pants_profile,
     config.vrpn_world_frame_confirmed ?? "false"];
+  // Only a robot that reports the world-frame selection has a helper that accepts it.
+  if (config.world_frame != undefined && config.world_frame !== "") {
+    args.push(config.world_frame);
+  }
   const sessionValue = session && /^model21800_\d{8}T\d{6}Z$/.test(session)
     ? quote(session) : '"model21800_$(date -u +%Y%m%dT%H%M%SZ)"';
   const command = `bash foxglove/helpers/hope-lifecycle start-laptop ${sessionValue} ${args.map((value) => quote(value ?? "")).join(" ")}`;
