@@ -31,6 +31,18 @@ class PolicyModelsTest(unittest.TestCase):
   self.select('model11999');self.assertEqual(self.field.runner_selection(self.config),('OPTITRACK','DEFAULT'))
   self.assertEqual(json.loads((self.root/'field/selection.json').read_text())['policy_model'],'model11999')
   self.select('model14600');self.assertEqual(self.field.status()['policy_model'],'model14600')
+ def test_selection_from_a_fresh_list_does_not_rehash_every_bundle(self):
+  from unittest.mock import patch
+  self.field.refresh_policy_models(self.config);self.calls.clear()
+  self.select('model11999')
+  self.assertNotIn('list_policy_models',[r['op'] for _,r in self.calls])
+  for stale in ('age','revision'):
+   with self.subTest(stale=stale):
+    self.calls.clear()
+    if stale=='age': self.field._policy_checked_at-=31
+    else: self.field._policy_config_revision=-1
+    self.select('model14600')
+    self.assertEqual([r['op'] for _,r in self.calls].count('list_policy_models'),2)
  def test_uncertain_second_write_rolls_back_both(self):
   self.select('model14600');self.fail=True
   with self.assertRaisesRegex(ValueError,'timeout'):self.select('model11999')
@@ -50,11 +62,79 @@ class PolicyModelsTest(unittest.TestCase):
  def test_mismatched_endpoints_reject_start(self):
   self.select('model11999');handle(self.roots['mdu'],{'op':'select_policy_model','model':'model14600'})
   with self.assertRaisesRegex(ValueError,'differs'):self.field.runner_selection(self.config)
- def test_kernel_rejected_for11999_in_both_orders(self):
+ def tilt(self,model,enabled,stopped=True):
+  return self.field.command({'op':'set_base_tilt','model':model,'enabled':enabled},self.config,stopped=stopped)
+ def test_base_tilt_is_saved_in_the_selected_models_own_slot(self):
+  root=self.roots['mdu'];catalog=json.loads((root/'catalog.json').read_text())
+  for name in ('model14600','model11999'):
+   slot=root/name;slot.mkdir();(slot/'run_a3_pingpong.sh').write_text('[[ -r base_tilt_from_imu ]]\n' )
+   catalog['models'][name]['deployment']=str(slot)
+  (root/'catalog.json').write_text(json.dumps(catalog))
+  shown=lambda:{k:v['base_tilt_from_imu'] for k,v in self.field.refresh_policy_models(self.config)['policy_models'].items()}
+  self.assertEqual(shown(),{'model14600':False,'model11999':False,'model12600':None})
   self.select('model11999')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
-  self.select('model14600');self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.select('model11999')
+  self.assertIs(self.tilt('model11999',True)['policy_models']['model11999']['base_tilt_from_imu'],True)
+  self.assertEqual((root/'model11999/base_tilt_from_imu').read_text(),'1\n')
+  self.assertFalse((root/'model14600/base_tilt_from_imu').exists())
+  self.assertEqual(shown(),{'model14600':False,'model11999':True,'model12600':None})
+  self.calls.clear()
+  with self.assertRaisesRegex(ValueError,'stop'):self.tilt('model11999',False,stopped=False)
+  for model,enabled in (('model14600',True),('model11999',1),('model11999',None)):
+   with self.assertRaisesRegex(ValueError,'selected policy model'):self.tilt(model,enabled)
+  self.assertEqual(self.calls,[])
+  self.tilt('model11999',False);self.assertEqual(shown()['model11999'],False)
+  self.select('model12600')
+  with self.assertRaisesRegex(ValueError,'no IMU tilt switch'):self.tilt('model12600',True)
+ def mode(self,mode):return self.field.command({'op':'set_mode','mode':mode},self.config,stopped=True)
+ def enters_kernel_and_returns(self):
+  before=self.field.status()['policy_model'];self.assertEqual(self.mode('KERNEL')['policy_model'],'model14600')
+  self.assertEqual(self.mode('OPTITRACK')['policy_model'],before)
+ def installed(self):return [handle(root,{'op':'read_policy_model'})['model'] for root in self.roots.values()]
+ def test_kernel_swaps_a_mocap_model_and_returns_to_it(self):
+  for name in ('model11999','model12600'):
+   with self.subTest(name=name):
+    self.select(name);status=self.mode('KERNEL')
+    self.assertEqual((status['mode'],status['policy_model'],status['mocap_policy_model']),('KERNEL','model14600',name))
+    self.assertEqual(self.installed(),['model14600']*2);self.assertEqual(self.field.runner_selection(self.config)[0],'KERNEL')
+    with self.assertRaisesRegex(ValueError,'OptiTrack'):self.select(name)
+    self.mode('KERNEL') # a second click keeps the model to return to
+    self.field=FieldOperations(self.root/'field',self.exchange,recorder=self.field.recorder) # survives a restart
+    status=self.mode('OPTITRACK')
+    self.assertEqual((status['mode'],status['policy_model'],status['mocap_policy_model']),('OPTITRACK',name,None))
+    self.assertEqual(self.installed(),[name]*2)
+ def test_mocap_none_is_the_serve_test_and_mocap_returns_to_normal_play(self):
+  from dataclasses import replace
+  motive=replace(self.config,mocap_source='motive',motive_ip='169.254.10.221');none=replace(motive,mocap_source='none')
+  self.select('model11999');self.field.follow_mocap_source(motive,none);status=self.field.status()
+  self.assertEqual((status['mode'],status['policy_model'],status['last_mocap_source']),('KERNEL','model14600','motive'))
+  self.calls.clear();self.field.follow_mocap_source(none,none);self.assertEqual(self.calls,[])
+  self.field.follow_mocap_source(none,motive);status=self.field.status()
+  self.assertEqual((status['mode'],status['policy_model'],status['last_mocap_source']),('OPTITRACK','model11999','motive'))
+ def test_kernel_keeps_a_kernel_model(self):
+  self.select('model14600');self.mode('KERNEL');self.assertIsNone(self.field.status()['mocap_policy_model'])
+  self.assertEqual(self.mode('OPTITRACK')['policy_model'],'model14600')
+ def test_kernel_without_a_kernel_model_changes_nothing(self):
+  self.select('model11999')
+  for root in self.roots.values():
+   cat=json.loads((root/'catalog.json').read_text());del cat['models']['model14600'];(root/'catalog.json').write_text(json.dumps(cat))
+  with self.assertRaisesRegex(ValueError,'14200 Best'):self.mode('KERNEL')
+  self.assertEqual((self.field.status()['mode'],self.field.status()['policy_model']),('OPTITRACK','model11999'))
+ def test_failed_return_stays_in_kernel(self):
+  self.select('model11999');self.mode('KERNEL');self.fail=True
+  with self.assertRaisesRegex(ValueError,'timeout'):self.mode('OPTITRACK')
+  self.assertEqual((self.field.status()['mode'],self.field.status()['policy_model']),('KERNEL','model14600'))
+  self.assertEqual(json.loads((self.root/'field/selection.json').read_text())['mode'],'KERNEL')
+  self.fail=False;self.assertEqual(self.mode('OPTITRACK')['policy_model'],'model11999')
+ def test_return_when_the_model_was_uninstalled(self):
+  self.select('model11999');self.mode('KERNEL')
+  for root in self.roots.values():
+   cat=json.loads((root/'catalog.json').read_text());del cat['models']['model11999'];(root/'catalog.json').write_text(json.dumps(cat))
+  self.assertEqual(self.mode('OPTITRACK')['policy_model'],'model14600')
+ def test_kernel_only_flag_reaches_the_console(self):
+  for root in self.roots.values():
+   cat=json.loads((root/'catalog.json').read_text());cat['models']['model14600']['kernel_only']=True;(root/'catalog.json').write_text(json.dumps(cat))
+  models=self.field.refresh_policy_models(self.config)['policy_models']
+  self.assertEqual((models['model14600']['kernel_only'],models['model11999']['kernel_only']),(True,False))
  def test_12600_selection_persists_and_cross_endpoint_verifies(self):
   self.select('model12600');self.assertEqual(self.field.runner_selection(self.config),('OPTITRACK','DEFAULT'))
   self.assertEqual(json.loads((self.root/'field/selection.json').read_text())['policy_model'],'model12600')
@@ -66,11 +146,6 @@ class PolicyModelsTest(unittest.TestCase):
   (self.roots['mdu']/'model12600.bin').write_bytes(b'tampered')
   with self.assertRaisesRegex(ValueError,'changed'):self.select('model12600')
   self.assertEqual(handle(self.roots['hdu'],{'op':'read_policy_model'})['model'],'model14600')
- def test_12600_kernel_rejected_in_both_orders(self):
-  self.select('model12600')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
-  self.select('model14600');self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.select('model12600')
  def install_serve_defaults(self):
   for root in self.roots.values():
    path=root/'catalog.json';cat=json.loads(path.read_text())
@@ -106,8 +181,8 @@ class PolicyModelsTest(unittest.TestCase):
   self.assertEqual(reloaded.status()['policy_model'],'model17400');self.assertEqual(reloaded.runner_selection(self.config),('OPTITRACK','DEFAULT'))
   for name in ('model14600','model11999','model12600','model17400'):self.select(name)
  def test_17400_requires_physics_and_mocap(self):
-  self.install_17400();self.select('model17400')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.install_17400();self.select('model17400');self.mode('KERNEL')
+  self.assertEqual(self.mode('OPTITRACK')['policy_model'],'model17400')
   original=self.field.exchange
   self.field.exchange=lambda h,c,q: {'configured_model':'ppq002'} if q['op']=='verify_ball_model' else original(h,c,q)
   with self.assertRaisesRegex(ValueError,'PPQ004'):self.field.runner_selection(self.config)
@@ -197,7 +272,7 @@ class PolicyModelsTest(unittest.TestCase):
   self.select('model12000');self.assertEqual(self.field.status()['csv']['sha256'],digest)
  def test_12000_requires_ppq004_and_mocap(self):
   self.install_12000();self.select('model12000')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.enters_kernel_and_returns()
   original=self.field.exchange
   self.field.exchange=lambda h,c,q: {'configured_model':'ppq002'} if q['op']=='verify_ball_model' else original(h,c,q)
   with self.assertRaisesRegex(ValueError,'PPQ004'):self.field.runner_selection(self.config)
@@ -249,7 +324,7 @@ class PolicyModelsTest(unittest.TestCase):
   self.select('model13800');self.assertEqual(self.field.status()['csv']['sha256'],digest)
  def test_13800_requires_ppq004_and_mocap(self):
   self.install_13800();self.select('model13800')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.enters_kernel_and_returns()
   original=self.field.exchange
   self.field.exchange=lambda h,c,q: {'configured_model':'ppq002'} if q['op']=='verify_ball_model' else original(h,c,q)
   with self.assertRaisesRegex(ValueError,'PPQ004'):self.field.runner_selection(self.config)
@@ -301,7 +376,7 @@ class PolicyModelsTest(unittest.TestCase):
   self.select('modelfusion');self.assertEqual(self.field.status()['csv']['sha256'],digest)
  def test_fusion_requires_ppq004_and_mocap(self):
   self.install_fusion();self.select('modelfusion')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.enters_kernel_and_returns()
   original=self.field.exchange
   self.field.exchange=lambda h,c,q: {'configured_model':'ppq002'} if q['op']=='verify_ball_model' else original(h,c,q)
   with self.assertRaisesRegex(ValueError,'PPQ004'):self.field.runner_selection(self.config)
@@ -375,7 +450,7 @@ class PolicyModelsTest(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'stop'):self.select('model13800astra',False)
   self.assertEqual(self.calls,[])
   self.select('model13800astra')
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.enters_kernel_and_returns()
  def test_fresh_catalog_rejects_empty_unknown_or_missing_selection(self):
   root=self.roots['mdu'];p=root/'catalog.json'
   for models in ({}, {'unreviewed':{}}, [], None):
@@ -410,11 +485,11 @@ class PolicyModelsTest(unittest.TestCase):
  def test_19000_and_26500_are_receive_only_optitrack_and_keep_other_models(self):
   self.select('model14600');self.install_19000('model26500')
   self.select('model26500');self.assertIsNone(self.field.status()['csv'])
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.enters_kernel_and_returns()
   self.select('model14600');self.install_19000()
   self.select('model19000');self.assertIsNone(self.field.status()['csv'])
   self.assertEqual(self.field.runner_selection(self.config),('OPTITRACK','DEFAULT'))
-  with self.assertRaisesRegex(ValueError,'OptiTrack'):self.field.command({'op':'set_mode','mode':'KERNEL'},self.config,stopped=True)
+  self.enters_kernel_and_returns()
   self.select('model14600')
   for root in self.roots.values():self.assertTrue(handle(root,{'op':'list_policy_models'})['models']['model14600']['available'])
   for bad in ({'receive_only':False},{'serve_csv':{'name':'x.csv','sha256':'0'*64}},{'required_ball_model':None}):
@@ -434,10 +509,12 @@ class InventorySchedulingTest(unittest.TestCase):
   scope={};exec(compile(ast.Module(body=[method],type_ignores=[]),str(source),'exec'),scope)
   for state in ('STOPPED','STARTING','RUNNING','KILLING','FAILED'):
    with self.subTest(state=state):
+    editable=state=='STOPPED'
     field=Mock();pending=[]
     node=SimpleNamespace(_lock=threading.Lock(),_stopping=False,_closed=False,_busy=False,
       _field_busy=False,_field_refresh_running=False,_config=LifecycleConfig(revision=1),
-      _state=state,_field=field,_field_pool=SimpleNamespace(submit=pending.append))
+      _state=state,_field=field,_refresh_pool=SimpleNamespace(submit=pending.append),
+      _assets_editable_locked=lambda editable=editable:editable)
     scope['_refresh_ball_models'](node);self.assertEqual(len(pending),1);pending[0]()
     self.assertEqual(field.refresh_policy_models.call_count,int(state=='STOPPED'))
     field.refresh_ball_models.assert_called_once_with(node._config)

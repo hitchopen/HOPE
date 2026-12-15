@@ -584,7 +584,7 @@ TEST(LaptopStateGate, BackwardClockRecoversWithoutRestartAndStatusHeartbeatStays
     // A clock that is still unsynchronised remains blocked by absolute age.
     feed(std::lround(.2*hz),-2'000'000'000LL,true);
     EXPECT_EQ(packets.size(),count_after_recovery);
-    EXPECT_NE(local_status_get(node->local_status_port()).find("\"state\":\"OPPONENT_RALLY\""),std::string::npos);
+    EXPECT_NE(local_status_get(node->local_status_port()).find("shot_over"),std::string::npos);
     EXPECT_NE(local_status_get(node->local_status_port()).find("\"forwarding\":false"),std::string::npos);
     ex.remove_node(node);ex.remove_node(io);
   }

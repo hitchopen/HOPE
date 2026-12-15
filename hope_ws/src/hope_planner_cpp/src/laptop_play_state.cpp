@@ -121,6 +121,8 @@ void LaptopPlayState::clear_shot() {
   last_bounce_ = -1e9;
   last_bounce_height_ = 0;
   last_bounce_confirmation_ = -1e9;
+  shot_start_ = 0;
+  contact_unseen_ = false;
   fault_ = Fault::NONE;
   direction_ = 0;
   ++generation_;
@@ -139,6 +141,31 @@ void LaptopPlayState::invalidate(const char* why) {
   receive_armed_ = false;
   state_ = PlayState::INVALID;
   reason_ = why;
+}
+
+bool LaptopPlayState::shot_expired(double now) const {
+  return state_ != PlayState::INVALID && !waiting_for_launch() &&
+      now - std::max(shot_start_, last_bounce_) > config_.shot_timeout_s;
+}
+
+// The shot ended without anyone seeing how (caught, rolled away, out of view).
+// Unlike a fault this leaves nothing to reject: any launch is a new shot.
+void LaptopPlayState::expire_shot(const char* why) {
+  auto candidate = std::move(candidate_);
+  const int candidate_direction = candidate_direction_;
+  invalidate(why);
+  candidate_ = std::move(candidate);
+  candidate_direction_ = candidate_direction;
+  rejected_direction_ = 0;
+  point_ended_ = reacquiring_ = false;
+}
+
+// Is this a shot, or the other player handling the ball at their end? Nobody on
+// our side hit a ball that is first seen there, unless one has just come to us.
+bool LaptopPlayState::launch_possible(int d) const {
+  if (d < 0) return -slope() >= config_.incoming_min_speed_mps;
+  return serve_armed_ || striker_side(candidate_.front().position.x(), d) ||
+      last_source_ - ball_at_ego_time_ <= config_.shot_timeout_s;
 }
 
 void LaptopPlayState::pause_observations(const char* why) {
@@ -181,6 +208,7 @@ void LaptopPlayState::reset(const char* why) {
   candidate_since_ = 0;
   neutral_seen_ = false;
   neutral_source_time_ = 0;
+  ball_at_ego_time_ = -1e9;
   last_source_ = 0;
   last_receipt_ = 0;
 }
@@ -310,6 +338,7 @@ void LaptopPlayState::start(int direction, bool serve, bool continuing_shot) {
   const double observed_bounce_time = last_bounce_;
   const double observed_bounce_height = last_bounce_height_;
   const bool reached_receiving_half = reached_receiving_half_;
+  const double shot_start = shot_start_;
   clear_shot();
   if (continuing_shot) {
     striker_bounces_ = observed_striker_bounces;
@@ -317,6 +346,7 @@ void LaptopPlayState::start(int direction, bool serve, bool continuing_shot) {
     last_bounce_ = observed_bounce_time;
     last_bounce_height_ = observed_bounce_height;
     reached_receiving_half_ = reached_receiving_half;
+    contact_unseen_ = true;
   }
   point_ended_ = false;
   input_missing_ = reacquiring_ = false;
@@ -327,6 +357,7 @@ void LaptopPlayState::start(int direction, bool serve, bool continuing_shot) {
   receive_armed_ = false;
   history_ = candidate_;
   boundary_time_ = candidate_.front().source_time_s;
+  shot_start_ = continuing_shot ? shot_start : boundary_time_;
   history_known_ = striker_side(candidate_.front().position.x(), direction);
   reason_ = history_known_ ? "qualified_launch" : "missing_pre_net_history";
   rejected_direction_ = 0;
@@ -341,9 +372,25 @@ void LaptopPlayState::contact(const BallSample& s) {
   forecast_advisory_.clear();
   if (striker_side(s.position.x(), direction_)) {
     if (return_flight_) {
-      end_point("return_bounced_on_striker_side",
-                reached_receiving_half_ ? Fault::MISSED_BOUNCE : Fault::NET_NOT_CLEARED);
-      return;
+      // Speed towards the receiver over the 50 ms before the bounce: a ball dribbling on the far half
+      // stays a dead ball (served balls measured 2.4 m/s and more).
+      double approach = 0.0;
+      for (const auto& h : history_) {
+        const double dt = s.source_time_s - h.source_time_s;
+        if (dt > 0.050 || dt < 0.015) continue;
+        approach = (s.position.x() - h.position.x()) * direction_ / dt;
+        break;
+      }
+      if (config_.incoming_striker_bounce_is_serve && direction_ < 0 && !crossed_net_ &&
+          striker_bounces_ == 0 && approach >= config_.incoming_serve_min_speed_mps) {
+        // The previous point was not seen to end (ball caught or picked up out of view) or the
+        // opponent's shot touched their own half first: play it as a serve.
+        return_flight_ = false;
+      } else {
+        end_point("return_bounced_on_striker_side",
+                  reached_receiving_half_ ? Fault::MISSED_BOUNCE : Fault::NET_NOT_CLEARED);
+        return;
+      }
     }
     // An opening shot may be a serve with a bounce on the striker's half.
     if (crossed_net_ && s.source_time_s >= net_time_) {
@@ -390,9 +437,11 @@ bool LaptopPlayState::local_intent(const std::string& action) {
 void LaptopPlayState::poll(std::int64_t steady_ns) {
   if (last_receipt_ <= 0 ||
       (steady_ns - last_receipt_) * 1e-9 <= config_.input_timeout_s) return;
-  // Observation timeout invalidates cached fits, never the logical ball state.
+  // A short observation timeout invalidates cached fits, not the logical ball
+  // state. Once the shot must be over, so is that state.
   if (state_ != PlayState::INVALID)
     pause_observations(waiting_for_launch() ? "waiting_for_ball" : "ball_observation_missing");
+  if (shot_expired(last_source_ + (steady_ns - last_receipt_) * 1e-9)) expire_shot("shot_over");
 }
 
 void LaptopPlayState::clear_clock_probe() {
@@ -431,7 +480,7 @@ bool LaptopPlayState::accept_source_time(const BallSample& s) {
   candidate_.clear(); candidate_direction_ = rejected_direction_ = 0;
   candidate_since_ = 0; point_ended_ = neutral_seen_ = false;
   neutral_source_time_ = 0; last_source_ = 0; last_receipt_ = 0;
-  boundary_time_ = 0;
+  boundary_time_ = 0; shot_start_ = s.source_time_s; last_bounce_ = ball_at_ego_time_ = -1e9;
   reset_slow_rally(); clear_clock_probe();
   // Clock recovery does not synthesize local button intent or release local STOP.
   return true;
@@ -501,6 +550,10 @@ bool LaptopPlayState::observe(const BallSample& s) {
       }
     }
   }
+  if (shot_expired(s.source_time_s)) {
+    expire_shot("shot_over");
+    input_missing_ = false;
+  }
   if (observe_rally_speed(s)) return true;
   if (s.position.z() < -0.04 && receiver_bounces_ == 0) {
     if (!waiting_for_launch())
@@ -539,6 +592,11 @@ bool LaptopPlayState::observe(const BallSample& s) {
     // the striker's side is a new shot, even when its direction is unchanged.
     const bool continuing = d == direction_ &&
         !(reached_receiving_half_ && striker_side(candidate_.front().position.x(), d));
+    if (!continuing && !launch_possible(d)) {
+      expire_shot("ball_at_other_end");
+      input_missing_ = false;
+      return true;
+    }
     const bool same_serve = !post_net && is_serve(state_) && continuing;
     start(d, same_serve, continuing);
     if (continuing) history_known_ = false;
@@ -549,7 +607,7 @@ bool LaptopPlayState::observe(const BallSample& s) {
   }
   if (ego_flight() && !serve_armed_ && neutral_seen_) {
     // A held outgoing ball may start a new independently observed shot.
-    if (!confirmed || !launch_evidence()) return true;
+    if (!confirmed || !launch_evidence() || !launch_possible(d)) return true;
     const double clean_boundary = std::max(
         candidate_since_ - config_.direction_window_s, neutral_source_time_ + 1e-6);
     while (candidate_.size() > 2 && candidate_.front().source_time_s < clean_boundary)
@@ -582,7 +640,7 @@ bool LaptopPlayState::observe(const BallSample& s) {
       rejected_direction_ = d;
       return true;
     }
-    if (!rearm || (!post_net && !launch_evidence())) return true;
+    if (!rearm || (!post_net && !launch_evidence()) || !launch_possible(d)) return true;
     // Keep only the newly confirmed directional arc, never the previous shot.
     const bool returning_after_rejection = rejected_direction_ != 0 && d == -rejected_direction_;
     const double clean_boundary = std::max(candidate_since_ -
@@ -603,7 +661,12 @@ bool LaptopPlayState::observe(const BallSample& s) {
   record_events(s);
   if (state_ == PlayState::INVALID) return true;
   const bool low_ball = low_ball_since_ > 0;
-  if (confirmed && d == -direction_ && reached_receiving_half_ && receiver_bounces_ == 0) {
+  // The other player may hit our shot back with no bounce seen (a volley, or a
+  // bounce the tracker missed). Clear of the net that is simply the next ball.
+  const bool hit_back = ego_flight() && std::any_of(candidate_.begin(), candidate_.end(),
+      [](const BallSample& p) { return p.position.x() - kNet > .25; });
+  if (confirmed && d == -direction_ && reached_receiving_half_ && receiver_bounces_ == 0 &&
+      !contact_unseen_ && !hit_back) {
     end_point("return_before_receiver_bounce", Fault::MISSED_BOUNCE);
     return true;
   }
@@ -625,7 +688,7 @@ bool LaptopPlayState::observe(const BallSample& s) {
     }
     const bool receiver_turn = striker_side(turn.position.x(), d) &&
         std::abs(turn.position.x()-kNet) > .25 && turn.source_time_s > last_bounce_;
-    bool returned = ego ? on_table(s.position) && s.position.z() >= kRadius
+    bool returned = ego ? on_table(s.position) && s.position.z() >= kRadius && launch_possible(d)
                         : receiver_turn && turn.position.z() > .10;
     if (low_ball) {
       // A rescue can start below the playing surface. Require a confirmed
@@ -636,12 +699,14 @@ bool LaptopPlayState::observe(const BallSample& s) {
     if (returned) {
       while (candidate_.size() > 2 && candidate_.front().source_time_s < turn.source_time_s)
         candidate_.pop_front();
-      const bool witnessed_return = receiver_bounces_ == 1;
+      const bool hit_seen = receiver_bounces_ == 1 || hit_back;
+      const bool witnessed_return = receiver_bounces_ == 1 &&
+          (!ego || turn.source_time_s - last_bounce_ <= config_.return_window_s);
       start(d, false);
       return_flight_ = !ego || witnessed_return;
       reason_ = ego ? "observed_incoming_return" : "observed_racket_return";
       if (ego || low_ball) {
-        history_known_ = witnessed_return;
+        history_known_ = witnessed_return || (ego && history_known_ && hit_seen);
         record_events(s);
       }
       return true;
@@ -682,6 +747,7 @@ bool LaptopPlayState::distinct_repeat_contact(std::size_t left, std::size_t inde
 void LaptopPlayState::record_events(const BallSample& s) {
   if ((s.position.x() - kNet) * direction_ > config_.net_margin_m)
     reached_receiving_half_ = true;
+  if (direction_ < 0 && reached_receiving_half_) ball_at_ego_time_ = s.source_time_s;
   // A shot still needs its receiving bounce. After a confirmed bounce, falling
   // below the table only starts the window for the receiver to return the ball.
   if (receiver_bounces_ > 0 && low_ball_since_ == 0 && s.position.z() < kRadius &&
@@ -732,7 +798,7 @@ void LaptopPlayState::record_events(const BallSample& s) {
   if (is_serve(state_) && crossed_net_ && striker_bounces_ == 0 && s.source_time_s - net_time_ > 0.05) {
     end_point("serve_crossed_net_before_first_bounce", Fault::MISSED_BOUNCE); return;
   }
-  if (reached_receiving_half_ && receiver_bounces_ == 0 && history_.size() >= 3) {
+  if (reached_receiving_half_ && receiver_bounces_ == 0 && !contact_unseen_ && history_.size() >= 3) {
     // Allow the two later samples needed to confirm a bounce on the end line.
     const double x = history_[history_.size() - 3].position.x();
     if (direction_ > 0 ? x > kLength : x < 0) {

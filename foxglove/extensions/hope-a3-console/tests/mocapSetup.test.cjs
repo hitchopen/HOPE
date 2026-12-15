@@ -50,3 +50,10 @@ test('Mac command retains capture settings and points to the configured operator
   assert.match(command, /configured Mac operator container/);
   assert.equal(capture(command)[11], 'vrpn');
 });
+
+test('the selected world frame is the sixteenth helper argument only for a robot that reports it', () => {
+  const args = capture(mocapSetupCommand({...config, world_frame: 'center_xpos'}, 'model21800_20261015T010203Z'));
+  assert.equal(args.length, 18);
+  assert.deepEqual(args.slice(-2), ['false', 'center_xpos']);
+  assert.equal(capture(mocapSetupCommand({...config, world_frame: ''}, 'model21800_20261015T010203Z')).length, 17);
+});

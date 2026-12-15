@@ -124,7 +124,7 @@ def test_schema7_migration_discards_pelvis_switch_without_changing_world_confirm
     assert loaded.vrpn_world_frame_confirmed == world
     assert 'vrpn_pelvis_asset_confirmed' not in loaded.values()
     saved = config_to_document(loaded)
-    assert saved['schema_version'] == 8
+    assert saved['schema_version'] == 9
     assert 'vrpn_pelvis_asset_confirmed' not in saved
     with pytest.raises(ValueError):
         apply_config_updates(loaded, list({**loaded.values(), 'vrpn_pelvis_asset_confirmed': retired}.items()))

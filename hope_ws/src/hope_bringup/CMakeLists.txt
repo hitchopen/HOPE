@@ -47,6 +47,7 @@ install(FILES
   scripts/source_time_rate_gate.py
   scripts/operator_heartbeat.py
   scripts/table_side_transform.py
+  scripts/world_frame_selection.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -107,6 +108,10 @@ if(BUILD_TESTING)
   ament_add_pytest_test(
     table_side_transform_test
     test/test_table_side_transform.py
+  )
+  ament_add_pytest_test(
+    world_frame_selection_test
+    test/test_world_frame_selection.py
   )
   ament_add_pytest_test(
     source_time_rate_gate_test

@@ -57,6 +57,22 @@ TEST(FlightPacket, ContentHashIsStableAndCoversSamples) {
       first, flight_packet_payload_hash(metadata, 1.37, 0.05, snapshot));
 }
 
+TEST(FlightPacket, PostBouncePriorMarkerIsASuffixOfTheBoundaryReason) {
+  EXPECT_FALSE(post_bounce_prior_requested("none"));
+  EXPECT_FALSE(post_bounce_prior_requested(""));
+  EXPECT_FALSE(post_bounce_prior_requested("opponent_turnaround"));
+  EXPECT_FALSE(post_bounce_prior_requested("+post_bounce_prior_and_more"));
+  std::string reason = "opponent_turnaround";
+  reason += kPostBouncePriorMarker;
+  EXPECT_TRUE(post_bounce_prior_requested(reason));
+  EXPECT_TRUE(post_bounce_prior_requested(kPostBouncePriorMarker));
+  // The marker is part of the hashed payload: a packet cannot be relabelled in transit.
+  hope_msgs::msg::BallFlightPacket plain, marked;
+  plain.segment_boundary_reason = "opponent_turnaround";
+  marked.segment_boundary_reason = reason;
+  EXPECT_NE(flight_packet_message_payload_hash(plain), flight_packet_message_payload_hash(marked));
+}
+
 TEST(FlightPacket, RetryMetadataDoesNotChangeContentHash) {
   const auto snapshot = example_snapshot();
   auto first = example_metadata();

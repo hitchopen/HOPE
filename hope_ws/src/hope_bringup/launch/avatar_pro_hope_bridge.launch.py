@@ -4,9 +4,12 @@ Import config/pants_profiles/a3_{v2,v4}_{P1,P2}_ground_truth.json first.
 VRPN has no marker ModelDef: geometry cannot be verified over this protocol.
 The base wire remains invalid until table-world coordinates are confirmed.
 The receiver validates the selected catalog asset automatically. This launch never starts the robot Runner.
+HOPE_LIFECYCLE_WORLD_FRAME=center_* (the Foxglove world-frame selection) declares a VRPN
+world whose origin is the table-surface centre; the relay shifts it onto the canonical corner.
 """
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 from launch import LaunchDescription
@@ -18,6 +21,16 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import ExecutableInPackage, FindPackageShare
 
 
+# scripts/ in the source (or symlink-installed) tree, lib/hope_bringup when installed.
+for _scripts in (Path(__file__).resolve().parents[1] / "scripts",
+                 Path(__file__).resolve().parents[3] / "lib" / "hope_bringup"):
+    if (_scripts / "world_frame_selection.py").is_file():
+        sys.path.insert(0, str(_scripts))
+        break
+from world_frame_selection import selected_world_frame  # noqa: E402
+import world_frame_selection  # noqa: E402
+
+
 def generate_launch_description():
     # Written by the stopped-only Foxglove ball selector; late override wins.
     ball_profile = Path.home() / ".config/hope-foxglove/ball_physics.json"
@@ -25,12 +38,12 @@ def generate_launch_description():
     if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model54000":
         mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.0}]
     feature_remappings = []
-    # FT128 163000 runs FT48's packetizer and feature topics; only its saved feature mask is its own.
-    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls"}
+    # FT128 163000, FT158 221000 and FT166 196000 run FT48's packetizer and feature topics; only their saved feature masks are their own.
+    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls", "model221000": "ft158-controls", "model196000": "ft166-controls", "model199000": "ft172-controls", "model205000": "ft200-controls", "model213000": "ft211-controls"}
     if os.environ.get("HOPE_PACKETIZER_PROFILE") in ft48_profiles:
         feature_remappings = [
             ("/hope/planner/ft89_features" + suffix, "/hope/planner/ft48_features" + suffix)
-            for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin")
+            for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin", "/own_spin", "/bounce_prior", "/bounce_serve")
         ]
         mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft48_137000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / ft48_profiles[os.environ["HOPE_PACKETIZER_PROFILE"]] / "mask")}]
     if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model159000":
@@ -48,6 +61,10 @@ def generate_launch_description():
         b"hope.vrpn.operator_confirmed.canonical_table_world.v1;X=P1_to_P2;Z=up;"
         b"table_bounds_x=0,2.74;y=-1.525,0;surface_z=0"
     ).hexdigest()
+    world_frame = selected_world_frame()
+    if world_frame != "hope":
+        # A different confirmed world must never reuse the canonical-world ID.
+        world_sha = world_frame_selection.world_frame_contract_sha256(world_frame)
     declarations = [
         ("port", "3883", "VRPN TCP/UDP port."),
         ("update_freq", "300.0", "VRPN polling frequency, Hz."),
@@ -81,6 +98,7 @@ def generate_launch_description():
                  "ball_tracking_mode": arg("ball_tracking_mode"), "ball_object": arg("ball_object"),
                  "position_scale": typed("position_scale", float), "pants_profile": arg("pants_profile"),
                  "table_side": arg("table_side"), "follow_lifecycle_config": typed("follow_lifecycle_config", bool),
+                 "world_frame_selection": world_frame,
                  "debug_session_id": arg("debug_session_id"),
                  # Ball and robot share canonical world coordinates for either pants asset.
                  "poses_topic": "/poses/operator_raw",

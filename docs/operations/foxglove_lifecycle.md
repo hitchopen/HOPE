@@ -13,7 +13,8 @@ This layer replaces the repeated terminal work in hardware-runbook STEP
 remote shell. Foxglove can only:
 
 1. confirm three RFC1918 transport addresses, an optional Motive IPv4 address, the robot's P1/P2 table
-   side, and the Mac/Linux operator profile while the stack is stopped;
+   side, the mocap source frame (`world_frame`: HOPE table corner or table centre), and the Mac/Linux
+   operator profile while the stack is stopped;
 2. start the fixed Laptop -> HDU -> MDU sequence;
 3. kill every lifecycle-managed session in reverse order, restore `agibot_pm`,
    and collect the current session logs.
@@ -477,6 +478,9 @@ The only accepted names are:
 - `motive_ip`
 - `table_side`
 - `operator_profile`
+- `world_frame` (schema 9; optional for older clients, default `hope`; one of `hope`,
+  `center_xneg`, `center_xpos`, `center_yneg`, `center_ypos` — see
+  [frames](../interfaces/frames.md#selectable-source-frame-world_frame))
 
 Schema 3 persists the operator profile. Schema 1/2 files migrate to Linux;
 older five-field clients preserve the currently selected profile. Upgrade the
@@ -1200,6 +1204,14 @@ and network settings. Older clients retain settings they cannot edit. Install
 the matching HDU core/supervisor/helper and Console only during a separately
 approved stopped deployment. The Mac local build does not install them remotely.
 Gripper and mocap selection do not change the selected serving CSV.
+
+Schema 9 adds `world_frame` (mocap source frame). Schema-8 files load as `hope`
+and schema-8 clients keep the stored selection. The supervisor passes it as the
+16th `hope-lifecycle` helper argument (absent = `hope`), the helper writes
+`HOPE_LIFECYCLE_WORLD_FRAME` into the Laptop receipt, and the config audit
+treats a receipt without that key as `hope`. A schema-9 `config.json` is not
+readable by a schema-8 core: when rolling the HDU modules back, restore the
+backed-up `config.json` with them.
 
 Mocap capture is independently selected and started on the operator computer.
 See [Motive / ChingMu setup](foxglove_mocap_setup.md),

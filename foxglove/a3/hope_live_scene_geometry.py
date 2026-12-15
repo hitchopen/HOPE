@@ -183,8 +183,9 @@ class RobotGeometry:
                 raise ValueError('disconnected URDF')
         return out
 
-    def robot(self, now, held_matrices=None):
+    def robot(self, now, held_matrices=None, muted=True):
         # Stable IDs refresh the TTL without disposing/reloading every mesh.
+        # muted greys a baked pose: the robot is lost, this is where it was last seen.
         ms = []
         for i, v in enumerate(self.visuals):
             m = marker('robot', i, Marker.MESH_RESOURCE, now, color=v['color'])
@@ -198,12 +199,13 @@ class RobotGeometry:
             else:
                 # Bake the measured base and every visual origin into world. A
                 # held mesh needs no live TF, even after the publisher exits.
-                # Preserve the contrast between shells, joints and paddle.
-                r, g, b = v['color'][:3]
-                shade = .2126*r + .7152*g + .0722*b
-                m.color.r = .30 + .37*shade
-                m.color.g = .39 + .37*shade
-                m.color.b = .48 + .34*shade
+                if muted:
+                    # Preserve the contrast between shells, joints and paddle.
+                    r, g, b = v['color'][:3]
+                    shade = .2126*r + .7152*g + .0722*b
+                    m.color.r = .30 + .37*shade
+                    m.color.g = .39 + .37*shade
+                    m.color.b = .48 + .34*shade
                 pose(m, held_matrices[v['link']] @ v['origin'])
                 m.lifetime.nanosec = 0
             ms.append(m)

@@ -67,7 +67,8 @@ def endpoint_evidence(kind, parameters, receipt):
         if kind == 'vrpn_relay':
             expected.update(position_scale=0.001 if receipt.get('HOPE_LIFECYCLE_VRPN_UNITS') == 'mm' else 1.0,
                             pants_profile=receipt.get('HOPE_LIFECYCLE_PANTS_PROFILE'),
-                            table_side=receipt.get('HOPE_LIFECYCLE_TABLE_SIDE'), follow_lifecycle_config=True)
+                            table_side=receipt.get('HOPE_LIFECYCLE_TABLE_SIDE'), follow_lifecycle_config=True,
+                            world_frame_selection=receipt.get('HOPE_LIFECYCLE_WORLD_FRAME', 'hope'))
     elif kind == 'base' and receipt.get('HOPE_LIFECYCLE_MOCAP_SOURCE') == 'vrpn':
         expected = {'world_frame_calibrated': receipt.get('HOPE_VRPN_WORLD_FRAME_CONFIRMED') == 'true'}
     elif kind == 'motive':

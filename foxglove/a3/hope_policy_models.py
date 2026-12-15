@@ -9,15 +9,16 @@ import sys
 from hope_field_assets import atomic_write
 
 LEGACY_MODELS = {'model14600', 'model11999', 'model12600'}
-MODELS = LEGACY_MODELS | {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra', 'model14200', 'model14200fusion', 'model15200body', 'model14200best', 'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000', 'model163000'}
+MODELS = LEGACY_MODELS | {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra', 'model14200', 'model14200fusion', 'model15200body', 'model14200best', 'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000', 'model163000', 'model196000', 'model199000', 'model205000', 'model213000', 'model221000'}
 # Receivers without a matched serve trajectory (19000 GRU, 26500): OptiTrack receive only.
-RECEIVE_ONLY_MODELS = {'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000', 'model163000'}
+RECEIVE_ONLY_MODELS = {'model19000', 'model26500', 'model23700', 'model54000', 'model137000', 'model159000', 'model163000', 'model196000', 'model199000', 'model205000', 'model213000', 'model221000'}
 # Bundles whose catalog entry must declare PPQ004 (matched serve bundles and the receivers above).
 PPQ004_MODELS = {'model400center3', 'model400', 'model17400', 'model12000', 'model13800', 'modelfusion', 'model13800astra',
                  'model14200', 'model14200fusion', 'model14200best', 'model15200body'} | RECEIVE_ONLY_MODELS
 # Models refused in KERNEL mode. 14200 Best shares 14600's observation interface and is approved for
 # Kernel debugging (operator decision 2026-11-14); every other model still requires OptiTrack.
-MOCAP_MODELS = MODELS - {'model14600', 'model14200best'}
+KERNEL_MODELS = ('model14200best', 'model14600')  # in the order Kernel mode picks one by itself
+MOCAP_MODELS = MODELS - set(KERNEL_MODELS)
 SERVE_CSV_NAMES = {
     'model400center3': 'v23-400-center3.csv',
     'model400': 'v23-400.csv',
@@ -33,6 +34,23 @@ SERVE_CSV_NAMES = {
     'modelfusion': 'v23-fusion.csv',
     'model13800astra': 'v23-13800-astra.csv',
 }
+
+# Console switch, saved in the model's own Runner slot: 1 = the launcher takes roll / pitch of the policy's base
+# attitude from the pelvis IMU instead of the mocap. Read by run_a3_pingpong.sh at START.
+BASE_TILT_FILE = 'base_tilt_from_imu'
+
+def base_tilt(entry):
+    """True / False as the next START will run it; None = no such switch (no slot here, or an older launcher)."""
+    slot = Path(entry.get('deployment') or '/nonexistent')
+    try:
+        if BASE_TILT_FILE not in (slot / 'run_a3_pingpong.sh').read_text():
+            return None
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        return (slot / BASE_TILT_FILE).read_text().strip() == '1'
+    except OSError:  # never set (or unreadable, which the launcher also takes as off)
+        return False
 
 def catalog_installed(root):
     try:
@@ -99,7 +117,8 @@ def handle(root, request):
         models = {}
         for name in sorted(catalog_models(root)):
             try:
-                models[name] = {**inspect(root, name), 'available': True, 'reason': ''}
+                entry = inspect(root, name)
+                models[name] = {**entry, 'available': True, 'reason': '', 'base_tilt_from_imu': base_tilt(entry)}
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 models[name] = {'available': False, 'reason': str(exc)[-400:]}
         return {'models': models}
@@ -115,6 +134,14 @@ def handle(root, request):
         if request.get('model') not in MODELS: raise ValueError('unknown policy model')
         atomic_write(root / 'selected.json', json.dumps({'model': result['model']}).encode())
         return inspect(root)
+    if op == 'set_base_tilt':
+        if type(request.get('enabled')) is not bool: raise ValueError('enabled must be true or false')
+        require_stopped()
+        entry = inspect(root, request.get('model'))
+        if entry['model'] != entry['selected']: raise ValueError('select the model first')
+        if base_tilt(entry) is None: raise ValueError('this model\'s Runner slot has no IMU tilt switch')
+        atomic_write(Path(entry['deployment']) / BASE_TILT_FILE, b'1\n' if request['enabled'] else b'0\n')
+        return {'model': entry['model'], 'base_tilt_from_imu': base_tilt(entry)}
     raise ValueError('unknown policy operation')
 
 def main():

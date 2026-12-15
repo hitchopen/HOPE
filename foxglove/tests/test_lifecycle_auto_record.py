@@ -16,7 +16,7 @@ def supervisor():
     recorder = Mock()
     node = SimpleNamespace(
         _lock=threading.Lock(), _backend=Mock(),
-        _player_positions=Mock(),
+        _player_positions=Mock(), _log_collector=Mock(),
         _field=SimpleNamespace(recorder=recorder, runner_selection=Mock(return_value=("OPTITRACK", "")), status=lambda: {}),
         _wait_for_authoritative_runner=Mock(), _on_event=Mock(),
         _state="STARTING", _busy=True, _hardware_operation_lock=None,

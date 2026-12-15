@@ -30,6 +30,7 @@ def snapshot(listener=True, hal_pid=20):
 @pytest.fixture
 def node(tmp_path, monkeypatch):
     monkeypatch.setenv("HOPE_AUTO_RECORD_ON_START", "0")
+    monkeypatch.setattr(module, "require_applied", Mock())
     monkeypatch.setattr(module, "try_acquire_hardware_operation_lock", Mock(return_value=object()))
     monkeypatch.setattr(module, "release_hardware_operation_lock", Mock())
     monkeypatch.setattr(module.time, "sleep", Mock())
@@ -46,6 +47,7 @@ def node(tmp_path, monkeypatch):
         _elink_clock_received=None, _elink_clock_qualified=False, _elink_audit={},
         _backend=Mock(), _pool=Mock(), _elink_pool=Mock(), _on_event=Mock(),
         _run_start=Mock(), _run_kill=Mock(), _run_elink_observation=Mock(),
+        _log_collector=Mock(), _refresh_ball_models=Mock(),
         _field=SimpleNamespace(recorder=Mock(), runner_selection=Mock(return_value=("KERNEL", "")), status=lambda: {"mode": "KERNEL"}),
         _wait_for_authoritative_runner=Mock(), _hardware_operation_lock=None,
         get_logger=Mock(return_value=Mock()))
@@ -307,3 +309,52 @@ def test_republication_does_not_refresh_diagnostics(node):
     assert value["state"] == "UNKNOWN" and value["observed_monotonic_s"] == old
     assert value["sequence"] == 1 and value["admission_enforced"] is False
     json.dumps(value, allow_nan=False)
+
+
+def test_models_unlock_when_control_is_down_and_copy_is_left_to_the_background(node):
+    session = "model21800_20261212T213906Z"
+    node._session_mode = "OPTITRACK"
+    node._on_event = lambda event: Supervisor._on_event(node, event)
+    editable = lambda: Supervisor._assets_editable_locked(node)
+    seen = []
+    def stop(config, stopped, callback, mode, collect):
+        seen.append(editable())
+        callback(SimpleNamespace(step="RUNNER_HAL", state="KILLING", reason="REQUESTED"))
+        seen.append(editable())
+        callback(SimpleNamespace(step="VENDOR_RESTORE", state="KILLING", reason="CONTROL_STOPPED"))
+        seen.append(editable())
+        node._refresh_ball_models.assert_called_once()
+        assert (stopped, mode, collect) == (session, "OPTITRACK", False)
+        return "LOGS_COPY_QUEUED"
+    node._backend.kill_all_and_collect.side_effect = stop
+    assert Supervisor._kill_all_and_collect(node, None, SimpleNamespace()).success
+    Supervisor._run_kill(node, node._config, session)
+    assert seen == [False, False, True] and editable() and node._state == "STOPPED"
+    node._log_collector.add.assert_called_once_with(session)
+    assert node._refresh_ball_models.call_count == 2
+
+
+def test_start_interrupts_the_copy_before_touching_the_robot(node):
+    node._state, order = "STOPPED", []
+    node._log_collector.pause.side_effect = lambda: order.append(("pause", node._state))
+    node._backend.start.side_effect = lambda *a, **kw: (order.append("start"), kw["before_mutation"]())
+    assert Supervisor._start(node, None, SimpleNamespace()).success
+    assert not Supervisor._assets_editable_locked(node)
+    node._run_start = Mock()
+    execute_start(node)
+    assert order == [("pause", "STARTING"), "start"]
+    node._log_collector.add.assert_not_called()  # a Kernel session keeps its logs on the robot
+
+
+def test_cleanup_before_start_never_unlocks_the_models(node):
+    # START reads the selection right after this cleanup: it must not change underneath.
+    node._state, node._session_mode = "FAILED", "OPTITRACK"
+    node._on_event = lambda event: Supervisor._on_event(node, event)
+    def cleanup(config, session, callback, mode, collect):
+        callback(SimpleNamespace(step="VENDOR_RESTORE", state="KILLING", reason="CONTROL_STOPPED"))
+        assert not Supervisor._assets_editable_locked(node) and collect is False
+    node._backend.kill_all_and_collect.side_effect = cleanup
+    assert Supervisor._start(node, None, SimpleNamespace()).success
+    execute_start(node)
+    node._backend.kill_all_and_collect.assert_called_once()
+    assert node._state == "RUNNING"

@@ -133,12 +133,16 @@ bool AdaptiveFlightCommit::evaluate(
         prediction_.planner, prediction_.table, prediction_.future_contact);
     const StrikeTarget strike = predictor.predict(state, prediction_.planner.x_hit,
                                                   spin_.estimate(), latest_.carried_spin);
+    // post_bounce_prior: before the commit such an estimate is what it was without
+    // the option, a segment that is not ready.
+    const bool prior_before_commit = !streaming_ && !config_.post_bounce_prior_may_commit &&
+        state.reason == "post_bounce_prior_fit";
     const bool unresolved_contact =
         strike.reason == FutureContactPredictor::kUnobservedSpinContact ||
         (prediction_.future_contact.require_spin_for_future_contact &&
          (prediction_.future_contact.spin_enabled || prediction_.future_contact.magnus_enabled) &&
          (state.reason == "contact_confirmation_pending" ||
-          state.reason == "post_bounce_segment_not_ready"));
+          state.reason == "post_bounce_segment_not_ready" || prior_before_commit));
     if (unresolved_contact) {
       // A timer must not publish an earlier pre-contact candidate after newer
       // evidence has invalidated its spin/contact assumption. Keep ingesting
@@ -146,7 +150,7 @@ bool AdaptiveFlightCommit::evaluate(
       have_saved_ = false;
       deadline_s_ = std::numeric_limits<double>::infinity();
     }
-    if (strike.valid && state.sample_count > 0 &&
+    if (strike.valid && !prior_before_commit && state.sample_count > 0 &&
         state.sample_count <= latest_.sample_count) {
       saved_ = latest_;
       // Export only the raw samples actually fitted. In single-flight mode a

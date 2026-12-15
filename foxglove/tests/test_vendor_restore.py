@@ -159,6 +159,28 @@ def test_automatic_vendor_repair_recovers_a_silent_hdu_module():
                      "restart-vendor-mdu", "verify-vendor-mdu"]
 
 
+def test_stop_without_copy_returns_after_vendor_restore_and_reports_control_stopped():
+    calls, events = [], []
+    def invoke(argv, failure):
+        calls.append(next(x for x in argv if x in STEPS))
+        return "ok"
+    kill, backend, config, _ = _kill_backend(invoke)
+    assert kill(backend, config, "session", events.append, "OPTITRACK", False) == "LOGS_COPY_QUEUED"
+    assert calls == ["stop-mdu", "stop-hdu", "verify-vendor-mdu"]
+    assert [event["reason"] for event in events] == ["REQUESTED", "REQUESTED", "CONTROL_STOPPED"]
+
+
+@pytest.mark.parametrize("failing", ["stop-mdu", "stop-hdu"])
+def test_control_stopped_is_never_claimed_after_a_failed_stop(failing):
+    events = []
+    def invoke(argv, failure):
+        if failing in argv: raise failure("STOP_FAILED")
+        return "ok"
+    kill, backend, config, failure = _kill_backend(invoke)
+    with pytest.raises(failure): kill(backend, config, "session", events.append, "OPTITRACK", False)
+    assert all(event["reason"] == "REQUESTED" for event in events)
+
+
 def test_other_vendor_failures_are_not_auto_repaired():
     calls = []
     def invoke(argv, failure):

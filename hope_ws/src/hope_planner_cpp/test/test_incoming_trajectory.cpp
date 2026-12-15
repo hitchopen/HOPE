@@ -51,6 +51,25 @@ TEST(IncomingTrajectory, FeatureTogglePreservesActiveFlight) {
   EXPECT_EQ(trajectory.trajectory_epoch(), epoch);
 }
 
+TEST(IncomingTrajectory, LaterSwitchesHaveTheirOwnMaskBitsAndDefaultOff) {
+  // 16 = own_spin (own_bounce_spin), 32 = bounce_prior (the estimators' post-bounce prior).
+  auto config = test_config();
+  CommitPredictionConfig prediction;
+  IncomingTrajectory trajectory(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 0U);
+  config.own_bounce_spin.enabled = true;
+  trajectory.queue_features(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 16U);
+  prediction.estimator.post_bounce_prior_enabled = true;
+  trajectory.queue_features(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 48U);
+  config.own_bounce_spin.enabled = false;
+  trajectory.queue_features(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 32U);
+  // The four original bits are not touched by the later two.
+  EXPECT_EQ(trajectory.feature_mask() & 15U, IncomingTrajectory(test_config()).feature_mask() & 15U);
+}
+
 TEST(IncomingTrajectory, QuickIncomingSnapshotContainsOnlyCurrentEpoch) {
   IncomingTrajectory trajectory(test_config());
   IncomingTrajectoryUpdate result;

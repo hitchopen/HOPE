@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shlex
+import socket
+import struct
 import subprocess
 import xml.etree.ElementTree as ET
 from mocap_config_evidence import startup_parameters, endpoint_evidence
@@ -46,6 +48,46 @@ def owns_display_listener(proc, processes):
     return False
 
 
+def motive_answers(ip, port=1510):
+    """Ask Motive who it is. NAT_DISCOVERY (14) is answered with NAT_SERVERINFO (1) and, unlike
+    NAT_CONNECT, does not register a streaming client, so a running receiver is not disturbed."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.15)
+            s.connect((ip, port))
+            for _ in range(2):
+                try:
+                    s.send(struct.pack('<HH', 14, 0))
+                    reply = s.recv(2048)
+                except OSError:
+                    continue
+                if len(reply) >= 4 and reply[:2] == b'\x01\x00':
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def vrpn_answers(ip, port):
+    try:
+        with socket.create_connection((ip, port), timeout=0.3):
+            return True
+    except (OSError, OverflowError):
+        return False
+
+
+def mocap_servers(receipt, motive=motive_answers, vrpn=vrpn_answers):
+    """Which mocap system is switched on, OptiTrack or ChingMu. Only asked while mocap is None, so play never
+    sees this traffic. One address may have been saved for the other system, so a system without its own
+    address is looked for there. None = not looked for."""
+    saved = {name: receipt.get(f'HOPE_LIFECYCLE_{name.upper()}_IP') or '' for name in ('motive', 'vrpn')}
+    ips = {'motive': saved['motive'] or saved['vrpn'], 'vrpn': saved['vrpn'] or saved['motive']}
+    ask = receipt.get('HOPE_LIFECYCLE_MOCAP_SOURCE') == 'none'
+    port = int(receipt.get('HOPE_LIFECYCLE_VRPN_PORT') or 3883)
+    return {'motive': {'ip': ips['motive'], 'answers': motive(ips['motive']) if ask and ips['motive'] else None},
+            'vrpn': {'ip': ips['vrpn'], 'answers': vrpn(ips['vrpn'], port) if ask and ips['vrpn'] else None}}
+
+
 def probe(receipt, proc=Path('/proc'), run=subprocess.run):
     target = receipt.get('HOPE_LIFECYCLE_HDU_IP', '')
     allowed = {target, receipt.get('HOPE_LIFECYCLE_LAPTOP_IP', ''), '127.0.0.1'} - {''}
@@ -77,6 +119,11 @@ def probe(receipt, proc=Path('/proc'), run=subprocess.run):
                 result['runtime_values'] = {k: env.get('HOPE_LIFECYCLE_' + k) for k in keys}
                 result['matches'] = result['matches'] and all(
                     env.get('HOPE_LIFECYCLE_' + k) == receipt.get('HOPE_LIFECYCLE_' + k) for k in keys)
+                # The launch files place the mocap world from this exported selection. A receiver or
+                # receipt that predates it ran the hope world.
+                result['runtime_values']['WORLD_FRAME'] = env.get('HOPE_LIFECYCLE_WORLD_FRAME', 'hope')
+                result['matches'] = result['matches'] and (
+                    result['runtime_values']['WORLD_FRAME'] == receipt.get('HOPE_LIFECYCLE_WORLD_FRAME', 'hope'))
             if kind in {'vrpn', 'vrpn_relay', 'motive', 'base'}:
                 parameters, files = startup_parameters(argv, p)
                 result['parameter_files'] = files
@@ -102,6 +149,7 @@ def probe(receipt, proc=Path('/proc'), run=subprocess.run):
         r = run(['systemctl', '--user', 'is-active', 'hope-host-bridge.service'], capture_output=True, text=True, timeout=2)
         active = r.stdout.strip() == 'active'
     return {'receipt': receipt, 'processes': processes, 'errors': errors,
+            'mocap_servers': mocap_servers(receipt),
             'mocap_setup': {'source': 'laptop-runtime.env (current generated receiver receipt)',
                 'world_frame_confirmed': receipt.get('HOPE_VRPN_WORLD_FRAME_CONFIRMED') == 'true',
                 'packetizer_running': any(p['kind'] == 'packetizer' for p in processes)},

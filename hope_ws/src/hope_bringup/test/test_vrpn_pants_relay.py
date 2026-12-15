@@ -81,6 +81,25 @@ def test_switch_flows_from_snapshot_through_vrpn_into_guarded_base(ros):
     relay.destroy_node();base.destroy_node()
 
 
+def test_tracker_named_after_the_robot_feeds_the_selected_end(ros):
+    relay=load('avatar_pro_vrpn_relay').AvatarProVrpnRelay()
+    observations=[]; raw_players=[]
+    for pub in relay._player_position_publishers.values():
+        pub.publish=raw_players.append
+    relay._observation_pub.publish=observations.append
+    key=relay._classify('UCB_A3')
+    assert key not in ('UCB_P1','UCB_P2','ball','ball_candidate',None)
+    assert relay._classify('UCB_P1') == 'UCB_P1' and relay._classify('UCB_P2') == 'UCB_P2'
+    for revision,side in [(1,'P1'),(2,'P2')]:
+        relay._config_cb(String(data=json.dumps(dict(revision=revision,pants_profile='v4',table_side=side,state='STOPPED',busy=False,
+            mocap_source='vrpn',vrpn_ip='192.168.100.99',vrpn_port='3883',vrpn_units='mm'))))
+        before=len(observations)
+        relay._on_pose('/vrpn_mocap/UCB_A3/pose',key,pose(relay))
+        assert len(observations) == before+1
+        assert json.loads(observations[-1].data)['body'] == 'UCB_'+side
+        assert raw_players[-1].header.frame_id == 'hope_table_global'
+
+
 def test_bad_timestamp_and_jump_do_not_produce_valid_base(ros):
     base=load('hope_base_pose_flat_relay').BasePoseFlatRelay()
     output=[];base._pub.publish=output.append
@@ -326,3 +345,57 @@ def test_base_rejects_same_revision_physical_frame_change(ros):
         assert output[0].data[1] == 1 and output[-1].data[1] == 0
     finally:
         base.destroy_node()
+
+
+@pytest.fixture
+def ros_centre():
+    rclpy.init(args=['--ros-args','-p','localization_source:=vrpn_ground_truth',
+        '-p','world_frame_calibrated:=true','-p','world_frame_sha256:='+'b'*64,
+        '-p','position_scale:=0.001','-p','world_frame_selection:=center_xpos',
+        '-p','follow_lifecycle_config:=true','-p','server:=192.168.100.99',
+        '-p','ball_tracking_mode:=rigid_body','-p','ball_object:=Ball'])
+    yield
+    rclpy.shutdown()
+
+
+def test_table_centre_stream_gives_the_same_policy_pose_ball_and_end_evidence(ros_centre):
+    import math
+    relay = load('avatar_pro_vrpn_relay').AvatarProVrpnRelay()
+    base = load('hope_base_pose_flat_relay').BasePoseFlatRelay()
+    output, balls, raw = [], [], []
+    base._pub.publish = output.append
+    relay._observation_pub.publish = base._vrpn_pose_cb
+    relay._planner_pose_array_pub.publish = balls.append
+    relay._player_position_publishers['UCB_P1'].publish = raw.append
+    snapshot = dict(revision=1, pants_profile='v4', table_side='P1', state='STOPPED', busy=False,
+                    mocap_source='vrpn', vrpn_ip='192.168.100.99', vrpn_port='3883', vrpn_units='mm')
+    try:
+        # The same physical scene as the corner-origin test above, streamed with the origin at
+        # the table centre and our robot on the +X side of it (facing -X, 10 degrees off).
+        body = pose(relay, 2061)
+        body.pose.position.y = 97.4
+        yaw = math.radians(170)
+        body.pose.orientation.z, body.pose.orientation.w = math.sin(yaw/2), math.cos(yaw/2)
+        # A robot configuration that still says hope must not be converted as a centre stream.
+        relay._config_cb(String(data=json.dumps(snapshot)))
+        relay._on_pose('body', 'UCB_P1', body)
+        assert not output and not raw
+        relay._config_cb(String(data=json.dumps(dict(snapshot, world_frame='center_xpos'))))
+        relay._on_pose('body', 'UCB_P1', body)
+        assert output[-1].data[1] == 1
+        assert output[-1].data[5:8] == pytest.approx([-.691, -.8599, .96])
+        w, x, y, z = output[-1].data[8:12]
+        assert math.degrees(math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z))) == pytest.approx(-10)
+        # START evidence keeps its meaning: our end is x < 0 of the canonical table.
+        assert raw[-1].header.frame_id == 'hope_table_global'
+        assert raw[-1].pose.position.x == pytest.approx(-.691)
+        assert base._vrpn_physical_side == 'P1'
+        ball = pose(relay, 370)
+        ball.pose.position.y = -262.5
+        ball.pose.orientation.w = 0.  # unknown spin must remain unknown
+        relay._on_pose('ball', 'ball', ball)
+        p, q = balls[-1].poses[0].position, balls[-1].poses[0].orientation
+        assert [p.x,p.y,p.z] == pytest.approx([1.,-.5,.2])
+        assert [q.x,q.y,q.z,q.w] == [0.,0.,0.,0.]
+    finally:
+        relay.destroy_node(); base.destroy_node()

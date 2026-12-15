@@ -13,7 +13,7 @@ git rev-parse HEAD
 git status --short
 ```
 
-记录当前检出的提交和本地差异。新装默认使用 **A3 系统 v3.2.17、SuperMimic 1.0 FT48-137000（`model137000`）和 PPQ004**。FT48 仅接球，随仓库提供 ONNX、deploy YAML、Planner profile 和 launcher。现场 Console 使用 `2.2.0-beta.10.field.21`。实际部署结果以 HDU、MDU 的选中项和文件 SHA-256 回读为准。[模型 catalog](../../a3_deploy/a3_deploy_example/models/README.md)
+记录当前检出的提交和本地差异。新装默认使用 **A3 系统 v3.2.17、SuperMimic 1.0 FT48-137000（`model137000`）和 PPQ004**。FT48 仅接球，随仓库提供 ONNX、deploy YAML、Planner profile 和 launcher。现场 Console 使用 `2.2.0-beta.10.field.49`。实际部署结果以 HDU、MDU 的选中项和文件 SHA-256 回读为准。[模型 catalog](../../a3_deploy/a3_deploy_example/models/README.md)
 
 用已有硬件上的 `machine-id`、boot ID 和安装回执识别目标设备。新装时对比这三个位置：源码包内的 package.json、Foxglove 已安装扩展，以及重载后当前窗口打开的布局和实时数据源。
 
@@ -37,7 +37,7 @@ systemctl --user enable --now hope-live-scene.service
 systemctl --user is-active hope-host-bridge.service hope-live-scene.service
 ```
 
-在 Foxglove 选择 `ws://127.0.0.1:8767`。核对当前窗口的 Console 版本、布局、持续更新的 `/hope/live/telemetry`、实际关节与三视图模型。现场版使用 `field_three_view.json`。如果只有桌和骨盆，分别检查布局、数据源和 MDU 关节反馈。球状态的本机配对见球状态指南。[Console 安装包](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe) · [现场布局](../../foxglove/layouts/field_three_view.json) · [球状态与配对](laptop_ball_states.md)
+在 Foxglove 选择 `ws://127.0.0.1:8767`。核对当前窗口的 Console 版本、布局、持续更新的 `/hope/live/telemetry`、实际关节与三视图模型。现场版使用 `field_three_view.json`；要看实时 3D 画面，导入 `console_3d.json`（Console、实时球状态和「HOPE Live 3D」面板）。如果只有桌和骨盆，分别检查布局、数据源和 MDU 关节反馈。球状态的本机配对见球状态指南。[Console 安装包](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe) · [现场布局](../../foxglove/layouts/field_three_view.json) · [球状态与配对](laptop_ball_states.md)
 
 ## 机器人首次安装
 

@@ -1,35 +1,24 @@
 import { PanelExtensionContext } from "@foxglove/extension";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 
+import { PlayMemory, ballStory, readable, rememberPlay, strikeWords } from "./ballStory";
 import { BallYFilterDraft, withBallYPreview } from "./ballYFilterPreview";
 import { createTranslator, Locale, readLocale, sharedLocale, Translator } from "./i18n";
 import {
   LiveTelemetrySnapshot,
-  LiveVec,
   liveSourceFresh,
   liveRunnerLabel,
-  liveShotEvents,
+  liveRunnerShort,
   liveTelemetryFresh,
   parseLiveTelemetry,
+  robotPose,
 } from "./liveTelemetry";
-import "./replayTelemetry.css";
 import "./liveTelemetry.css";
 
 const TOPIC = "/hope/live/telemetry";
-const stateNames = (t: Translator): Record<string, string> => ({
-  SERVE: t("telemetry.ourServe"),
-  RALLY: t("telemetry.ourRally"),
-  OPPONENT_SERVE: t("telemetry.theirServe"),
-  OPPONENT_RALLY: t("telemetry.theirRally"),
-  INVALID: t("telemetry.invalid"),
-});
 const fmt = (v: unknown, digits = 3): string =>
   typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "—";
-const xyz = (v: LiveVec | null | undefined, digits = 3): string =>
-  Array.isArray(v) && v.length === 3 ? v.map((n) => fmt(n, digits)).join("  ") : "—  —  —";
-const hand = (v: number | undefined, t: Translator): string => (v === 1 ? t("telemetry.forehand") : v === -1 ? t("telemetry.backhand") : "—");
-
 type PreviewDraft = BallYFilterDraft & { kernelMode: boolean };
 
 /**
@@ -71,6 +60,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
   const latestT = useRef(t);
   latestT.current = t;
   const [sample, setSample] = useState<{ value: LiveTelemetrySnapshot; receivedAt: number }>();
+  const [memory, setMemory] = useState<PlayMemory>();
   const [now, setNow] = useState(Date.now());
   const pendingDone = useRef<() => void>();
   const [revision, setRevision] = useState(0);
@@ -93,6 +83,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
       }
       if (state.didSeek === true) {
         setSample(undefined);
+        setMemory(undefined);
       }
       for (const event of state.currentFrame ?? []) {
         if (event.topic !== TOPIC) {
@@ -100,6 +91,7 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
         }
         const value = parseLiveTelemetry((event.message as { data?: unknown }).data);
         setSample(value ? { value, receivedAt: Date.now() } : undefined);
+        if (value) { setMemory((old) => rememberPlay(old, value)); }
       }
       setNow(Date.now());
       pendingDone.current = done;
@@ -125,115 +117,58 @@ function LiveTelemetry({ context }: { context: PanelExtensionContext }) {
   }, [revision]);
   const fresh = liveTelemetryFresh(sample?.value, sample?.receivedAt ?? 0, now);
   const value = fresh ? sample?.value : undefined;
-  const ballState = liveSourceFresh(value?.play_state_age_ms) ? value?.play_state : undefined;
-  const robot = value?.robot_available === true && liveSourceFresh(value.robot_age_ms);
-  // Pelvis XYZ / RPY needs only mocap; racket values still need Runner joints.
-  const pose = robot || (value?.base_available === true && liveSourceFresh(value.base_age_ms));
-  const heldPose = !pose && value?.last_robot_xyz != undefined && value.last_robot_rpy_deg != undefined &&
-    value.last_pose_age_s != undefined && Number.isFinite(value.last_pose_age_s);
-  const poseSuffix = heldPose ? " · " + t("telemetry.lastPoseSeconds", {seconds: Math.floor(value!.last_pose_age_s!)}) : "";
-  const events = liveShotEvents(value);
-  const cell = (label: string, number: string, tone = "") => (
-    <div className={`hope-replay-cell ${tone}`}>
-      <span>{label}</span>
-      <strong>{number}</strong>
-    </div>
-  );
+  const play = liveSourceFresh(value?.play_state_age_ms) ? value?.play_state : undefined;
+  const story = ballStory(value, memory, t);
+  const pose = robotPose(value);
+  const poseNote = pose.live ? (pose.joints ? undefined : t("ball.poseOnly"))
+    : pose.heldSeconds != undefined ? t("ball.poseLast", { seconds: pose.heldSeconds }) : t("ball.poseNone");
+  // A name at every number; the position in metres is named as in the 3D table.
+  const poseColumns = [
+    { values: pose.xyz, digits: 2, unit: "", names: [`${t("live3d.axisX")} X`, `${t("live3d.axisY")} Y`, `${t("live3d.axisZ")} Z`] },
+    { values: pose.rpy, digits: 0, unit: "°", names: [t("numbers.roll"), t("numbers.pitch"), t("numbers.yaw")] },
+  ];
+  // The last strike stays until the next one; a new ball does not blank it.
+  const strike = memory?.strike;
+  const off = strikeWords(strike?.delta, t);
   return (
-    <main className="hope-replay-metrics">
-      <header className="hope-live-state-strip">
-        <strong
-          className={`hope-live-badge ${!ballState ? "unknown" : ballState.state === "INVALID" ? "blocked" : "active"}`}
-        >
-          {t("telemetry.ballPrefix")}{ballState ? (stateNames(t)[ballState.state] ?? ballState.state) : t("telemetry.unknown")}
-        </strong>
-        <strong className="hope-live-badge runner">{t("telemetry.runnerPrefix")}{liveRunnerLabel(value, t)}</strong>
-        <strong
-          className={`hope-live-badge ${ballState?.forwarding === true ? "active" : "blocked"}`}
-        >
-          {ballState ? (ballState.forwarding ? t("telemetry.forwarding") : t("telemetry.forwardPaused")) : t("telemetry.forwardUnknown")}
-        </strong>
-        <span
-          className={
-            !fresh || !ballState || ballState.observation_missing
-              ? "observation missing"
-              : "observation"
-          }
-        >
-          {!fresh
-            ? t("telemetry.disconnected")
-            : !ballState
-              ? t("telemetry.stateStale")
-              : ballState.observation_missing
-                ? t("telemetry.missingHeld")
-                : t("telemetry.observed")}
-        </span>
-        {ballState?.serve_armed === true && <span>{t("telemetry.waitServe")}</span>}
-        {ballState?.receive_armed === true && <span>{t("telemetry.waitReceive")}</span>}
-        {ballState?.state === "INVALID" && <span className="reason">{ballState.reason}</span>}
-        {value?.display_mocap_body === true && (
-          <span className="hope-mocap-pose" title={t("telemetry.mocapBodyHint")}>
-            {value.display_joints_reference ? t("telemetry.referenceJoints") : t("telemetry.heldJoints")}
-          </span>
-        )}
-        {value?.display_pose_held === true && (
-          <span className="hope-held-pose" title={t("telemetry.heldPoseHint")}>
-            {t("telemetry.heldPose")}
-          </span>
-        )}
-        <span className="shot">
-          {value ? t("telemetry.shot", {shot: value.generation, state: value.frozen ? t("telemetry.frozen") : t("telemetry.pendingPlane")}) : t("telemetry.shotUnknown")}
-        </span>
-      </header>
-      <div className="hope-live-events" role="group" aria-label={t("liveTelemetry.events")}>
-        <span className={`hope-live-event target ${events.target ? "on" : ""}`}>
-          {t("liveTelemetry.eventTarget")}
-        </span>
-        <span className={`hope-live-event plane ${events.plane ? "on" : ""}`}>
-          {t("liveTelemetry.eventPlane")}
-        </span>
-        <span className={`hope-live-event strike ${events.strike ? "on" : ""}`}>
-          {events.deltaMm != undefined
-            ? t("liveTelemetry.eventStrikeDelta", { mm: events.deltaMm.toFixed(0) })
-            : t("liveTelemetry.eventStrike")}
-        </span>
-      </div>
-      <div className="hope-replay-grid">
-        {cell(t("telemetry.robotXYZ") + poseSuffix, xyz(pose ? value?.robot_xyz : value?.last_robot_xyz))}
-        {cell(t("telemetry.robotRPY") + poseSuffix, xyz(pose ? value?.robot_rpy_deg : value?.last_robot_rpy_deg, 1))}
-        {cell(t("telemetry.ballXYZ"), xyz(value?.ball_xyz))}
-        {cell(t("telemetry.racketSpeed"), fmt(robot ? value.racket_speed : null, 2))}
-        {cell(t("telemetry.targetXYZ"), xyz(value?.target_xyz), "target")}
-        {cell(t("telemetry.planeXYZ"), xyz(value?.frozen?.ball_xyz), "ball")}
-        {cell(t("telemetry.contactXYZ"), xyz(value?.policy_frozen?.racket_xyz), "actual")}
-        {cell(
-          t("telemetry.delta"),
-          xyz(
-            value?.policy_frozen?.delta_xyz?.map((v) => v * 1000),
-            1,
-          ),
-        )}
-      </div>
-      <footer>
-        <span className="target">{t("telemetry.targetLegend")}</span>
-        <span className="actual">{t("telemetry.racketLegend")}</span>
-        <span className="ball">{t("telemetry.ballLegend")}</span>
-        <span>
-          {t("telemetry.hands", {target: hand(value?.target_swing_sign, t), runner: hand(value?.policy_swing_sign, t)})}
-        </span>
-        <span>
-          {robot
-            ? t("telemetry.jointsAge", {age: fmt(value.robot_age_ms, 0)})
-            : pose
-              ? t("telemetry.poseFromMocap", {age: fmt(value?.base_age_ms, 0)})
-              : t("telemetry.jointsMissing")}
-        </span>
-        <span>
-          {value?.policy_frozen
-            ? t("telemetry.sampleAge", {age: fmt(value.policy_frozen.sample_age_ms, 1)})
-            : t("telemetry.contactPending")}
-        </span>
-      </footer>
+    <main className="hope-ball-state">
+      <section className={`hb-card hb-ball ${story.tone}`}>
+        <h3>{t("ball.heading")}<span>{value ? t("ball.number", { shot: value.generation }) : ""}</span></h3>
+        <div>
+          <strong title={story.raw}>{story.title}</strong>
+          <p>
+            <span>{story.detail}</span>
+            {play && <span className={play.observation_missing ? "no" : "yes"}>{t(play.observation_missing ? "ball.factNotSeen" : "ball.factSeen")}</span>}
+            {play && <span className={play.forwarding ? "yes" : "no"}>{t(play.forwarding ? "ball.factSending" : "ball.factNotSending")}</span>}
+          </p>
+        </div>
+      </section>
+      <section className={`hb-card hb-robot ${pose.joints ? "good" : pose.live ? "part" : "idle"}`}>
+        <div>
+          <h3>{t("ball.robotHeading")}{poseNote != undefined && <em>{poseNote}</em>}</h3>
+          <strong title={liveRunnerLabel(value, t)}>{liveRunnerShort(value, t)}</strong>
+        </div>
+        <div className={`hb-pose${pose.live ? "" : " off"}`}>
+          {poseColumns.map(({ values, digits, unit, names }) => (
+            <div key={digits}>
+              {names.map((name, i) => {
+                const text = readable(values?.[i], digits);
+                return <Fragment key={name}><i>{name}</i><span>{text === "—" ? text : text + unit}</span></Fragment>;
+              })}
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className={`hb-card ${strike ? "strike" : "idle"}`}>
+        <h3>{t("ball.strikeHeading")}<span>{strike ? t("ball.number", { shot: strike.generation }) : ""}</span></h3>
+        <div>
+          <strong>{strike == undefined ? t("strike.none") : off ? t("strike.off", { mm: off.totalMm.toFixed(0) }) : t("strike.noTarget")}</strong>
+          <p>
+            <span>{strike == undefined ? t("strike.noneDetail") : off?.words ?? ""}</span>
+            <span>{t("ball.racketSpeed", { speed: fmt(pose.joints ? value?.racket_speed : null, 2) })}</span>
+          </p>
+        </div>
+      </section>
     </main>
   );
 }

@@ -1,5 +1,5 @@
 // Both mocap relays publish metre player poses BEFORE the P2 view rotation.
-export type PlayerPosition = { x: number; receivedAt: number; sec: number; nanosec: number };
+export type PlayerPosition = { x: number; y: number; receivedAt: number; sec: number; nanosec: number };
 const MAX_AGE_MS = 250;
 
 export function decodePlayerPosition(message: unknown, now: number,
@@ -29,7 +29,7 @@ export function decodePlayerPosition(message: unknown, now: number,
       (stamp.sec === previous.sec && nanosec! <= previous.nanosec))) {
     return previous;
   }
-  return { x: p.x!, receivedAt: now, sec: stamp.sec!, nanosec: nanosec! };
+  return { x: p.x!, y: p.y!, receivedAt: now, sec: stamp.sec!, nanosec: nanosec! };
 }
 
 export function playerSideAvailable(side: 'P1' | 'P2', players: (PlayerPosition | undefined)[], now: number): boolean {

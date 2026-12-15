@@ -216,7 +216,7 @@ def test_supervisor_rejects_before_starting_hardware(tmp_path, catalogs, monkeyp
     manager, _ = field(tmp_path, catalogs, physics)
     node = SimpleNamespace(_lock=threading.Lock(), _field=manager, _backend=Mock(),
                            _player_positions=Mock(),
-                           _on_event=Mock(), _hardware_operation_lock=object(),
+                           _on_event=Mock(), _hardware_operation_lock=object(), _log_collector=Mock(),
                            get_logger=Mock(return_value=Mock()))
     supervisor.HopeLifecycleSupervisor._run_start(
         node, LifecycleConfig(revision=1), 'model21800_20261026T120000Z')

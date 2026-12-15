@@ -19,6 +19,10 @@ hope_world:
       Receipt: hope_ws/calibration_receipts/motive_world_axes_20261010.json
 
   # Applied once by the NatNet ROS driver, before P1/P2 table-side conversion.
+  # This is the "hope" world frame of the Foxglove 本场设置 selection. Selecting a
+  # table-centre origin there (world_frame=center_*) replaces this entry with the
+  # yaw/translation computed by scripts/world_frame_selection.py; nothing else in
+  # this file changes, because every consumer still receives the canonical frame.
   motive_to_world:
     yaw_degrees: 90.0
     translation_m: [0.0, 0.0, 0.0]

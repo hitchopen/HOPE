@@ -7,7 +7,7 @@ const ts = require('typescript');
 
 // Exercise the actual panel and callbacks without a browser, ROS connection,
 // robot, or exported test-only production API. JSX remains a React element tree.
-function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBusy = false, field, fieldAgeMs = 0, players = [], extraSnapshot = {}, initialState = {}) {
+function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBusy = false, field, fieldAgeMs = 0, players = [], extraSnapshot = {}, initialState = {}, worldFrame = 'hope', mocapSource = 'none', tableSide = 'P1') {
   let now = Date.now();
   const state = [];
   let cursor = 0;
@@ -36,10 +36,14 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
   const subscribed = [];
   const config = {
     laptop_wifi_ip: '192.0.2.10', hdu_wifi_ip: '192.0.2.20',
-    mdu_internal_ip: '192.0.2.30', motive_ip: '', table_side: 'P1',
+    mdu_internal_ip: '192.0.2.30', motive_ip: '', table_side: tableSide,
     operator_profile: profile, gripper_profile: 'legacy',
-    pants_profile: 'v2', mocap_source: 'none', vrpn_ip: '', vrpn_port: '3883', vrpn_units: 'mm',
+    pants_profile: 'v2', mocap_source: mocapSource, vrpn_ip: '', vrpn_port: '3883', vrpn_units: 'mm',
+    world_frame: worldFrame ?? '',
   };
+  // worldFrame null: a supervisor that predates the selection reports no such field.
+  const reported = Object.fromEntries(Object.entries(config).filter(([name]) =>
+    name !== 'world_frame' || worldFrame != null));
   const keyboard = require('./shortcutHarness.cjs')();
   keyboard.remove();
   let shortcutCleanup;
@@ -53,7 +57,7 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
             ...initial, lifecycleState, lifecycleBusy,
             playerP1: players[0], playerP2: players[1],
             field: field ? { recording: { state: 'OFF', output: '', error: '' }, ...field } : undefined,
-            lifecycleConfig: { ...config },
+            lifecycleConfig: { ...reported },
             lastReceived: { [api.TOPICS.lifecycleState]: Date.now(),
               [api.TOPICS.fieldStatus]: field ? Date.now() - fieldAgeMs : undefined },
             ...extraSnapshot,
@@ -63,7 +67,7 @@ function panelHarness(profile = 'linux', lifecycleState = 'STOPPED', lifecycleBu
         state[index] = typeof value === 'function' ? value(state[index]) : value;
       }];
     },
-    useRef: (current) => refs[refCursor++] ?? (refs[refCursor - 1] = { current: current === api.INITIAL_SNAPSHOT ? { ...current, lifecycleState, lifecycleBusy, lifecycleConfig: { ...config }, ...extraSnapshot } : current }),
+    useRef: (current) => refs[refCursor++] ?? (refs[refCursor - 1] = { current: current === api.INITIAL_SNAPSHOT ? { ...current, lifecycleState, lifecycleBusy, lifecycleConfig: { ...reported }, ...extraSnapshot } : current }),
     useMemo: (callback) => callback(),
     useCallback: (callback) => callback,
     useEffect: (mount,deps) => {
@@ -174,6 +178,124 @@ test('missing or unknown profile cannot be confirmed; active or busy sessions lo
     assert.equal(button(tree, 'Mac').props.disabled, true);
     assert.equal(button(tree, '确认配置').props.disabled, true);
   }
+});
+
+test('table-centre origin takes its side from P1 / P2 and is submitted and locked like the other setup', async () => {
+  const harness = panelHarness();
+  let tree = harness.render();
+  assert.ok(harness.subscribed.some((subscription) => subscription.topic === '/hope/lifecycle/config/world_frame'));
+  assert.equal(button(tree, 'HOPE · 桌角原点').props['aria-pressed'], true);
+  assert.equal(button(tree, '桌面中心 · HITTER 原点').props['aria-pressed'], false);
+  // No separate direction choice: only the two origins are offered.
+  for (const name of ['−X 侧', '+X 侧', '−Y 侧', '+Y 侧']) { assert.equal(button(tree, name), undefined); }
+  // Each case is one confirmation on a fresh panel: [saved frame, buttons pressed, expected side + frame].
+  const submitted = async (savedFrame, presses) => {
+    const panel = panelHarness('linux', 'STOPPED', false, undefined, 0, [], {}, {}, savedFrame);
+    for (const name of presses) { button(panel.render(), name).props.onClick(); }
+    assert.equal(button(panel.render(), '桌面中心 · HITTER 原点').props['aria-pressed'], presses.at(-1) !== 'HOPE · 桌角原点' &&
+      (savedFrame !== 'hope' || presses.includes('桌面中心 · HITTER 原点')));
+    button(panel.render(), '确认配置').props.onClick();
+    await Promise.resolve();
+    const fields = Object.fromEntries(panel.calls[0].payload.parameters.map((parameter) =>
+      [parameter.name, parameter.value.string_value]));
+    assert.equal(Object.keys(fields).length, Object.keys(panel.api.CONFIG_FIELDS).length);
+    return [fields.table_side, fields.world_frame];
+  };
+  // One centre layout for both sides: the receiver turns the world for P2, as it does in HOPE.
+  assert.deepEqual(await submitted('hope', ['桌面中心 · HITTER 原点']), ['P1', 'center_xneg']);
+  assert.deepEqual(await submitted('hope', ['P2 裤子 · UCB_P2', '桌面中心 · HITTER 原点']), ['P2', 'center_xneg']);
+  assert.deepEqual(await submitted('hope', ['桌面中心 · HITTER 原点', 'P2 裤子 · UCB_P2']), ['P2', 'center_xneg']);
+  assert.deepEqual(await submitted('center_xneg', ['P2 裤子 · UCB_P2']), ['P2', 'center_xneg']);
+  // A layout corrected from the measured position survives a side change and another press of the origin.
+  assert.deepEqual(await submitted('center_ypos', ['P2 裤子 · UCB_P2']), ['P2', 'center_ypos']);
+  assert.deepEqual(await submitted('center_ypos', ['P2 裤子 · UCB_P2', '桌面中心 · HITTER 原点']), ['P2', 'center_ypos']);
+  assert.deepEqual(await submitted('hope', ['P2 裤子 · UCB_P2']), ['P2', 'hope']);
+  assert.deepEqual(await submitted('center_xneg', ['HOPE · 桌角原点']), ['P1', 'hope']);
+  for (const state of ['STARTING', 'RUNNING']) {
+    tree = panelHarness('linux', state, false, undefined, 0, [], {}, {}, 'center_xpos').render();
+    for (const name of ['HOPE · 桌角原点', '桌面中心 · HITTER 原点']) {
+      assert.equal(button(tree, name).props.disabled, true);
+    }
+  }
+  const unknown = panelHarness('linux', 'STOPPED', false, undefined, 0, [], {}, {}, 'corner').render();
+  assert.equal(button(unknown, '确认配置').props.disabled, true);
+});
+
+test('a table-centre stream whose axes lie differently is corrected from where the robot stands', async () => {
+  // Venue of 2026-12-11: origin at the table centre, Y along the table, robot 0.53 m behind its end on +Y.
+  // Read as the default layout (X along the table) that is x = 1.19, y = 1.14: over the table.
+  const text = (tree, className) => elements(tree).filter((node) => node.props?.className === className)
+    .map((node) => elements(node).map((child) => child.props?.children).filter((value) => typeof value === 'string').join('')).join('|');
+  const panel = (frame, x, y, side = 'P1') => {
+    const pose = {x, y, receivedAt:Date.now(), sec:1, nanosec:0};
+    const field = { mode: 'OPTITRACK', player_positions: { P1: x < 0, P2: x > 2.74, players_x_m: { ['UCB_' + side]: x } } };
+    return panelHarness('linux', 'STOPPED', false, field, 0, side === 'P1' ? [pose] : [undefined, pose], {}, {}, frame, 'motive', side);
+  };
+  const harness = panel('center_xneg', 1.19, 1.1375);
+  assert.match(text(harness.render(), 'c-why c-bad'), /UCB_A3 不在 P1 端线后方（x = 1\.19 m/);
+  assert.match(text(harness.render(), 'c-why c-bad'), /朝向与当前设置不同/);
+  button(harness.render(), '按实测位置校正朝向').props.onClick();
+  assert.equal(button(harness.render(), '桌面中心 · HITTER 原点').props['aria-pressed'], true);
+  button(harness.render(), '确认配置').props.onClick();
+  await Promise.resolve();
+  const fields = Object.fromEntries(harness.calls[0].payload.parameters.map((parameter) => [parameter.name, parameter.value.string_value]));
+  assert.deepEqual([fields.table_side, fields.world_frame], ['P1', 'center_ypos']);
+  // Once corrected the same robot reads 0.53 m behind its end, and the line says so.
+  const corrected = panel('center_ypos', -0.53, -0.9425);
+  assert.match(text(corrected.render(), 'c-status c-ok'), /UCB_A3 在 P1 端线后方 · x = -0\.53 m · 朝向已按实测位置校正/);
+  assert.equal(button(corrected.render(), '按实测位置校正朝向'), undefined);
+  // Nothing is offered in the corner frame, or when the position fits no end (beside the table).
+  assert.equal(button(panel('hope', 1.19, 1.1375).render(), '按实测位置校正朝向'), undefined);
+  assert.equal(button(panel('center_xneg', 1.19, -0.7).render(), '按实测位置校正朝向'), undefined);
+});
+
+test('a robot that predates the world-frame selection is neither offered nor sent it', async () => {
+  const harness = panelHarness('linux', 'STOPPED', false, undefined, 0, [], {}, {}, null);
+  const tree = harness.render();
+  assert.equal(button(tree, 'HOPE · 桌角原点'), undefined);
+  assert.equal(button(tree, '桌面中心 · HITTER 原点'), undefined);
+  assert.equal(button(tree, '确认配置').props.disabled, false);
+  button(tree, '确认配置').props.onClick();
+  await Promise.resolve();
+  const names = harness.calls[0].payload.parameters.map((parameter) => parameter.name);
+  assert.equal(names.includes('world_frame'), false);
+  assert.equal(names.length, Object.keys(harness.api.CONFIG_FIELDS).length - 1);
+});
+
+test('with Motive the selected body is checked against its own end line in both frames', () => {
+  const line = (x, frame = 'center_xneg', source = 'motive', side = 'P1') => {
+    const field = { mode: 'OPTITRACK', player_positions: { P1: x < 0, P2: x > 2.74, players_x_m: { ['UCB_' + side]: x } } };
+    const harness = panelHarness('linux', 'STOPPED', false, field, 0, [], {}, {}, frame, source, side);
+    const text = (className, tree = harness.render()) => elements(tree).filter((node) => node.props?.className === className)
+      .map((node) => elements(node).map((child) => child.props?.children).filter((value) => typeof value === 'string').join(''))
+      .join('|');
+    return { bad: text('c-why c-bad'), ok: text('c-status c-ok'), harness, text };
+  };
+  assert.match(line(-0.6).ok, /UCB_A3 在 P1 端线后方 · x = -0\.60 m/);
+  assert.equal(line(-0.6).bad, '');
+  assert.match(line(3.34).bad, /UCB_A3 不在 P1 端线后方（x = 3\.34 m，P1 应小于 0）/);
+  // Over the table is wrong too: that is what a mocap X axis across the table gives.
+  assert.match(line(1.19).bad, /x = 1\.19 m/);
+  // P2 stands behind the far end; the receiver turns the world for it.
+  assert.match(line(4.64, 'center_xneg', 'motive', 'P2').ok, /UCB_A3 在 P2 端线后方 · x = 4\.64 m/);
+  assert.match(line(-1.9, 'center_xneg', 'motive', 'P2').bad, /UCB_A3 不在 P2 端线后方（x = -1\.90 m，P2 应大于 2\.74）/);
+  // The HOPE corner frame follows the same rule.
+  assert.match(line(-1.9, 'hope').ok, /UCB_A3 在 P1 端线后方/);
+  assert.match(line(4.64, 'hope', 'motive', 'P2').ok, /UCB_A3 在 P2 端线后方/);
+  assert.match(line(-1.9, 'hope', 'motive', 'P2').bad, /UCB_A3 不在 P2 端线后方/);
+  assert.match(line(3.34, 'hope').bad, /UCB_A3 不在 P1 端线后方/);
+  // An unconfirmed side change is not judged against the old body.
+  const pending = line(-1.9, 'hope');
+  button(pending.harness.render(), 'P2 裤子 · UCB_P2').props.onClick();
+  assert.equal(pending.text('c-why c-bad'), ''); assert.equal(pending.text('c-status c-ok'), '');
+  // With Motive the row is the table end; the pants wording stays for VRPN.
+  const shows = (tree, label) => elements(tree).some((node) => [].concat(node.props?.children ?? []).includes(label));
+  assert.equal(shows(line(-1.9, 'hope').harness.render(), '本方站位'), true);
+  assert.equal(shows(line(-1.9, 'hope').harness.render(), '裤子标识'), false);
+  assert.equal(shows(line(-1.9, 'hope', 'vrpn').harness.render(), '裤子标识'), true);
+  // VRPN latches the table end from the position by itself.
+  assert.equal(line(3.34, 'center_xneg', 'vrpn').bad, '');
+  assert.equal(line(3.34, 'hope', 'vrpn').bad, '');
 });
 
 test('pants asset buttons ignore table position and lock until STOP', () => {
@@ -342,9 +464,9 @@ test('a pruned robot catalog exposes exactly its two receive policies', () => {
   assert.ok(rows.every(row => !row.props.disabled));
 });
 
-test('the field catalog offers FT128 163000 beside FT48 137000 and 14200 Best', () => {
-  const catalog = ['model137000', 'model14200best', 'model163000'];
-  const field = {mode:'OPTITRACK', policy_model:'model163000', policy_catalog:catalog,
+test('the field catalog offers FT211 213000, FT200 205000, FT172 199000, FT166 196000, FT158 221000 and FT128 163000 beside FT48 137000 and 14200 Best', () => {
+  const catalog = ['model137000', 'model14200best', 'model163000', 'model196000', 'model199000', 'model205000', 'model213000', 'model221000'];
+  const field = {mode:'OPTITRACK', policy_model:'model196000', policy_catalog:catalog,
     policy_models_age_s:0, policy_models_config_revision:1,
     policy_models:Object.fromEntries(catalog.map(name => [name, {available:true, reason:''}]))};
   const harness = panelHarness('linux','STOPPED',false,field,0,[],{lifecycleConfigRevision:1},{language:'en'});
@@ -353,7 +475,7 @@ test('the field catalog offers FT128 163000 beside FT48 137000 and 14200 Best', 
   assert.ok(rows.every(row => !row.props.disabled));
 });
 
- test('legacy field picker offers fifteen models and gates 23700 on fresh installation and normal play', async () => {
+ test('legacy field picker offers twenty models and gates 23700 on fresh installation and normal play', async () => {
   const best='14200 Best · Serve + receive';
   const harness=panelHarness('linux','STOPPED',false,{mode:'OPTITRACK', policy_model:'model14200best', policy_models_age_s:0, policy_models_config_revision:1, policy_models:{model14200best:{available:true,reason:''}}},0,[],{lifecycleConfigRevision:1},{language:'en'});
   const tree=harness.render();
@@ -361,7 +483,12 @@ test('the field catalog offers FT128 163000 beside FT48 137000 and 14200 Best', 
   assert.equal(selected.props.disabled,false);
   assert.equal(selected.props['aria-pressed'],true);
   const rows = elements(tree).filter(n => n.props?.role === 'option' && n.props?.className === 'c-pol');
-  assert.equal(rows.length, 15);
+  assert.equal(rows.length, 20);
+  assert.equal(button(tree, "FT211 213000 · Receive only").props.disabled, true);
+  assert.equal(button(tree, "FT200 205000 · Receive only").props.disabled, true);
+  assert.equal(button(tree, "FT172 199000 · Receive only").props.disabled, true);
+  assert.equal(button(tree, "FT166 196000 · Receive only").props.disabled, true);
+  assert.equal(button(tree, "FT158 221000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT128 163000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT89 159000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT48 137000 · Receive only").props.disabled, true);
@@ -452,18 +579,56 @@ test('14200 Best shows the installed bundle and flags another selected model', (
   assert.match(text(render({policy_model:'model14600',policy_models:{model14200best:{available:true,reason:'',serve_csv:{name:'v23-14200-best.csv',sha256:'14c75e8e2f17234e26d2498c7b75da9b2f2b8aad48f8e31659901c56fa856630'}}}})),/Bundle best-v1/);
 });
 
-test('mode buttons switch mode only; the 14200 Best selection stays', async () => {
-  const modeButton=(tree,mode)=>elements(tree).find((n)=>n.type==='button'&&n.props.onClick&&JSON.stringify(n.props.children).includes(mode==='KERNEL'?'Kernel':'Normal play'));
-  const flush=async()=>{ for (let i=0;i<6;i++) await Promise.resolve(); };
-  const toKernel=panelHarness('linux','STOPPED',false,{mode:'OPTITRACK',policy_model:'model14200best'},0,[],{lifecycleConfigRevision:1},{language:'en'});
-  modeButton(toKernel.render(),'KERNEL').props.onClick(); await flush();
-  assert.deepEqual(toKernel.calls.map((c)=>JSON.parse(c.payload.parameters[0].value.string_value)),[{op:'set_mode',mode:'KERNEL'}]);
-  const toNormal=panelHarness('linux','STOPPED',false,{mode:'KERNEL',policy_model:'model14200best'},0,[],{lifecycleConfigRevision:1},{language:'en'});
-  modeButton(toNormal.render(),'OPTITRACK').props.onClick(); await flush();
-  assert.deepEqual(toNormal.calls.map((c)=>JSON.parse(c.payload.parameters[0].value.string_value)),[{op:'set_mode',mode:'OPTITRACK'}]);
-  const keep=panelHarness('linux','STOPPED',false,{mode:'OPTITRACK',policy_model:'model17400'},0,[],{lifecycleConfigRevision:1},{language:'en'});
-  modeButton(keep.render(),'OPTITRACK').props.onClick(); await flush();
-  assert.deepEqual(keep.calls.map((c)=>JSON.parse(c.payload.parameters[0].value.string_value)),[{op:'set_mode',mode:'OPTITRACK'}]);
+test('no run mode choice; a robot in Kernel mode with a real mocap system gets only the way back', async () => {
+  const buttons=(tree,word)=>elements(tree).filter((n)=>n.type==='button'&&n.props.onClick&&JSON.stringify(n.props.children??'').includes(word));
+  const harness=(mode)=>panelHarness('linux','STOPPED',false,{mode,policy_model:'model14200best'},0,[],{lifecycleConfigRevision:1,lifecycleConfig:{mocap_source:'motive',motive_ip:'192.0.2.50'}},{language:'en'});
+  const normal=harness('OPTITRACK').render();
+  assert.equal(buttons(normal,'Kernel').length,0);
+  assert.equal(elements(normal).some((n)=>n.props?.['data-card']==='mode'),false);
+  const kernel=harness('KERNEL');
+  const tree=kernel.render();
+  assert.equal(elements(tree).filter((n)=>n.props?.['data-card']==='mode').length,1);
+  buttons(tree,'Normal play')[0].props.onClick(); for (let i=0;i<6;i++) await Promise.resolve();
+  assert.deepEqual(kernel.calls.map((c)=>JSON.parse(c.payload.parameters[0].value.string_value)),[{op:'set_mode',mode:'OPTITRACK'}]);
+});
+
+const buttonsWith=(tree,word)=>elements(card(tree,'hw')[0]).filter((n)=>n.type==='button'&&JSON.stringify(n.props.children??'').includes(`"${word}"`));
+const card=(tree,name)=>elements(tree).filter((n)=>n.props?.['data-card']===name);
+const texts=(node)=>elements(node).flatMap((n)=>[n.props?.children].flat()).filter((c)=>typeof c==='string').join(' ');
+const TRANSITION={version:1,branch_frame:110,policy_ready_s:0.76,policy_blend_s:0.15,policy_sha256:'5'.repeat(64),clips:{STAND_TO_SERVE:{frames:501,duration_s:5},SERVE_TO_STAND:{frames:358,duration_s:3.57},SERVE_TO_POLICY:{frames:87,duration_s:0.86}}};
+const BEST_CSV={name:'v23-14200-best.csv',sha256:'14c75e8e2f17234e26d2498c7b75da9b2f2b8aad48f8e31659901c56fa856630'};
+const PLAY_MODELS={model14200best:{available:true,reason:'',kernel_only:true,serve_csv:{...BEST_CSV,segments:TRANSITION}},model205000:{available:true,reason:'',receive_only:true}};
+const serveTest=(state,field={})=>panelHarness('linux',state,false,{mode:'KERNEL',policy_model:'model14200best',mocap_policy_model:'model205000',last_mocap_source:'motive',policy_models:PLAY_MODELS,csv:{...BEST_CSV,frames:946,hz:100,segments:TRANSITION},...field},0,[],
+  {lifecycleConfigRevision:7,lifecycleConfig:{mocap_source:'none',motive_ip:'192.0.2.50',hdu_wifi_ip:'192.0.2.20',laptop_wifi_ip:'192.0.2.10'}},{language:'en'});
+
+test('mocap None: the button names the system used last and saves it again, nothing else changes', async () => {
+  const stopped=serveTest('STOPPED');
+  const row=card(stopped.render(),'mocapconn')[0];
+  const connect=elements(row).find((n)=>n.type==='button');
+  assert.equal(connect.props.children,'Connect OptiTrack');
+  assert.equal(connect.props.disabled,false);
+  connect.props.onClick(); for (let i=0;i<6;i++) await Promise.resolve();
+  assert.equal(stopped.calls.length,1);
+  const sent=Object.fromEntries(stopped.calls[0].payload.parameters.map((p)=>[p.name,p.value.string_value]));
+  assert.deepEqual([sent.mocap_source,sent.motive_ip,sent.hdu_wifi_ip],['motive','192.0.2.50','192.0.2.20']);
+  const running=elements(card(serveTest('RUNNING').render(),'mocapconn')[0]).find((n)=>n.type==='button');
+  assert.equal(running.props.disabled,true);
+  assert.match(running.props.title,/STOP first/);
+});
+
+test('mocap None keeps the mocap system choice in Setup, so ChingMu can be picked by hand', () => {
+  const tree=serveTest('STOPPED').render();
+  for (const name of ['Motive','ChingMu','None']) assert.equal(buttonsWith(tree,name).length>0,true,name);
+});
+
+test('the banner names the model that has no serve to policy transition', () => {
+  const banner=(h)=>card(h.render(),'serve-transition').map(texts).join('');
+  // Serve test: judged on the model that plays once mocap is connected again.
+  assert.match(banner(serveTest('STOPPED')),/no serve → policy transition/);
+  assert.equal(banner(serveTest('STOPPED',{mocap_policy_model:'model14200best'})),'');
+  // Normal play: a receive-only model cannot serve, so there is nothing to warn about.
+  assert.equal(banner(serveTest('STOPPED',{mode:'OPTITRACK',policy_model:'model205000',mocap_policy_model:null,csv:null})),'');
+  assert.match(banner(serveTest('STOPPED',{mode:'OPTITRACK',policy_model:'model14200best',mocap_policy_model:null,csv:{...BEST_CSV,frames:468,hz:100}})),/may be abrupt/);
 });
 
 test('old saved robot target does not restore a pending switch or masquerade as live identity', () => {
@@ -1039,13 +1204,37 @@ test('23700 shows speed104 in the picker and the selected option only for its re
   }
 });
 
+test('Body tilt shows the source of the selected model and is locked while running', () => {
+  let harness;
+  const buttons = (state, value, model = 'model205000') => {
+    harness = panelHarness('linux',state,false,{mode:'OPTITRACK',policy_model:model,policy_models_age_s:1,policy_models_config_revision:1,
+      policy_models:{model205000:{available:true,reason:'',receive_only:true,base_tilt_from_imu:value}}},0,[],
+      {lifecycleConfigRevision:1});
+    return elements(harness.render()).filter(e=>e.type==='button' && ['动捕','骨盆 IMU'].includes([e.props.children].flat()[0]))
+  };
+  const tilt = (...args) => buttons(...args).map(e=>[e.props['aria-pressed'],e.props.disabled]);
+  assert.deepEqual(tilt('STOPPED',false),[[true,false],[false,false]]);
+  assert.deepEqual(tilt('STOPPED',true),[[false,false],[true,false]]);
+  assert.deepEqual(tilt('RUNNING',true),[[false,true],[true,true]]);
+  for (const none of [null,undefined]) { assert.deepEqual(tilt('STOPPED',none),[]); }
+  assert.deepEqual(tilt('STOPPED',true,'model199000'),[]);
+  buttons('STOPPED',false)[1].props.onClick();
+  assert.equal(harness.calls[0].service,'/hope/field/command');
+  assert.deepEqual(JSON.parse(harness.calls[0].payload.parameters[0].value.string_value),
+    {op:'set_base_tilt',model:'model205000',enabled:true});
+});
+
 test('FT89 tuning controls use fresh feedback and keep an in-flight change pending', () => {
   const t = Date.now();
   const field = {mode:'OPTITRACK',policy_model:'model159000'};
   const reads = {'/hope/field/status':t,'/planner/diagnostics':t,'/hope/planner/ft89_features':t};
   const setup = (model, times) => {
+    // Every render takes a while: move the reads forward by the time spent so far (keeping their ages), or the later
+    // models' checks see them older than the 2.5 s freshness window.
+    const shift = Date.now() - t;
+    const lastReceived = Object.fromEntries(Object.entries(times).map(([topic, at]) => [topic, at + shift]));
     const panel = panelHarness('linux','RUNNING',false,{...field,policy_model:model},0,[],
-      {incomingFeatures:{active:15,requested:13},ft48IncomingFeatures:{active:1,requested:1},lastReceived:times});
+      {incomingFeatures:{active:15,requested:13},ft48IncomingFeatures:{active:1,requested:1},lastReceived});
     const box = elements(panel.render()).find(node => node.type?.name === 'IncomingFeatures');
     assert.ok(box);
     return box;
@@ -1055,8 +1244,17 @@ test('FT89 tuning controls use fresh feedback and keep an in-flight change pendi
   const html = require('react-dom/server').renderToStaticMarkup(box);
   const inputs = html.match(/<input[^>]+role="switch"[^>]*>/g) || [];
   assert.deepEqual(inputs.map(tag => [tag.includes('checked=""'), tag.includes('disabled=""')]),
-    [[true,false],[false,false],[true,false],[true,false]]);
+    [[true,false],[false,false],[true,false],[true,false],[false,false],[false,false],[false,false]]);
   assert.equal((html.match(/<small>/g) || []).length,1);
+  // The three later switches are extra mask bits (16, 32, 64): a saved four-switch state leaves them off.
+  assert.match(html,/本方落台估旋/); assert.match(html,/落台后先验修正/); assert.match(html,/对方半台先弹算新发球/);
+  const later = panelHarness('linux','RUNNING',false,field,0,[],
+    {incomingFeatures:{active:111,requested:127},lastReceived:reads});
+  const laterHtml = require('react-dom/server').renderToStaticMarkup(
+    elements(later.render()).find(node => node.type?.name === 'IncomingFeatures'));
+  assert.deepEqual((laterHtml.match(/<input[^>]+role="switch"[^>]*>/g) || []).map(tag => tag.includes('checked=""')),
+    [true,true,true,true,true,true,true]);
+  assert.equal((laterHtml.match(/<small>/g) || []).length,1);
   assert.equal(setup('model137000',reads).props.available,false);
   const ft48 = setup('model137000',{...reads,'/hope/planner/ft48_features':t});
   assert.equal(ft48.props.available,true);
@@ -1066,6 +1264,26 @@ test('FT89 tuning controls use fresh feedback and keep an in-flight change pendi
   const ft128 = setup('model163000',{...reads,'/hope/planner/ft48_features':t});
   assert.equal(ft128.props.available,true);
   assert.equal(ft128.props.state.requested,1);
+  // FT158 221000 also runs FT48's packetizer and reads the FT48 feature topic.
+  assert.equal(setup('model221000',reads).props.available,false);
+  const ft158 = setup('model221000',{...reads,'/hope/planner/ft48_features':t});
+  assert.equal(ft158.props.available,true);
+  assert.equal(ft158.props.state.requested,1);
+  // FT166 196000 runs the same FT48 packetizer and feature topic.
+  assert.equal(setup('model196000',reads).props.available,false);
+  const ft166 = setup('model196000',{...reads,'/hope/planner/ft48_features':t});
+  assert.equal(ft166.props.available,true);
+  assert.equal(ft166.props.state.requested,1);
+  // FT172 199000 runs the same FT48 packetizer and feature topic.
+  assert.equal(setup('model199000',reads).props.available,false);
+  const ft172 = setup('model199000',{...reads,'/hope/planner/ft48_features':t});
+  assert.equal(ft172.props.available,true);
+  assert.equal(ft172.props.state.requested,1);
+  // FT200 205000 runs the same FT48 packetizer and feature topic.
+  assert.equal(setup('model205000',reads).props.available,false);
+  const ft200 = setup('model205000',{...reads,'/hope/planner/ft48_features':t});
+  assert.equal(ft200.props.available,true);
+  assert.equal(ft200.props.state.requested,1);
   assert.equal(box.props.state.requested,13);
   assert.equal(setup('model159000',{...reads,'/hope/planner/ft89_features':t-5000,'/hope/planner/ft48_features':t}).props.available,false);
   assert.equal(setup('model159000',{...reads,'/hope/planner/ft89_features':t-5000}).props.available,false);

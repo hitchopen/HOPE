@@ -82,7 +82,7 @@ test('new UI text belongs in catalogs, and translations never become comparison 
        let attribute=node.parent;
        while(attribute && !ts.isJsxAttribute(attribute)) attribute=attribute.parent;
        const cssClass=attribute?.name?.getText(ast)==='className';
-       const technical=file==='index.ts'||file==='mocapSetup.ts'||text.startsWith('<')||text.startsWith('@')||
+       const technical=file==='index.ts'||file==='mocapSetup.ts'||text.startsWith('<')||text.startsWith('@')||text.startsWith('#version ')||
          cssClass||ts.isImportDeclaration(node.parent);
        if(!technical) assert.ok(!/[A-Za-z]+\s+[A-Za-z]/.test(text),location+' raw prose: '+text);
      }
@@ -101,9 +101,16 @@ test('live and replay telemetry render in the saved panel language', () => {
   const english=renderToStaticMarkup(React.createElement(Component,{context:{initialState:{language:'en'}}}));
   const chinese=renderToStaticMarkup(React.createElement(Component,{context:{initialState:{language:'zh'}}}));
   assert.doesNotMatch(english,han);
-  assert.match(english,/Robot XYZ/);
-  assert.match(chinese,/机器人 XYZ/);
+  assert.match(english,name==='LiveTelemetry'?/Last strike/:/Robot XYZ/);
+  assert.match(chinese,name==='LiveTelemetry'?/上一拍/:/机器人 XYZ/);
  }
+ const {LiveNumbers}=load('LiveNumbers');
+ const table=locale=>renderToStaticMarkup(React.createElement(LiveNumbers,{t:createTranslator(locale),value:undefined}));
+ assert.doesNotMatch(table('en'),han);
+ assert.match(table('en'),/Ball XYZ/);
+ assert.match(table('zh'),/球 XYZ/);
+ // The robot's pose has its own card in the ball state strip.
+ assert.doesNotMatch(table('en'),/Robot XYZ|roll/);
 });
 
 test('the live ball panel follows the Console language variable and ignores anything else', () => {

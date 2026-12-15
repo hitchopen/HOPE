@@ -333,10 +333,10 @@ For automatic startup, install the user service with its ExecStart pointing to `
 
 Install the ready-made console on the Laptop:
 
-1. Download [hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.21.foxe)
+1. Download [hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe](../../foxglove/extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe)
    from this checkout. On GitHub, use the file's download button.
 2. Open the `.foxe` in Foxglove Desktop's Extensions screen to install it.
-3. For the field three-view display, import `foxglove/layouts/field_three_view.json` and use the host endpoint after initial HDU commissioning. Verify addresses, Operator profile and P1/P2. [Computer and robot setup checklist](field_setup_checklist.md)
+3. For the field three-view display, import `foxglove/layouts/field_three_view.json` (or `foxglove/layouts/console_3d.json` for the Live 3D panel) and use the host endpoint after initial HDU commissioning. Verify addresses, Operator profile and P1/P2. [Computer and robot setup checklist](field_setup_checklist.md)
 
 No Node.js build is required to install the committed `.foxe`. To rebuild it:
 
@@ -347,8 +347,8 @@ npm run package
 ```
 
 When publishing a rebuilt console, commit its installer with the matching source
-and update download links and the exact `.foxe` filename allowed by the extension's
-`.gitignore`. Keep `node_modules/`, `dist/` and superseded installers out of Git.
+and update download links. `.foxe` files are not ignored; keep only the
+newest installer and delete older ones before committing. Keep `node_modules/` and `dist/` out of Git.
 
 ## Calibration and clocks
 

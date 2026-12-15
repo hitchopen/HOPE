@@ -160,6 +160,8 @@ class LiveScene(Node):
         self.last_status_logged = None
         self.display_mode = None
         self.live_recovery_started = None
+        self.mocap_since = None
+        self.display_coloured = False
         runtime = os.environ.get('XDG_RUNTIME_DIR')
         identity = [args.robot_identity, args.display_side, args.joint_host, args.joint_jump,
                     args.mocap_source, str(self.geometry.urdf.resolve())]
@@ -408,8 +410,15 @@ class LiveScene(Node):
             mode = 'held'
         else:
             mode = 'empty'
-        # Drop to muted geometry immediately on stale inputs. Only restore
-        # full colour after sustained live data, so isolated frames cannot flash.
+        # Colour means mocap sees the robot; grey means it is lost. Joint gaps (for example
+        # while recordings are copied over the same link) freeze the limbs, never the colour.
+        # Grey at once when mocap is lost, colour again after .5 s of it, so frames cannot flash.
+        if mode not in ('live', 'mocap'):
+            self.mocap_since = None
+        elif self.mocap_since is None:
+            self.mocap_since = now
+        coloured = self.mocap_since is not None and now - self.mocap_since >= .5
+        # Joint-driven geometry needs sustained joints as well; until then the pose is baked.
         if mode == 'live':
             if self.live_recovery_started is None:
                 self.live_recovery_started = now
@@ -418,17 +427,17 @@ class LiveScene(Node):
                 base_changed = True
         else:
             self.live_recovery_started = None
-        if mode != self.display_mode or base_changed or (mode != 'empty' and now-self.last_robot_publish >= .4):
+        if mode != self.display_mode or coloured != self.display_coloured or base_changed or (mode != 'empty' and now-self.last_robot_publish >= .4):
             if mode in ('mocap', 'held', 'recovering'):
                 if mode == 'held' and self.display_mode != mode:
                     self.display_pose.save()
-                markers = self.geometry.robot(now, self.display_pose.matrices)
+                markers = self.geometry.robot(now, self.display_pose.matrices, muted=not coloured)
             elif mode == 'live':
                 markers = self.geometry.robot(now)
             else:
                 markers = MarkerArray(markers=[clear()])
             self.pubs['robot'].publish(markers)
-            self.last_robot_publish, self.display_mode = now, mode
+            self.last_robot_publish, self.display_mode, self.display_coloured = now, mode, coloured
         target = self.state.target
         # Trace writes arrive after their acquisition time. Give those samples
         # time to arrive, then choose the last actual measurement BEFORE strike.

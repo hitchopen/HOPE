@@ -6,6 +6,8 @@ readonly runtime_env="$HOME/.config/hope-foxglove/laptop-runtime.env"
 set -a
 source "$runtime_env"
 set +a
+# The launch files read this selection to place the mocap world; receipts that predate it mean hope.
+export HOPE_LIFECYCLE_WORLD_FRAME="${HOPE_LIFECYCLE_WORLD_FRAME:-hope}"
 source /opt/ros/jazzy/setup.bash
 cd "$HOPE_LIFECYCLE_ROOT/hope_ws"
 source install/local_setup.bash
@@ -22,12 +24,14 @@ if [[ "$mocap_source" == vrpn ]]; then
   esac
   {
     date -u --iso-8601=seconds
-    printf 'source=vrpn server=%s port=%s units=%s pants=%s side=%s\n' \
+    printf 'source=vrpn server=%s port=%s units=%s pants=%s side=%s world_frame=%s\n' \
       "$HOPE_LIFECYCLE_VRPN_IP" "$HOPE_LIFECYCLE_VRPN_PORT" \
-      "$HOPE_LIFECYCLE_VRPN_UNITS" "$HOPE_LIFECYCLE_PANTS_PROFILE" "$HOPE_LIFECYCLE_TABLE_SIDE"
+      "$HOPE_LIFECYCLE_VRPN_UNITS" "$HOPE_LIFECYCLE_PANTS_PROFILE" "$HOPE_LIFECYCLE_TABLE_SIDE" \
+      "$HOPE_LIFECYCLE_WORLD_FRAME"
     sha256sum src/hope_bringup/launch/avatar_pro_hope_bridge.launch.py \
       src/hope_bringup/scripts/avatar_pro_vrpn_relay \
       src/hope_bringup/scripts/vrpn_pants_contract.py \
+      src/hope_bringup/scripts/world_frame_selection.py \
       install/hope_bringup/lib/hope_bringup/hope_base_pose_flat_relay \
       install/hope_bringup/lib/hope_bringup/base_pose_contract.py \
       src/hope_bringup/config/pants_profiles/*.json
@@ -50,6 +54,7 @@ fi
 {
   date -u --iso-8601=seconds
   uname -a
+  printf 'source=motive world_frame=%s\n' "$HOPE_LIFECYCLE_WORLD_FRAME"
   sha256sum \
     src/hope_bringup/launch/optitrack_hope_bridge.launch.py \
     src/hope_bringup/launch/hope_world.launch.py \
@@ -58,6 +63,7 @@ fi
     src/hope_bringup/scripts/p1_marker_cad_calibration_server \
     src/hope_bringup/scripts/p1_marker_cad_registration_impl.py \
     src/hope_bringup/scripts/table_side_transform.py \
+    src/hope_bringup/scripts/world_frame_selection.py \
     src/hope_msgs/msg/BallFlightSample.msg \
     src/hope_msgs/msg/BallFlightPacket.msg \
     src/hope_planner_cpp/config/model21800_flight_packetizer.yaml \
@@ -115,7 +121,8 @@ exec "$dds_wrap" --domain-id 232 --peer "$HOPE_LIFECYCLE_HDU_IP" --peer 127.0.0.
       hostname:="$motive_ip" interface_ip:="$interface_ip" start_mocap_node:=true \
       publish_ucb_markers:=true start_world:=true start_calibration:=false \
       localization_source:=motive_live \
-      table_side:=P1 \
+      table_side:="$table_side" \
+      robot_body_name:="${HOPE_ROBOT_BODY_NAME:-UCB_A3}" \
       tracked_marker_frame:="$tracked_asset" \
       tracked_pose_topic:="/$tracked_asset/pose" \
       ucb_calibration_file:="$hope_root/calibration/ucb_robot_to_pelvis.json" \

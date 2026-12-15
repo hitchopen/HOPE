@@ -24,6 +24,8 @@ export type LiveTelemetrySnapshot = {
     forwarding: boolean;
     serve_armed?: boolean;
     receive_armed?: boolean;
+    local_stopped?: boolean;
+    receiver_bounces?: number;
   } | null;
   robot_xyz: LiveVec | null;
   robot_rpy_deg: LiveVec | null;
@@ -81,8 +83,33 @@ export function liveTelemetryFresh(
     Math.abs(now - value.timestamp_s * 1000) < 1000
   );
 }
+/** Which part of the drawn robot is not live: the whole body, only the limbs, or nothing. */
+export type PoseNotice = "held" | "jointsHeld" | undefined;
+export function poseNotice(value: LiveTelemetrySnapshot | undefined, receivedAt: number, now: number): PoseNotice {
+  if (value == undefined || !liveTelemetryFresh(value, receivedAt, now)) { return undefined; }
+  return value.display_pose_held === true ? "held" : value.display_mocap_body === true ? "jointsHeld" : undefined;
+}
+/** A notice appears, changes and goes only once it has lasted, so a short gap in the data does not make it blink. */
+export type SettledNotice = { shown: PoseNotice; next: PoseNotice; since: number };
+export function settleNotice(old: SettledNotice, next: PoseNotice, at: number): SettledNotice {
+  if (old.next !== next) { return { shown: old.shown, next, since: at }; }
+  return old.shown !== next && at - old.since >= 900 ? { ...old, shown: next } : old;
+}
 export function liveSourceFresh(age: number | null | undefined): boolean {
   return typeof age === "number" && Number.isFinite(age) && age >= 0 && age < 1000;
+}
+
+/** Where the robot is. Its position needs only mocap; without it this is the last known pose, not the pose of now. */
+export function robotPose(value: LiveTelemetrySnapshot | undefined): {
+  live: boolean; joints: boolean; heldSeconds: number | undefined;
+  xyz: LiveVec | null | undefined; rpy: LiveVec | null | undefined;
+} {
+  const joints = value?.robot_available === true && liveSourceFresh(value.robot_age_ms);
+  const live = joints || (value?.base_available === true && liveSourceFresh(value.base_age_ms));
+  if (value != undefined && live) { return { live, joints, heldSeconds: undefined, xyz: value.robot_xyz, rpy: value.robot_rpy_deg }; }
+  const xyz = value?.last_robot_xyz, rpy = value?.last_robot_rpy_deg, age = value?.last_pose_age_s;
+  return { live, joints, xyz, rpy,
+    heldSeconds: xyz != undefined && rpy != undefined && age != undefined && Number.isFinite(age) ? Math.floor(age) : undefined };
 }
 
 export function liveRunnerLabel(value: LiveTelemetrySnapshot | undefined, t: Translator = defaultTranslator): string {
@@ -97,6 +124,24 @@ export function liveRunnerLabel(value: LiveTelemetrySnapshot | undefined, t: Tra
     TELEOP: t("telemetry.teleop"),
     WALK_STAND: t("telemetry.walkStand"),
     DOCK: t("telemetry.dock"),
+  };
+  return names[value.runner_mode] ?? value.runner_mode;
+}
+
+/** The mode in one word for the live panel; the full label stays in its tooltip. */
+export function liveRunnerShort(value: LiveTelemetrySnapshot | undefined, t: Translator = defaultTranslator): string {
+  if (!liveSourceFresh(value?.runner_age_ms) || value?.runner_mode == undefined) {
+    return t("telemetry.unknown");
+  }
+  const names: Record<string, string> = {
+    PASSIVE: t("runnerShort.passive"),
+    PD_STAND: t("runnerShort.stand"),
+    MOTION: t("runnerShort.receive"),
+    SERVE: t("runnerShort.serve"),
+    TELEOP: t("runnerShort.teleop"),
+    WALK_STAND: t("runnerShort.walkStand"),
+    DOCK: t("runnerShort.dock"),
+    UNKNOWN: t("telemetry.unknown"),
   };
   return names[value.runner_mode] ?? value.runner_mode;
 }

@@ -32,6 +32,17 @@ hope_ball_flight_packetizer:
     # so 0.045 missed 18 of 26 far-half bounces. Those misses became false
     # no_receiver_bounce faults, and the next legal incoming ball was not sent.
     play_state_contact_height_m: 0.070
+    # A ball that comes later than this after our shot landed is a new serve,
+    # not a return: it may bounce on the other player's half first.
+    play_state_return_window_s: 0.900
+    # After this long without a bounce or a hit the shot is over.
+    play_state_shot_timeout_s: 1.500
+    # Slower towards us the other player is only handling the ball.
+    play_state_incoming_min_speed_mps: 1.200
+    # true = an incoming ball that first bounces on the other player's half at serve speed (>= 1.5 m/s) is
+    # played as a new serve instead of ending the point. FT48 / FT89 family: default only, the Console switch
+    # "bounce_serve" decides once it has been used.
+    play_state_incoming_striker_bounce_is_serve: false
     flight_packet_topic: "/ball/flight_packet"
     ball_pose_index: 0
     input_qos_depth: 64

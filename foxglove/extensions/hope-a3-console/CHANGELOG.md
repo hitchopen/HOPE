@@ -1,5 +1,226 @@
 # Changelog
 
+## 2.2.0-beta.10.field.49
+
+- Setup: clicking 「P1」 (or 「Linux」) while it is already selected no longer counts as a configuration edit, and an edit
+  that is put back to the saved value is dropped. Before, this locked the model list, the tilt source, the ball model
+  and the serve CSV until 「确认配置」, with only 「已锁定」 to show for it.
+- Setup: an unconfirmed configuration edit does not lock these choices any more; START still waits for the confirmation.
+- Setup: while a choice is being switched, the blue frame sits on the clicked option only (no orange frame next to it).
+- Setup: a robot reply that never comes releases the controls after 15 s (90 s for upload, recording and mocap
+  reconnect) instead of locking them until Foxglove is reloaded. Laptop only.
+
+## 2.2.0-beta.10.field.48
+
+Needs the matching robot-side `hope_policy_models.py` and `hope_lifecycle_supervisor.py`.
+
+- Model picker: adds 「FT211 213000 · 仅接球」 (`model213000`). Same strike range and side split (-0.46) as FT200; it has
+  its own robot-side tuning and its own 来球预测 switch state (`ft211-controls`), both started from FT200's values.
+
+## 2.2.0-beta.10.field.47
+
+- Ball state strip: the robot card shows the robot's position (depth X, side Y, height Z in metres) and orientation
+  (roll, pitch, yaw in degrees) next to its mode. The green edge means live; without mocap the numbers are dimmed and
+  their age is shown. The sentence about live data and the forehand/backhand target are gone from this card.
+- Live 3D: the position on the floor and the orientation column of the number table are gone. Laptop only; display only.
+
+## 2.2.0-beta.10.field.46
+
+- Live 3D: the number table is in the top left corner; the "Shoulder view" title is gone and notices are at the bottom.
+- The robot's X, Y, Z is written on the floor at its feet instead of in the table. It follows the robot, turns with the
+  view, and is dimmed when mocap has lost the robot. Labels of the strike target and the bounce keep clear of the table.
+  Laptop only; display only.
+
+## 2.2.0-beta.10.field.45
+
+- Live 3D: a robot seen by mocap is plain black and white; only a lost robot is grey. With the matching laptop
+  `hope_live_scene.py`, gaps in the joint data no longer turn it grey. Laptop only; display only.
+
+## 2.2.0-beta.10.field.44
+
+Needs the matching robot-side `hope_policy_models.py`, `hope_field_operations.py`, `hope_lifecycle_supervisor.py`,
+control bridge parameters and Runner slots, and the matching laptop packetizer.
+
+- Setup has "Body tilt" below the policy model: the policy's pitch and roll come from the mocap (default) or from the
+  pelvis IMU. Saved per model on the robot, locked while running, used from the next START. A model whose Runner slot
+  has no such switch does not show the row.
+- Incoming ball prediction has a seventh switch: a ball that first bounces on the far half at serve speed is played as
+  a new serve instead of ending the point. Off by default, saved per model, works at once.
+
+## 2.2.0-beta.10.field.43
+
+- Mocap system "None": the connect button names the system it connects. It is the one used last; without a last one,
+  the operator computer looks which of OptiTrack (NatNet discovery) and ChingMu (VRPN port) is switched on.
+- Fixed: choosing "None" hid the mocap system choice in Setup, so another system could not be picked by hand.
+
+## 2.2.0-beta.10.field.42
+
+Needs the matching robot-side `hope_field_operations.py` and `hope_lifecycle_supervisor.py`.
+
+- Mocap system "None" is the serve test: confirming it switches the robot to its serve model and a session without
+  mocap, Planner or operator-computer link. Every serve ends in Stand and the receive policy is locked.
+- "Connect mocap" works while the system is None: it goes back to the saved mocap system, normal play and the earlier
+  model. A session started without mocap has to be stopped first.
+- A banner warns when the model that plays with mocap has no recorded serve → policy transition.
+
+## 2.2.0-beta.10.field.41
+
+Laptop only.
+
+- Setup no longer has the run mode row: Kernel mode is gone, and mocap system "None" is the way to run without mocap.
+  A robot that still reports Kernel mode shows one button back to normal play. The robot side is unchanged.
+
+## 2.2.0-beta.10.field.40
+
+Needs the matching robot-side `hope_field_operations.py` and `hope_policy_models.py`.
+
+- Kernel mode can always be entered. If the selected model needs mocap, the robot switches to its Kernel model
+  (14200 Best, otherwise 14600) and back to the earlier model on return to normal play.
+- A model whose catalog entry says `"kernel_only": true` is listed in Kernel mode only.
+
+## 2.2.0-beta.10.field.39
+
+Laptop only; wording only.
+
+- The y filter checkbox now says what it does ("only hit balls inside these boundaries") instead of naming the mocap
+  markers PPP3 and PPP4. The line below the buttons still says when the range has not been applied to the Planner.
+
+## 2.2.0-beta.10.field.38
+
+Laptop only; display only. Colours are unchanged.
+
+- Live ball state: every card has its name on the left, one large headline, and all details on one line below it,
+  so the strip can be half as high. The type follows the height of the strip.
+
+## 2.2.0-beta.10.field.37
+
+Laptop only; display only.
+
+- Live 3D shows the shoulder view only, over the whole panel. The top and side view and the enlarge buttons are gone.
+
+## 2.2.0-beta.10.field.36
+
+Laptop only; display only. Colours are unchanged.
+
+- The number table moved from the live ball state into the live 3D panel, where it replaces the racket − target card
+  at the bottom right. All columns are kept, in smaller type and the same card style.
+- The live ball state keeps its three cards and can be dragged much flatter; `console_3d.json` gives it 10 %.
+
+## 2.2.0-beta.10.field.35
+
+Laptop only; display only.
+
+- Live 3D: the notice about a frozen robot picture no longer blinks. The panel's half-second clock made every newer
+  message look invalid, so the notice went away and came back twice a second. It now also has to last about a second
+  before it appears or goes, so a short mocap gap does not flash it.
+
+## 2.2.0-beta.10.field.34
+
+Laptop only; display only.
+
+- Live ball state: the two small number lists are now one large table with a row per direction, so target, actual
+  racket and their difference are read side by side. Positions show two decimals and differences whole millimetres;
+  the tooltip has the finer value. Missing values and the last pose of a robot without pose data are grey.
+- The cards drop the debugging details (state code, Runner marker, sample offset, joint age); the state code is the
+  headline's tooltip. A taller panel gets bigger type.
+- The Console uses the blue-black colours of the live 3D panel. Layout, buttons and the red E-STOP are unchanged.
+
+## 2.2.0-beta.10.field.33
+
+Laptop only; the robot and the live scene service are unchanged.
+
+- New panel 「HOPE Live 3D」: shoulder, top and side view in one panel. It shows the robot, table, net, the whole
+  incoming flight with its bounce, the hit target, the racket at the strike and the racket − target offset. Drag turns,
+  right-drag moves, the wheel zooms, double-click resets; every view can be enlarged. It draws the same
+  `/hope/live/*` topics as the built-in 3D panel, plus the Console's local accept-range preview.
+  The flight line is lightly smoothed for drawing; unseen stretches stay open.
+- 「HOPE Live Telemetry」 (live ball state) says in one sentence what the ball is doing, and at the end of a point
+  whose ball it was and how it ended. The last strike stays visible until the next one. All numbers are still there.
+- New layout `foxglove/layouts/console_3d.json`: `console_v2.json` with the new 3D panel.
+
+## 2.2.0-beta.10.field.32
+
+Needs the matching robot operations modules (`hope_lifecycle_supervisor.py`, `hope_mocap_recovery.py`,
+`hope_field_operations.py`, `hope_ball_models.py`) and HDU `hope-lifecycle` helper for the speed-up.
+
+- Switching the model, ball or run mode no longer queues behind the robot's periodic 15 s check. The check itself is
+  shorter too: when Planner is not running it no longer starts ROS to look for it. START still verifies the live nodes.
+- HDU and MDU (HDU and laptop for the ball model) are switched at the same time; if one fails, both are restored.
+- The clicked model, ball or mode is marked 「切换中」 at once. It is shown as selected only after the robot reads it back.
+
+## 2.2.0-beta.10.field.31
+
+Needs the matching robot operations modules (`hope_lifecycle_supervisor.py`, `hope_mocap_recovery.py`,
+`hope_field_operations.py`, new `hope_log_collection.py`) and Laptop `hope-lifecycle` helper; with an older robot
+everything behaves as in field.30.
+
+- STOP no longer waits for the recordings to reach the laptop. They are copied in the background after STOP, the
+  recording row shows the progress, and the copy gives way to START and time calibration and continues afterwards.
+  A failed copy no longer turns STOP into FAILED; it is retried, also after a robot restart.
+- Model, ball, run mode and serve trajectory can be changed as soon as Runner and Planner are down, while the vendor
+  software is still being restored. The model list is verified right then instead of at the next 15 s check.
+- 「重新连接动捕」 also works while the system is starting, running or stopping. The receiver keeps the running
+  session, and Xbox control is not interrupted. When the robot is receiving, serving or docking with live poses the
+  button asks for a second click, because the robot returns to PD stand during the gap.
+
+## 2.2.0-beta.10.field.30
+
+- Model picker: adds 「FT200 205000 · 仅接球」 (`model205000`). It has FT172's late-hold and restart behaviour and
+  FT158's swing-side split (−0.46): same Runner and FT48 packetizer, with its own Planner state files and its own
+  来球预测 switch state (`ft200-controls`). field.29 was withdrawn.
+
+## 2.2.0-beta.10.field.28
+
+- Model picker: adds 「FT172 199000 · 仅接球」 (`model199000`). It is the FT166 196000 stack with the late-hold and
+  restart behaviour baked into the ONNX: same Runner, Planner profile shape (split −0.34) and FT48 packetizer, with
+  its own Planner state files and its own 来球预测 switch state (`ft172-controls`).
+
+## 2.2.0-beta.10.field.27
+
+Needs the matching Laptop helpers (`hope-lifecycle`, `hope-laptop-container-runtime`) and the rebuilt
+`hope_planner_cpp` on the Laptop and the robot.
+
+- 击球调参 · 来球预测 has two more switches, both off until the operator turns them on and remembered per model
+  like the other four: 「本方落台估旋」 (own-side bounce spin, for human topspin rallies) and 「落台后先验修正」
+  (post-bounce prior correction; it only revises a stroke already committed, so it needs 「持续更新」). The saved
+  state of the four existing switches is not touched. With an older packetizer the two switches report
+  "service not available" and nothing else changes.
+- With Motive, P2 is the far end again in both frames: the receiver turns robot and ball coordinates half a turn
+  about the table centre, so 「HOPE」 + P2 plays from the far end without re-surveying the origin. The table-centre
+  origin therefore uses one layout for both sides (P1 on −X, P2 on +X); a turned layout saved by field.26 asks to
+  press 「桌面中心」 again.
+- With Motive the robot's rigid body is called `UCB_A3` at either end (the receiver streams it as the body of the
+  selected end; a body still named `UCB_P1` / `UCB_P2` keeps working). The P1 / P2 row is therefore labelled
+  「本方站位 · P1 近端 · P2 远端」 for Motive and the Console shows `UCB_A3` instead of `UCB_P1` / `UCB_P2`. VRPN keeps
+  the pants wording.
+- 「桌面中心」 no longer assumes that the venue's X axis runs along the table. When the Motive check finds the
+  robot away from its end line and its position fits exactly one other direction of the table-centre stream
+  (for example Y along the table), the red line offers 「按实测位置校正朝向」; pressing it and confirming saves
+  that direction (`center_ypos` / `center_yneg` / `center_xpos`). A corrected direction is kept when P1 / P2
+  or 「桌面中心」 is pressed again, and the old "press 桌面中心 again" warning is gone.
+- The Motive check under 「坐标系」 now runs in both frames and per side: P1 must be behind the origin end
+  (x < 0) and P2 behind the far end (x > 2.74 m); otherwise the line turns red.
+
+## 2.2.0-beta.10.field.26
+
+- 「坐标系」 is now just two choices, 「HOPE · 桌角原点」 and 「桌面中心 · HITTER 原点」; the separate four-direction
+  「我方位置」 row is gone. With the table-centre origin the side comes from P1 / P2, as it does in HOPE:
+  P1 stands on the −X side, P2 on the side +X points to. A saved direction that does not follow that rule
+  asks to press 「桌面中心」 again.
+- The Motive check under the row now expects our robot behind our own end line (converted x < 0) and turns red
+  otherwise, so a mocap X axis that runs across the table is caught as well.
+
+## 2.2.0-beta.10.field.24
+
+Needs the matching HDU core/supervisor/config-runtime and `hope-lifecycle` helper (config schema 9). With an
+older robot the new row stays hidden and nothing else changes.
+
+- 本场设置 gains a 「坐标系」 row under the P1/P2 side: 「HOPE · 桌角原点」 (unchanged default) or
+  「桌面中心 · HITTER 原点」 for a mocap stream whose origin is the table-surface centre. With the centre frame a
+  second row picks which side of that origin our robot stands on (−X / +X / −Y / +Y). With Motive, once the
+  config is confirmed, a line under it checks the robot's side and turns red if the robot shows up on the
+  opponent's half.
+
 ## 2.2.0-beta.10
 
 Needs the matching HDU supervisor and `hope-lifecycle` helper (automatic vendor repair).

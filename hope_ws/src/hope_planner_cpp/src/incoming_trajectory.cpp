@@ -55,6 +55,7 @@ IncomingTrajectory::IncomingTrajectory(IncomingTrajectoryConfig config,
       config_.pre_roll_samples,
       config_.direction_fit_samples + config_.direction_confirmations,
       kMaxEstimatorSamples);
+  post_bounce_prior_ = prediction.estimator.post_bounce_prior_enabled;
   if (config_.adaptive.enabled) {
     prediction.estimator.window_s = config_.estimator_window_s;
     prediction.estimator.max_sample_gap_s = config_.estimator_max_sample_gap_s;
@@ -85,7 +86,8 @@ IncomingTrajectory::~IncomingTrajectory() = default;
 unsigned IncomingTrajectory::feature_mask() const noexcept {
   return (config_.commit_gate_x > config_.net_x ? 1U : 0U)
       | (config_.adaptive.stream_period_s > 0.0 ? 2U : 0U)
-      | (config_.carried_spin.enabled ? 4U : 0U) | (config_.flight_spin.enabled ? 8U : 0U);
+      | (config_.carried_spin.enabled ? 4U : 0U) | (config_.flight_spin.enabled ? 8U : 0U)
+      | (config_.own_bounce_spin.enabled ? 16U : 0U) | (post_bounce_prior_ ? 32U : 0U);
 }
 
 void IncomingTrajectory::queue_features(IncomingTrajectoryConfig config, CommitPredictionConfig prediction) {
@@ -97,6 +99,7 @@ void IncomingTrajectory::queue_features(IncomingTrajectoryConfig config, CommitP
 void IncomingTrajectory::adopt_features() noexcept {
   if (!pending_features_) return;
   config_ = pending_features_->config_;
+  post_bounce_prior_ = pending_features_->post_bounce_prior_;
   adaptive_commit_.swap(pending_features_->adaptive_commit_);
   first_bounce_.swap(pending_features_->first_bounce_);
   flight_spin_.swap(pending_features_->flight_spin_);

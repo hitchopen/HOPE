@@ -1,6 +1,8 @@
 """Persistent field selections and an explicitly owned, opt-in MCAP recorder."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -10,11 +12,13 @@ import subprocess
 import threading
 import time
 
-from hope_policy_models import MODELS, MOCAP_MODELS, PPQ004_MODELS
+from hope_policy_models import KERNEL_MODELS, MODELS, MOCAP_MODELS, PPQ004_MODELS
 from hope_field_assets import atomic_write, asset_name, calibration_metadata
 from hope_ball_models import PROFILES
 
 MODES = {"OPTITRACK", "KERNEL"}
+# The Console offers a model only while the verified list is at most this old.
+POLICY_INVENTORY_FRESH_S = 30.0
 
 
 class ManagedRecorder:
@@ -106,11 +110,17 @@ class FieldOperations:
         self.exchange = exchange
         self.recorder = recorder or ManagedRecorder(Path("/agibot/data/bag/hope_pingpong_telemetry"))
         self._lock = threading.RLock()
-        self._data = {"mode": "OPTITRACK", "csv": None, "calibration": None, "ball_model": None, "policy_model": None}
+        self._data = {"mode": "OPTITRACK", "csv": None, "calibration": None, "ball_model": None, "policy_model": None,
+                      # The model Kernel mode replaced; selected again on return to OptiTrack.
+                      "mocap_policy_model": None,
+                      # What "connect mocap" goes back to while the mocap system is None.
+                      "last_mocap_source": None}
         self.ball_model_status = {"state": "CHECKING", "configured_model": None, "endpoints": {}}
         self._ball_checked_at = None
         self._policy_checked_at = None
         self._policy_config_revision = None
+        # Background refreshes run beside operator changes; see changing().
+        self._change_epoch = 0
         self.policy_models = {}
         self.calibration_sync = "NOT_CHECKED"
         self.error = ""
@@ -124,6 +134,8 @@ class FieldOperations:
                 raise ValueError("invalid saved ball model")
             if saved.get("policy_model") not in (MODELS | {None}):
                 raise ValueError("invalid saved policy model")
+            if saved.get("mocap_policy_model") not in (MODELS | {None}):
+                raise ValueError("invalid saved OptiTrack policy model")
             self._data.update({key: saved.get(key) for key in self._data})
         except FileNotFoundError:
             pass
@@ -144,13 +156,31 @@ class FieldOperations:
                     "policy_models_age_s": None if self._policy_checked_at is None else time.monotonic() - self._policy_checked_at,
                     "error": self.error, "recording": self.recorder.status()}
 
+    @contextmanager
+    def changing(self):
+        """Discard what any background refresh read before or during this change."""
+        with self._lock:
+            self._change_epoch += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._change_epoch += 1
+
+    def _exchange_each(self, hosts, config, request: dict) -> dict:
+        """Ask every computer at the same time; returns finished futures, one per host."""
+        with ThreadPoolExecutor(max_workers=len(hosts), thread_name_prefix="hope-field-io") as pool:
+            return {host: pool.submit(self.exchange, host, config, dict(request)) for host in hosts}
+
     def refresh_policy_models(self, config) -> dict:
         """Verify both installed catalogs off the ROS publication path."""
+        with self._lock:
+            epoch = self._change_epoch
         endpoints = {}
         failures = {}
-        for host in ("hdu", "mdu"):
+        for host, answer in self._exchange_each(("hdu", "mdu"), config, {"op": "list_policy_models"}).items():
             try:
-                endpoints[host] = self.exchange(host, config, {"op": "list_policy_models"})["models"]
+                endpoints[host] = answer.result()["models"]
             except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
                 endpoints[host] = {}
                 failures[host] = str(exc)[-400:]
@@ -170,18 +200,27 @@ class FieldOperations:
                 if any(pair[0].get(key) != pair[1].get(key) for key in keys) or csvs[0] != csvs[1]:
                     errors.append("HDU and MDU model/CSV identities differ")
             models[name] = {"available": not errors, "reason": "; ".join(errors),
-                            "receive_only": pair[0].get("receive_only"), "serve_csv": pair[0].get("serve_csv")}
+                            "receive_only": pair[0].get("receive_only"),
+                            "kernel_only": pair[0].get("kernel_only") is True, "serve_csv": pair[0].get("serve_csv"),
+                            # The switch lives in the Runner slot, so only the MDU knows it.
+                            "base_tilt_from_imu": pair[1].get("base_tilt_from_imu")}
         with self._lock:
+            if epoch != self._change_epoch:
+                # The operator may have clicked the switch after the MDU was read.
+                for name in models.keys() & self.policy_models.keys():
+                    models[name]["base_tilt_from_imu"] = self.policy_models[name].get("base_tilt_from_imu")
             self.policy_models = models
             self._policy_checked_at = time.monotonic()
             self._policy_config_revision = config.revision
         return self.status()
 
     def refresh_ball_models(self, config) -> dict:
+        with self._lock:
+            epoch = self._change_epoch
         endpoints = {}
-        for host in ("hdu", "laptop"):
+        for host, answer in self._exchange_each(("hdu", "laptop"), config, {"op": "inspect_ball_model"}).items():
             try:
-                endpoints[host] = self.exchange(host, config, {"op": "inspect_ball_model"})
+                endpoints[host] = answer.result()
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 endpoints[host] = {"runtime": "UNAVAILABLE", "error": str(exc)[-400:]}
         models = [e.get("configured_model") for e in endpoints.values()]
@@ -196,6 +235,8 @@ class FieldOperations:
         else:
             state = "CONFIGURED"
         with self._lock:
+            if epoch != self._change_epoch:
+                return self.status()
             if self._data["ball_model"] is not None and models != [self._data["ball_model"]] * 2:
                 state = "MISMATCH"
             self.ball_model_status = {"state": state, "configured_model": models[0] if same else None,
@@ -205,9 +246,13 @@ class FieldOperations:
 
     def refresh(self, config) -> None:
         """Adopt an existing or explicitly recomputed receipt. Never capture or start ROS."""
+        with self._lock:
+            epoch = self._change_epoch
         try:
             result = self.exchange("laptop", config, {"op": "read_calibration", "table_side": config.table_side})
             with self._lock:
+                if epoch != self._change_epoch:
+                    return
                 self._adopt(result, config.table_side)
                 self.calibration_sync = "LOADED" if result["calibration"] else "MISSING"
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -227,7 +272,17 @@ class FieldOperations:
 
     def command(self, request: dict, config, *, stopped: bool) -> dict:
         operation = request.get("op")
-        if operation in {"set_mode", "upload_csv", "use_default_csv", "load_calibration", "set_ball_model", "set_policy_model"} and not stopped:
+        if operation in {"record_on", "record_off"}:
+            return self._command(request, config, stopped=stopped)
+        with self.changing():
+            result = self._command(request, config, stopped=stopped)
+        # Read back only after the change is closed, or the result would be discarded as stale.
+        return self.refresh_ball_models(config) if operation == "set_ball_model" else result
+
+    def _command(self, request: dict, config, *, stopped: bool) -> dict:
+        operation = request.get("op")
+        if operation in {"set_mode", "upload_csv", "use_default_csv", "load_calibration", "set_ball_model", "set_policy_model",
+                         "set_base_tilt"} and not stopped:
             raise ValueError("stop the Runner lifecycle before changing mode, CSV or calibration")
         if operation == "set_policy_model":
             model = request.get("model")
@@ -235,21 +290,33 @@ class FieldOperations:
                 raise ValueError("choose an installed policy model")
             if model in MOCAP_MODELS and self._data["mode"] == "KERNEL":
                 raise ValueError("this policy requires OptiTrack receive mode")
-            availability = self.refresh_policy_models(config)["policy_models"].get(model)
+            # The list the operator picked from was just verified on both boards, and
+            # select_policy_model below re-hashes the chosen bundle: do not hash every bundle again.
+            with self._lock:
+                fresh = (self._policy_checked_at is not None
+                         and time.monotonic() - self._policy_checked_at <= POLICY_INVENTORY_FRESH_S
+                         and self._policy_config_revision == config.revision)
+                availability = self.policy_models.get(model) if fresh else None
+            if availability is None or not availability["available"]:
+                availability = self.refresh_policy_models(config)["policy_models"].get(model)
             if availability is None:
                 raise ValueError(f"policy bundle not installed: {model}")
             if not availability["available"]:
                 raise ValueError(availability["reason"])
-            previous = {host: self.exchange(host, config, {"op":"read_policy_model"})["model"]
-                        for host in ("hdu", "mdu")}
+            hosts = ("hdu", "mdu")
+            previous = {host: answer.result()["model"] for host, answer in
+                        self._exchange_each(hosts, config, {"op": "read_policy_model"}).items()}
             attempted = []
             old_model = self._data["policy_model"]
             old_csv = self._data["csv"]
+            identities = []
             try:
-                for host in ("hdu", "mdu"):
-                    attempted.append(host)
-                    result = self.exchange(host, config, {"op":"select_policy_model", "model":model})
+                attempted.extend(hosts)  # Both are written at once; a failure restores both.
+                for answer in self._exchange_each(hosts, config, {"op": "select_policy_model", "model": model}).values():
+                    result = answer.result()
                     if result.get("model") != model: raise ValueError("policy selection unconfirmed")
+                    identities.append([result.get(key) for key in ("policy_sha256", "deploy_sha256")])
+                if identities[0] != identities[1]: raise ValueError("HDU and MDU model identities differ")
                 with self._lock:
                     self._data["policy_model"] = model
                     if result.get("receive_only"):
@@ -268,17 +335,30 @@ class FieldOperations:
                     except Exception: failed.append(host)
                 if failed: raise ValueError(f"policy rollback unconfirmed on {failed}: {exc}") from exc
                 raise
+        elif operation == "set_base_tilt":
+            model, enabled = request.get("model"), request.get("enabled")
+            if type(enabled) is not bool or model != self._data["policy_model"] or model not in MODELS:
+                raise ValueError("choose the tilt source for the selected policy model")
+            result = self.exchange("mdu", config, {"op": "set_base_tilt", "model": model, "enabled": enabled})
+            if result.get("model") != model or result.get("base_tilt_from_imu") is not enabled:
+                raise ValueError("the robot did not confirm the tilt source")
+            with self._lock:
+                if model in self.policy_models:
+                    self.policy_models = {**self.policy_models,
+                                          model: {**self.policy_models[model], "base_tilt_from_imu": enabled}}
         elif operation == "set_ball_model":
             model = request.get("model")
             if model not in PROFILES:
                 raise ValueError("ball model must be berkeley, ppq002 or ppq004")
-            previous = {host: self.exchange(host, config, {"op": "read_ball_model"})["model"]
-                        for host in ("laptop", "hdu")}
+            hosts = ("laptop", "hdu")
+            previous = {host: answer.result()["model"] for host, answer in
+                        self._exchange_each(hosts, config, {"op": "read_ball_model"}).items()}
             attempted = []
             try:
-                for host in ("laptop", "hdu"):
-                    attempted.append(host)  # Even a timed-out write may have committed.
-                    result = self.exchange(host, config, {"op": "select_ball_model", "model": model})
+                attempted.extend(hosts)  # Even a timed-out write may have committed.
+                for host, answer in self._exchange_each(
+                        hosts, config, {"op": "select_ball_model", "model": model}).items():
+                    result = answer.result()
                     if result.get("model") != model:
                         raise ValueError(f"{host} did not confirm ball model")
                 with self._lock:
@@ -305,11 +385,7 @@ class FieldOperations:
             request = {**request, "mode": "KERNEL" if request.get("mode") == "PURE_SERVE" else request.get("mode")}
             if request.get("mode") not in MODES:
                 raise ValueError("mode must be OPTITRACK or KERNEL")
-            if request["mode"] == "KERNEL" and self._data["policy_model"] in MOCAP_MODELS:
-                raise ValueError("this policy requires OptiTrack receive mode")
-            with self._lock:
-                self._data["mode"] = request["mode"]
-                self._save()
+            self._set_mode(request["mode"], config, stopped=stopped)
         elif operation == "upload_csv":
             name = asset_name(request.get("name"), ".csv")
             result = self.exchange("mdu", config, request)
@@ -348,9 +424,57 @@ class FieldOperations:
             self.recorder.stop()
         else:
             raise ValueError("unsupported field operation")
-        if operation == "set_ball_model":
-            return self.refresh_ball_models(config)
         return self.status()
+
+    def follow_mocap_source(self, previous, config) -> None:
+        """Mocap system None is the serve test: a Kernel session that ends every serve in Stand and
+        needs no operator-computer link. Any real mocap system is normal play."""
+        source = config.mocap_source
+        last = next((value for value in (source, previous.mocap_source) if value != "none"), None)
+        with self._lock:
+            if last is not None and last != self._data["last_mocap_source"]:
+                self._data["last_mocap_source"] = last
+                self._save()
+            mode = "KERNEL" if source == "none" else "OPTITRACK"
+            if mode == self._data["mode"]:
+                return
+        self.command({"op": "set_mode", "mode": mode}, config, stopped=True)
+
+    def _set_mode(self, mode: str, config, *, stopped: bool) -> None:
+        """Kernel mode is always reachable: a mocap-only model is swapped for an installed Kernel one
+        and comes back with OptiTrack mode. The mode is saved only after the models are confirmed."""
+        with self._lock:
+            previous_mode, current = self._data["mode"], self._data["policy_model"]
+            wanted, remembered = None, None
+            if mode == "KERNEL" and current in MOCAP_MODELS:
+                remembered = current
+            elif mode == "KERNEL":
+                remembered = self._data["mocap_policy_model"] if previous_mode == "KERNEL" else None
+            elif previous_mode == "KERNEL":
+                wanted = self._data["mocap_policy_model"]
+        if mode == "KERNEL" and current in MOCAP_MODELS:
+            installed = self.refresh_policy_models(config)["policy_models"]
+            wanted = next((name for name in KERNEL_MODELS if installed.get(name, {}).get("available")), None)
+            if wanted is None:
+                reasons = [installed[name]["reason"] for name in KERNEL_MODELS if name in installed]
+                raise ValueError("Kernel mode needs an installed 14200 Best or 14600 model"
+                                 + (": " + "; ".join(reasons) if reasons else ""))
+        elif wanted is not None and wanted not in self.refresh_policy_models(config)["policy_models"]:
+            wanted = None  # Uninstalled meanwhile: return to OptiTrack with the current model.
+        with self._lock:
+            self._data["mode"] = "OPTITRACK"  # in memory only, so either model may be selected below
+        try:
+            if wanted is not None and wanted != current:
+                self._command({"op": "set_policy_model", "model": wanted}, config, stopped=stopped)
+        except Exception:
+            with self._lock:
+                self._data["mode"] = previous_mode
+                self._save()
+            raise
+        with self._lock:
+            self._data["mode"] = mode
+            self._data["mocap_policy_model"] = remembered
+            self._save()
 
     def runner_selection(self, config) -> tuple[str, str]:
         with self._lock:

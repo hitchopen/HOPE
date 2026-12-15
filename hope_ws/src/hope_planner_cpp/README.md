@@ -506,3 +506,31 @@ is before hit-speed scaling, not measured flight time. CSV adds
 restoration; hardware config uses `/var/lib/hope-lifecycle/planner_flight_time.state`.
 Invalid saved state fails startup; write failure leaves the active value unchanged.
 Exact question-bank fixtures ignore saved overrides and reject live updates.
+
+### Runtime incoming-ball switches
+
+`hope_ball_flight_packetizer` exposes its prediction options as `std_srvs/srv/SetBool`
+services under `ft89_features_topic` (`/hope/planner/ft89_features/<name>`, remapped to
+`/hope/planner/ft48_features/<name>` for the FT48 family) and publishes
+`[active, requested]` masks on that topic. A change is queued for the next ball.
+
+| Bit | Name | Setting |
+| --- | --- | --- |
+| 1 | `pre_net` | commit gate at x = 2.2 m instead of the net |
+| 2 | `stream` | `adaptive_stream_period_s` = 0.02 s instead of 0 |
+| 4 | `serve_spin` | `first_bounce_spin_enabled` |
+| 8 | `flight_spin` | `flight_spin_enabled` |
+| 16 | `own_spin` | `own_bounce_spin_enabled` |
+| 32 | `bounce_prior` | `batch_post_bounce_prior_enabled` |
+
+Bits 1–8 are saved in `ft89_feature_state_file`; bits 16 and 32 are saved shifted down
+in `<ft89_feature_state_file>.ext`, so the first file keeps its 0–15 range and stays
+readable by an earlier build. A missing file leaves those switches at their yaml values.
+
+`bounce_prior` (post-bounce prior fit in `batch_physics_estimator.cpp`) only
+revises a stroke the stream already committed, so it needs `stream`. The Planner must fit
+with the same setting: the packetizer appends `+post_bounce_prior` to
+`BallFlightPacket.segment_boundary_reason` while the switch is active, and
+`hope_planner_cpp_node` enables the prior for that packet when its own
+`batch_post_bounce_prior_enabled` is true or the marker is present. No message or yaml
+change is needed on the robot, and a Planner without the patch ignores the marker.

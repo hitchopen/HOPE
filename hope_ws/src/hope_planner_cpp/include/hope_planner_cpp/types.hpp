@@ -91,6 +91,11 @@ struct EstimatorConfig {
   int robust_iterations = 3;
   double integration_dt_s = 0.001;
   double bounce_center_z_max_m = 0.20;
+  // A height minimum above this band is a contact only when the ball clearly
+  // turns upwards there (it clipped the net). Otherwise it is tracker noise at
+  // the top of a low flight.
+  double bounce_contact_band_m = 0.10;
+  double bounce_min_speed_change_mps = 1.0;
   // Causal contact reversal evidence and physical re-arm interval. These
   // select the piecewise estimator model; they are not command gates.
   double bounce_min_reversal_m = 0.00005;
@@ -105,7 +110,31 @@ struct EstimatorConfig {
   // Zero retains the historical piecewise fit. Exposure time is unchanged.
   double post_bounce_min_span_s = 0.0;
   double post_bounce_exclusion_s = 0.008;
+  // Opt-in, single-flight mode only: while the new flight after a measured
+  // contact is still too short for its own fit, do not withhold the estimate.
+  // Fit the window through the contact with the nominal table impulse as a
+  // PRIOR on the velocity after it (not as a constraint): three more unknowns,
+  // the correction of that velocity, held to zero with the spread real bounces
+  // show about the model (ratios of the incoming horizontal / vertical speed).
+  // Few samples after the contact: the estimate is the prediction made before
+  // it; every new sample moves it towards the measured flight. Once the new
+  // flight has min_samples the fit of that flight alone takes over, as before.
+  bool post_bounce_prior_enabled = false;
+  double post_bounce_prior_sigma_h = 0.10;
+  double post_bounce_prior_sigma_v = 0.065;
+  // Weight of the samples against the prior, written as a position scatter of
+  // one sample. Replay of 811 recorded balls: 0.015-0.020 predicts best; 0.005
+  // (the scatter of the mocap samples themselves) follows the first samples
+  // after the contact too far and predicts worse than no estimate at all.
+  double post_bounce_prior_sample_sigma_m = 0.015;
+  std::size_t post_bounce_prior_min_pre_samples = 8;
+  // The fit starts when the new flight has this many samples AND is this long.
+  // Earlier fits move the prediction without making it better (same replay:
+  // under 0.04 s after the contact as many balls get worse as get better).
+  std::size_t post_bounce_prior_min_post_samples = 4;
+  double post_bounce_prior_min_post_span_s = 0.035;
 };
+#define HOPE_PLANNER_POST_BOUNCE_PRIOR 1
 
 struct SpinEstimatorConfig {
   double window_s = 0.10;

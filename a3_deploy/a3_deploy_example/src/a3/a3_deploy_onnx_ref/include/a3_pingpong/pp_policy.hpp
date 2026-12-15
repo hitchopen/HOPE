@@ -1958,6 +1958,7 @@ class PpPolicy {
       }
       case LocMode::kExternalBase: {  // ===== HARDWARE planner: calibrated mocap base POSE =====
         PpBaseSample s;
+        const Vec4 imu_base_quat_w = st.base_quat_w;  // pelvis IMU attitude (set above), before the mocap pose replaces it
         if (base_in_ &&
             base_in_->LatestForPolicy(
                 s, mocap_rescue_deadline_s(),
@@ -2014,6 +2015,25 @@ class PpPolicy {
             st.torso_quat_w = st.base_quat_w;
           }
           st.torso_pos_w = torso_pos_from_base(st.base_pos_w, st.base_quat_w, st.q);
+        }
+        // HOPE_BASE_TILT_FROM_IMU=1 (default off): roll / pitch of the policy's base attitude from the pelvis
+        // IMU, heading from the mocap pose (fresh or held). The mocap's vertical depends on its ground-plane
+        // calibration (measured 2026-11-30 .. 12-12: -1.6 .. +1.2 deg against the accelerometer, session by
+        // session) and freezes when the pose is held; the IMU's does neither. Position stays the mocap's.
+        if (base_tilt_from_imu_ && mocap_authoritative && imu_base_quat_w.norm() > 0.5) {
+          const Vec4 imu_unit = imu_base_quat_w.normalized();
+          const Vec4 imu_tilt = quat_mul(quat_inv(yaw_quat(imu_unit)), imu_unit);
+          const Vec3 mocap_gravity_b = projected_gravity_body(st.base_quat_w);
+          st.base_quat_w = quat_mul(yaw_quat(st.base_quat_w), imu_tilt);
+          st.torso_quat_w = st.base_quat_w;
+          st.torso_pos_w = torso_pos_from_base(st.base_pos_w, st.base_quat_w, st.q);
+          if (!base_tilt_from_imu_logged_) {
+            base_tilt_from_imu_logged_ = true;
+            const double c = std::clamp(mocap_gravity_b.dot(projected_gravity_body(st.base_quat_w)), -1.0, 1.0);
+            std::fprintf(stderr,
+                "[pp] base roll / pitch from the pelvis IMU (HOPE_BASE_TILT_FROM_IMU); heading and position "
+                "from mocap. Mocap vertical differs by %.2f deg on this tick.\n", std::acos(c) * 180.0 / M_PI);
+          }
         }
         break;
       }
@@ -5755,7 +5775,16 @@ class PpPolicy {
     const int c = clip_id_from_swing_sign(planner_frozen_sign_);
     const Vec2 tgt_xy(pos_w[0], pos_w[1]);
     const Vec2 base_xy(last_base_pos_[0], last_base_pos_[1]);
-    if ((tgt_xy - reach_offset_clip_[1 - c] - base_xy).norm() <
+    // As at engage: a Planner flat that carries an explicit side decides it, the nearest station does not. The
+    // Planner's split (hitter_pure_swing_side_split_y) is not the nearest-station boundary (the midpoint of the two
+    // band centres), so for the balls between the two this check refused every revision of the stream and the
+    // swing kept its first target. Only for a revision on the side the swing is locked to: a re-sided one still
+    // goes through the nearest-station check.
+    const bool planner_side = cfg_.stream_shared_home && rally_final_station_control_ &&
+                              std::fabs(snap.cmd.swing_sign) > 0.5 &&
+                              snap.cmd.swing_sign * planner_frozen_sign_ > 0.0;
+    if (!planner_side &&
+        (tgt_xy - reach_offset_clip_[1 - c] - base_xy).norm() <
         (tgt_xy - reach_offset_clip_[c] - base_xy).norm())
       return;  // nearest-station now prefers the OTHER side: keep the locked target
     if (pos_w[2] < hp_z_band_[c][0] - cfg_.gate_z_margin ||
@@ -5793,6 +5822,12 @@ class PpPolicy {
   }
   std::uint64_t planner_stream_command_seq_ = 0;
   std::uint64_t planner_stream_revisions_ = 0;
+  // On for any value but empty or one starting with '0' (HOPE_BASE_TILT_FROM_IMU=0 is off).
+  bool base_tilt_from_imu_ = [] {
+    const char* v = std::getenv("HOPE_BASE_TILT_FROM_IMU");
+    return v != nullptr && v[0] != '\0' && v[0] != '0';
+  }();
+  bool base_tilt_from_imu_logged_ = false;
   int planner_stream_debug_ = std::getenv("HOPE_STREAM_DEBUG") ? 60 : 0;
 
   // Station inversion for a racket target (110-D hitter_pure). Legacy semantics: station =

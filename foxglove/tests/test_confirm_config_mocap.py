@@ -1,5 +1,6 @@
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,7 @@ def node(tmp_path,monkeypatch):
     monkeypatch.setattr(module,'release_hardware_operation_lock',lambda _: None)
     config=LifecycleConfig(laptop_wifi_ip='192.168.8.155',hdu_wifi_ip='192.168.8.182',mdu_internal_ip='10.42.10.12',motive_ip='192.168.100.99',vrpn_ip='192.168.100.99',mocap_source='vrpn',revision=1)
     with ThreadPoolExecutor(1) as pool:
-        yield SimpleNamespace(_lock=threading.Lock(),_busy=False,_field_busy=False,_state='STOPPED',_config=config,_last_result='',_field_pool=pool,_backend=Mock())
+        yield SimpleNamespace(_lock=threading.Lock(),_busy=False,_field_busy=False,_state='STOPPED',_config=config,_last_result='',_field_pool=pool,_backend=Mock(),_field=SimpleNamespace(changing=nullcontext))
 
 def confirm(node, **changes):
     values={**node._config.values(),**changes}
@@ -140,7 +141,7 @@ def test_kernel_admitted_start_rechecks_full_audit_if_mode_changed(monkeypatch):
     node = SimpleNamespace(_lock=threading.Lock(), _state='STARTING', _session_id='', _step='', _elink_audit={},
                            _field=SimpleNamespace(runner_selection=lambda config: ('OPTITRACK', 'DEFAULT')),
                            _backend=Mock(), _session_mode='KERNEL', _hardware_operation_lock=None,
-                           get_logger=lambda: Mock(), _busy=True, _last_result='')
+                           get_logger=lambda: Mock(), _busy=True, _last_result='', _log_collector=Mock())
     try:
         module.HopeLifecycleSupervisor._run_start(node, LifecycleConfig(revision=3), 'model21800_20261118T000000Z',
                                                   kernel_admission=True)

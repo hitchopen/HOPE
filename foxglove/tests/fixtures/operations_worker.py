@@ -91,7 +91,13 @@ class Backend:
     def audit_elink(self, _config):
         return {}
 
-    def reconnect_mocap(self, _config):
+    def reconnect_mocap(self, _config, *_session):
+        pass
+
+    def collect_logs(self, *_args):
+        return "NO_REMOTE_SESSION_LOGS"
+
+    def cancel_collect(self, *_args):
         pass
 
     def exchange_recording(self, *args):

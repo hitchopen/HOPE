@@ -9,6 +9,8 @@ Sibling of avatar_pro_hope_bridge.launch.py (ChingMu/VRPN backend); both emit
 the identical HOPE topic contract, so everything downstream is unchanged.
 The driver first applies motive_to_world from hope_world_frame.yaml to every
 published world pose and point (body-local ModelDef coordinates stay local).
+HOPE_LIFECYCLE_WORLD_FRAME=center_* (the Foxglove world-frame selection) replaces
+that venue transform with the centre-origin one from world_frame_selection.py.
 The default accepts the current named Motive body without a file hash or
 marker-layout pin and assumes its identity marker-to-pelvis transform.
 Use localization_source:=motive_asset for the optional side-specific 12-marker check. Legacy
@@ -40,7 +42,9 @@ TODO before running on hardware (see docs/operations/run_mocap.md):
 
 import ipaddress
 import os
+import sys
 from pathlib import Path
+from typing import List
 
 import yaml
 
@@ -48,10 +52,71 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitution import Substitution
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import ExecutableInPackage, FindPackageShare
+
+
+# scripts/ in the source (or symlink-installed) tree, lib/hope_bringup when installed.
+for _scripts in (Path(__file__).resolve().parents[1] / "scripts",
+                 Path(__file__).resolve().parents[3] / "lib" / "hope_bringup"):
+    if (_scripts / "world_frame_selection.py").is_file():
+        sys.path.insert(0, str(_scripts))
+        break
+from world_frame_selection import selected_world_frame  # noqa: E402
+import world_frame_selection  # noqa: E402
+
+
+# Motive names the robot's rigid body after the robot, not after a table end. The driver renames it
+# to the canonical body of the selected end, so P1 / P2 only chooses the coordinate transform.
+DEFAULT_ROBOT_BODY = "UCB_A3"
+LEGACY_NAME_ALIASES = ("ball=Ball", "P1=UCB_P1", "P2=UCB_P2")
+_RESERVED_BODY_NAMES = {"Ball", "ball", "PPT", "P1", "P2", "UCB_P1", "UCB_P2"}
+
+
+def driver_name_aliases(robot_body, tracked_frame):
+    """Driver ``SOURCE=CANONICAL`` aliases with ``robot_body`` streamed as ``tracked_frame``.
+
+    An asset that is still named exactly UCB_P1 / UCB_P2 keeps working: the driver prefers an exact
+    canonical name over an alias. An empty ``robot_body`` keeps only the legacy aliases.
+    """
+    robot_body, tracked_frame = str(robot_body).strip(), str(tracked_frame).strip()
+    if tracked_frame not in ("UCB_P1", "UCB_P2"):
+        raise ValueError("tracked_marker_frame must be UCB_P1 or UCB_P2")
+    if robot_body in ("", tracked_frame):
+        return list(LEGACY_NAME_ALIASES)
+    if robot_body in _RESERVED_BODY_NAMES or "=" in robot_body or any(c.isspace() for c in robot_body):
+        raise ValueError(f"robot_body_name {robot_body!r} is reserved or malformed")
+    return [entry for entry in LEGACY_NAME_ALIASES if entry.split("=")[1] != tracked_frame] + [
+        f"{robot_body}={tracked_frame}"]
+
+
+class RobotBodyAliases(Substitution):
+    """The driver alias list, as text for a typed string-array parameter."""
+
+    def __init__(self, robot_body, tracked_frame):
+        super().__init__()
+        self._robot_body = normalize_to_list_of_substitutions(robot_body)
+        self._tracked_frame = normalize_to_list_of_substitutions(tracked_frame)
+
+    def describe(self):
+        return "RobotBodyAliases()"
+
+    def perform(self, context):
+        return repr(driver_name_aliases(perform_substitutions(context, self._robot_body),
+                                        perform_substitutions(context, self._tracked_frame)))
+
+
+def selected_motive_transform(world):
+    """Driver yaw/translation for the selected world frame."""
+    selected = world_frame_selection.source_transform(
+        selected_world_frame(), world["table_m"]["length"], world["table_m"]["width"])
+    if selected is None:
+        return world.get("motive_to_world", {})
+    return {"yaw_degrees": selected[0], "translation_m": list(selected[1])}
 
 
 def validate_mocap_interface(context):
@@ -84,12 +149,12 @@ def generate_launch_description():
     if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model54000":
         mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.0}]
     feature_remappings = []
-    # FT128 163000 runs FT48's packetizer and feature topics; only its saved feature mask is its own.
-    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls"}
+    # FT128 163000, FT158 221000 and FT166 196000 run FT48's packetizer and feature topics; only their saved feature masks are their own.
+    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls", "model221000": "ft158-controls", "model196000": "ft166-controls", "model199000": "ft172-controls", "model205000": "ft200-controls", "model213000": "ft211-controls"}
     if os.environ.get("HOPE_PACKETIZER_PROFILE") in ft48_profiles:
         feature_remappings = [
             ("/hope/planner/ft89_features" + suffix, "/hope/planner/ft48_features" + suffix)
-            for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin")
+            for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin", "/own_spin", "/bounce_prior", "/bounce_serve")
         ]
         mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft48_137000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / ft48_profiles[os.environ["HOPE_PACKETIZER_PROFILE"]] / "mask")}]
     if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model159000":
@@ -103,7 +168,7 @@ def generate_launch_description():
     relay_config_path = launch_dir.parent / "config" / "optitrack_relay.yaml"
     with (launch_dir.parent / "config" / "hope_world_frame.yaml").open() as handle:
         world = yaml.safe_load(handle)["hope_world"]
-    motive_transform = world.get("motive_to_world", {})
+    motive_transform = selected_motive_transform(world)
 
     hostname = LaunchConfiguration("hostname")
     mocap_type = LaunchConfiguration("mocap_type")
@@ -180,6 +245,14 @@ def generate_launch_description():
             ),
         ),
         DeclareLaunchArgument("tracked_marker_frame", default_value="UCB_P1"),
+        DeclareLaunchArgument(
+            "robot_body_name",
+            default_value=DEFAULT_ROBOT_BODY,
+            description=(
+                "Motive rigid body of our robot. It is streamed downstream as "
+                "tracked_marker_frame, whichever table end is selected."
+            ),
+        ),
         DeclareLaunchArgument("tracked_pose_topic", default_value="/UCB_P1/pose"),
         DeclareLaunchArgument("table_length_m", default_value="2.74"),
         DeclareLaunchArgument("table_width_m", default_value="1.525"),
@@ -371,6 +444,11 @@ def generate_launch_description():
                     ),
                     "world_transform.translation_m": [float(v) for v in
                         motive_transform.get("translation_m", [0.0, 0.0, 0.0])],
+                    "rigid_body_name_aliases": ParameterValue(
+                        RobotBodyAliases(LaunchConfiguration("robot_body_name"),
+                                         tracked_marker_frame),
+                        value_type=List[str],
+                    ),
                     "topics.rigid_body_markers.enabled": ParameterValue(
                         publish_ucb_markers, value_type=bool
                     ),

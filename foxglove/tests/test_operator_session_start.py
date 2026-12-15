@@ -23,7 +23,8 @@ def test_start_rebinds_exact_runner_session_before_hal(source):
     rebind = next(c for c in calls if "reconnect-laptop" in c)
     assert rebind[rebind.index("reconnect-laptop")+1] == session
     # Schema 8: only the world-frame confirmation remains (pelvis asset confirmation was removed).
-    assert rebind[-6:] == [source, config.vrpn_ip, config.vrpn_port, config.vrpn_units, "v4", "false"]
+    # Schema 9 appends the selected mocap world layout.
+    assert rebind[-7:] == [source, config.vrpn_ip, config.vrpn_port, config.vrpn_units, "v4", "false", "hope"]
     hal = next(c for c in calls if "start-hal" in c)
     runner = next(c for c in calls if "start-runner" in c)
     assert calls.index(rebind) < calls.index(hal) < calls.index(runner)

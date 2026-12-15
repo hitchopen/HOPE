@@ -1,0 +1,76 @@
+/* Live 3D panel. Scoped under .hope-live3d: Foxglove injects extension CSS globally. */
+.hope-live3d {
+  --l3-bg: #0b1017;
+  --l3-line: #223042;
+  --l3-fg: #e7edf5;
+  --l3-dim: #8fa0b5;
+  --l3-target: #6cb8ff;
+  --l3-ball: #ffb648;
+  --l3-actual: #ff7a75;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  container: hope-live3d / inline-size;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--l3-bg);
+  color: var(--l3-fg);
+  font: 13px/1.4 "IBM Plex Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  user-select: none;
+}
+.hope-live3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.hope-live3d .l3-view {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--l3-line);
+  border-radius: 8px;
+  outline: 5px solid var(--l3-bg);
+  cursor: grab;
+  touch-action: none;
+}
+.hope-live3d .l3-view:active { cursor: grabbing; }
+.hope-live3d .l3-tools { position: absolute; z-index: 3; right: 8px; top: 7px; display: flex; gap: 4px; }
+.hope-live3d .l3-tools button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--l3-dim); cursor: pointer; }
+.hope-live3d .l3-tools button:hover { background: #1b2635; color: var(--l3-fg); }
+.hope-live3d .l3-tools button:focus-visible { outline: 2px solid var(--l3-target); }
+.hope-live3d .l3-tools svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.hope-live3d .l3-overlay { position: absolute; inset: 0; pointer-events: none; }
+.hope-live3d .l3-lead polyline { fill: none; stroke-width: 1.4; opacity: 0.85; }
+.hope-live3d .l3-lead text { text-anchor: middle; font-size: 13.5px; font-weight: 600; paint-order: stroke; stroke: rgb(8 13 20 / 70%); stroke-width: 3px; }
+.hope-live3d .l3-lead.target polyline { stroke: var(--l3-target); }
+.hope-live3d .l3-lead.target text { fill: #cfe6ff; }
+.hope-live3d .l3-lead.bounce polyline { stroke: var(--l3-ball); }
+.hope-live3d .l3-lead.bounce text { fill: #ffdca6; }
+.hope-live3d .l3-reticle { fill: none; stroke: var(--l3-target); stroke-width: 1.8; }
+.hope-live3d .l3-card { position: absolute; z-index: 2; border: 1px solid #2a3a50; border-radius: 7px; background: rgb(13 20 30 / 86%); }
+.hope-live3d .l3-legend { left: 16px; bottom: 14px; display: flex; gap: 22px; padding: 8px 14px; font-size: 13px; pointer-events: none; }
+.hope-live3d .l3-legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: currentColor; }
+.hope-live3d .l3-legend span { color: var(--l3-fg); }
+.hope-live3d .l3-legend .target::before { background: var(--l3-target); }
+.hope-live3d .l3-legend .ball::before { background: var(--l3-ball); }
+.hope-live3d .l3-legend .actual::before { background: var(--l3-actual); }
+.hope-live3d .l3-numbers { left: 14px; top: 14px; border-spacing: 0; cursor: default; }
+.hope-live3d .l3-numbers th, .hope-live3d .l3-numbers td { padding: 2px 10px 2px 0; text-align: right; white-space: nowrap; }
+.hope-live3d .l3-numbers tr > :first-child { padding-left: 12px; text-align: left; }
+.hope-live3d .l3-numbers th { color: var(--l3-dim); font-size: 12px; font-weight: 500; }
+.hope-live3d .l3-numbers thead th { padding-top: 6px; }
+.hope-live3d .l3-numbers tbody tr:last-child > * { padding-bottom: 7px; }
+.hope-live3d .l3-numbers tbody th { color: var(--l3-fg); }
+.hope-live3d .l3-numbers tbody th i { margin-left: 5px; color: var(--l3-dim); font: 500 11.5px var(--mono); }
+.hope-live3d .l3-numbers td { min-width: 50px; font: 500 14px/1.35 var(--mono); font-variant-numeric: tabular-nums; }
+.hope-live3d .l3-numbers .edge { border-left: 1px solid #2a3a50; padding-left: 10px; }
+.hope-live3d .l3-numbers .target { color: var(--l3-target); }
+.hope-live3d .l3-numbers .ball { color: var(--l3-ball); }
+.hope-live3d .l3-numbers .actual { color: var(--l3-actual); }
+.hope-live3d .l3-numbers .delta { color: var(--l3-fg); font-weight: 600; }
+.hope-live3d .l3-numbers td.off { color: #5f7288; }
+@container hope-live3d (min-width: 900px) {
+  .hope-live3d .l3-numbers td { min-width: 60px; font-size: 17px; }
+  .hope-live3d .l3-numbers th { font-size: 13.5px; }
+  .hope-live3d .l3-numbers tbody th i { font-size: 13px; }
+}
+/* Small panel: the number table's column colours already say the same as the legend. */
+@container hope-live3d (max-width: 800px) { .hope-live3d .l3-legend:has(+ .l3-numbers) { display: none; } }
+.hope-live3d .l3-status { position: absolute; z-index: 2; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 4px 12px; border-radius: 6px; background: rgb(62 45 16 / 88%); color: #ffd48a; font-size: 12.5px; white-space: nowrap; pointer-events: none; }

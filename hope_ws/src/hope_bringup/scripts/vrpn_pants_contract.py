@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from table_side_transform import normalize_table_side, transform_pose_xyzw
+from world_frame_selection import normalize_world_frame, source_to_canonical
 
 
 def asset_directory():
@@ -75,10 +76,13 @@ def update_selection(current, document):
     return candidate
 
 
-def validate_vrpn_setup(document, *, server, port, scale):
+def validate_vrpn_setup(document, *, server, port, scale, world_frame="hope"):
     """A confirmed selection must describe this running receiver, not an old one."""
     if not isinstance(document, dict):
         raise ValueError("invalid mocap configuration snapshot")
+    # Supervisors that predate the selection only ever ran the hope layout.
+    if normalize_world_frame(document.get("world_frame", "hope")) != world_frame:
+        raise ValueError("world frame changed; restart the Laptop mocap setup")
     if document.get("mocap_source") != "vrpn":
         raise ValueError("select QingTong / VRPN in Foxglove and confirm configuration")
     if document.get("vrpn_ip") != server or document.get("vrpn_port") != str(port):
@@ -89,13 +93,16 @@ def validate_vrpn_setup(document, *, server, port, scale):
 
 
 def normalize_pose(position, quaternion, scale, selection, length=2.74, width=1.525,
-                   physical_table_side="P1"):
+                   physical_table_side="P1", world_frame="hope"):
     if scale not in (0.001, 1.0):
         raise ValueError("VRPN position_scale must be 0.001 (mm) or 1.0 (m)")
+    # The selected stream layout becomes the canonical table world first; a
+    # centre-origin stream is shifted (and turned) onto the near-left corner.
+    position, quaternion = source_to_canonical(
+        world_frame, tuple(v * scale for v in position), quaternion, length, width)
     # P1/P2 identifies the pants asset, not the robot's physical table end.
-    # The relay latches physical_table_side from the selected raw body position.
-    return transform_pose_xyzw(tuple(v * scale for v in position), quaternion,
-                               physical_table_side, length, width)
+    # The relay latches physical_table_side from the selected canonical body position.
+    return transform_pose_xyzw(position, quaternion, physical_table_side, length, width)
 
 
 def observation(selection, profiles, stamp, position, quaternion, physical_table_side="P1"):

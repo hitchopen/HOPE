@@ -89,3 +89,43 @@ def test_vrpn_launch_requires_explicit_server():
     description=module.generate_launch_description()
     declaration=next(a for a in description.entities if isinstance(a,DeclareLaunchArgument) and a.name=="server")
     assert declaration.default_value is None
+
+
+def hope_bridge():
+    spec = importlib.util.spec_from_file_location("hope_bridge_launch_test", LAUNCHES[0])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_robot_body_is_streamed_as_the_body_of_the_selected_end():
+    aliases = hope_bridge().driver_name_aliases
+    # P1 / P2 chooses the canonical body (and with it the coordinate transform), not the Motive name.
+    assert aliases("UCB_A3", "UCB_P1") == ["ball=Ball", "P2=UCB_P2", "UCB_A3=UCB_P1"]
+    assert aliases("UCB_A3", "UCB_P2") == ["ball=Ball", "P1=UCB_P1", "UCB_A3=UCB_P2"]
+    # An asset still named after its end, or no robot name at all, keeps the legacy aliases.
+    assert aliases("UCB_P1", "UCB_P1") == ["ball=Ball", "P1=UCB_P1", "P2=UCB_P2"]
+    assert aliases("", "UCB_P2") == ["ball=Ball", "P1=UCB_P1", "P2=UCB_P2"]
+    for robot, frame in [("Ball", "UCB_P1"), ("UCB_P2", "UCB_P1"), ("P1", "UCB_P2"),
+                         ("A=B", "UCB_P1"), ("UCB A3", "UCB_P1"), ("UCB_A3", "UCB_A3")]:
+        with pytest.raises(ValueError):
+            aliases(robot, frame)
+
+
+@pytest.mark.parametrize("side", ["P1", "P2"])
+def test_driver_receives_the_alias_list_as_a_string_array(side):
+    from launch_ros.parameter_descriptions import ParameterValue
+    from typing import List
+
+    module = hope_bridge()
+    context = LaunchContext()
+    context.launch_configurations.update(robot_body_name="UCB_A3", tracked_marker_frame="UCB_" + side)
+    from launch.substitutions import LaunchConfiguration
+    value = ParameterValue(module.RobotBodyAliases(
+        LaunchConfiguration("robot_body_name"), LaunchConfiguration("tracked_marker_frame")),
+        value_type=List[str])
+    assert list(value.evaluate(context)) == module.driver_name_aliases("UCB_A3", "UCB_" + side)
+    # Every launch description declares the argument with the robot's own name as default.
+    declared = {action.name: action for action in module.generate_launch_description().entities
+                if isinstance(action, DeclareLaunchArgument)}
+    assert declared["robot_body_name"].default_value[0].text == "UCB_A3"
