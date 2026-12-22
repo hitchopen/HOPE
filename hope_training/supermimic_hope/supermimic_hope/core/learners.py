@@ -136,12 +136,13 @@ class WorldModelLearner:
         self.opt = _adam(self.params, cfg.lr)
         self._update = CapturedUpdate(self._update_from, capture)
 
-    def rollout_loss(self, s, qdes, ctx):
-        """``s`` (B, k, 75) logged states, ``qdes`` (B, k, 31) executed targets."""
+    def rollout_loss(self, s, qdes, ctx, wrench=None):
+        """``s`` (B, k, 75) logged states, ``qdes`` (B, k, 31) executed targets, ``wrench`` (B, k, W) the logged outside
+        force of each step (TaskCfg.push_force_rate) or None."""
         x = s[:, 0]
         preds = []
         for j in range(s.shape[1] - 1):
-            x = self.f(x, qdes[:, j], ctx)
+            x = self.f(x, qdes[:, j], ctx, None if wrench is None else wrench[:, j])
             preds.append(x)
         return state_loss(torch.stack(preds, 1), s[:, 1:])
 
@@ -155,7 +156,7 @@ class WorldModelLearner:
             p.requires_grad_(True)
         losses, groups = [], {}
         for i in range(batch["s"].shape[0]):
-            loss, g = self.rollout_loss(batch["s"][i], batch["qdes"][i], batch["ctx"][i])
+            loss, g = self.rollout_loss(batch["s"][i], batch["qdes"][i], batch["ctx"][i], batch["wrench"][i] if "wrench" in batch else None)
             _step(self.opt, loss, self.params, self.cfg.grad_norm)
             losses.append(loss.detach())
             for k, v in g.items():
@@ -167,10 +168,10 @@ class WorldModelLearner:
     @torch.no_grad()
     def validate(self, b):
         """Open-loop k-step error at the last step of held-out windows, in physical units."""
-        s, qdes, ctx = b["s"], b["qdes"], b["ctx"]
+        s, qdes, ctx, wrench = b["s"], b["qdes"], b["ctx"], b.get("wrench")
         x = s[:, 0]
         for j in range(s.shape[1] - 1):
-            x = self.f(x, qdes[:, j], ctx)
+            x = self.f(x, qdes[:, j], ctx, None if wrench is None else wrench[:, j])
         e = x - s[:, -1]
         return {
             "wm/k_step_root_pos_m": e[:, 0:3].norm(dim=-1).mean(),
@@ -224,8 +225,10 @@ class PolicyLearner:
         s = b["s"][:, 0]
         a_prev, q_prev = b["a_prev"][:, 0], b["qcmd_prev"][:, 0]
         history = b["history"]
+        history_mv = b.get("history_mv")  # TaskCfg.target_move_history: the target's moves so far at each stored frame
         # The frame before the window carries the action before ``a_prev`` in its last-action slot.
         a_prev2 = history[:, -1, 65:96] if history.shape[1] else a_prev
+        a_slow = b["a_slow"][:, 0] if "a_slow" in b else None  # running means of the action (TaskCfg.hold_action_slow)
         ret = torch.zeros(s.shape[0], device=s.device)
         survival = torch.ones_like(ret)
         feats, rewards, dones = [], [], []
@@ -241,6 +244,12 @@ class PolicyLearner:
         # the imagined state's own, so what the actor is shown follows what its actions did.
         late = "mocap_late" in b["tape"]
         poses = [s[:, :7]]
+        # State age (TaskCfg.state_age_s): the frame carries gyro / joints as they were some ms before the tick. The tape has
+        # the logged ones, the truth for the window's first step; after it they are the imagined states' own.
+        aged = "state_late" in b["tape"]
+        s_before = None
+        # Push forces (TaskCfg.push_force_rate): the logged force of each step acts on the imagined state as well.
+        wrench = b.get("wrench")
         for t in range(H):
             tape = {k: v[:, t] for k, v in b["tape"].items()}
             nxt = {k: v[:, t + 1] for k, v in b["tape"].items()}
@@ -248,19 +257,27 @@ class PolicyLearner:
                 lag = tape["mocap_lag"].long()
                 own = torch.stack(poses, 1).gather(1, (t - lag).clamp(min=0)[:, None, None].expand(-1, 1, 7))[:, 0]
                 tape["mocap_late"] = torch.where((lag <= t)[:, None], own, tape["mocap_late"])
+            if aged and s_before is not None:
+                tape["state_late"] = task.state_between(s_before, s, tape["state_age"])
             feats.append(task.critic_obs(s, a_prev, tape, ctx).detach())
             frame = task.frame(s, a_prev, tape, noise=True)
             obs = torch.cat((history, frame[:, None]), 1)
+            if history_mv is not None:  # the stored frames read as if the target had always been where it is now
+                obs = task.shifted_history(obs, history_mv, tape["mv_cum"])
+                history_mv = torch.cat((history_mv[:, 1:], tape["mv_cum"][:, None]), 1) if history_mv.shape[1] else history_mv
             a = self.actor(obs)
             q_cmd = task.qdes(a, tape["q0"])
             q_exec = task.executed(q_cmd, q_prev, delay, arm_delay)
             if handed:
                 q_exec = task.handoff(s, q_exec, tape, *gains)[0]
-            s_prev, s = s, self.f(s, q_exec, ctx)
+            s_prev, s = s, self.f(s, q_exec, ctx, None if wrench is None else wrench[:, t])
+            s_before = s_prev
             if late:
                 poses.append(s[:, :7])
             r = task.reward(s, a, a_prev, nxt, ref_bodies=tuple(x[:, t + 1] for x in ref_bodies), a_prev2=a_prev2,
-                            s_prev=s_prev, q_exec=q_exec)
+                            s_prev=s_prev, q_exec=q_exec, a_slow=a_slow)
+            if a_slow is not None:
+                a_slow = task.slow_action(a_slow, a, nxt)
             d = task.term_prob(s, nxt)
             if timing:
                 states.append(s)

@@ -31,7 +31,7 @@ import torch
 from .. import a3
 from .dynamics import NJ, represent
 from .fk import Kinematics
-from .rotations import quat_exp, quat_from_yaw, quat_mul, quat_to_matrix
+from .rotations import quat_conj, quat_exp, quat_from_yaw, quat_mul, quat_to_matrix, yaw_quat
 from .stroke_window import projected_range_excess
 from .tracking import TRACK_WEIGHTS, soft_termination, termination_error, tracking_terms
 
@@ -54,6 +54,7 @@ def trace_error(trace, row, gain, tts, floor, t0, step):
     g = torch.round((t0 - at) / step).long().clamp(0, trace.shape[1] - 1)
     return trace[row, g] * gain
 IDLE_POS, IDLE_VEL, IDLE_TTS, HOLD_TTS = (0.465, -0.5975, 1.11), (1.925, 0.0, 0.65), 1.2, -1.58
+PREP_TTS = 1.0  # the clock shown while a side is prepared (TaskCfg.prepare_probability): no stroke's own (the longest lead is under 1 s)
 
 
 @dataclass
@@ -128,6 +129,33 @@ class TaskCfg:
     # ``extra_step_lead_s`` compressed into the notice (the clips' own preparation warp), waist and right arm
     # go from HOLD to the row's strike pose, solved with the pelvis where the clip has it at the strike.
     extra_step_lead_s: float = 0.56
+    # (notice s, most s): a direct step announced earlier than ``notice`` takes its step that much earlier, by at most
+    # ``most``: root, legs and left arm run through the clip's preparation in ``notice`` seconds from the announcement,
+    # stand in the clip's strike frame (rates zero) for the rest and go on with the clip at the strike; waist and right
+    # arm are untouched. (0, 0): off, the step ends at the strike whatever the notice.
+    # 2026-12-09, the user after the packetizer lead went 0.35 -> 0.45 on the robot: "迈步有delay". The clips' timing is
+    # tied to the strike (the recorded step to the right leaves the floor 0.24 s before it and lands at it), so a
+    # command that comes earlier makes the legs wait: Gate3, real-ball scenes, ft172 199000: the foot of that step left
+    # the floor 0.21 s after the announcement at lead 0.35 and 0.26 s after it at 0.45, landing 0.02 / 0.05 s before
+    # the strike (a quarter after it); the far steps 0.13-0.15 -> 0.15-0.18 s.
+    extra_step_early: tuple[float, float] = (0.0, 0.0)
+    # The part of the ``jam_clip`` a direct step to the right is fitted into the notice from, in place of
+    # ``extra_step_lead_s`` (0: that). 2026-12-10: in the recorded clip root and legs stand still until 0.24 s before
+    # the strike (pelvis 0.2 cm, largest leg joint 0.12 rad; the foot is in the air from 0.22 to 0.02 s before it):
+    # with 0.56 s fitted into 0.39 s of notice the first 0.22 s after the announcement are that standing, which is the
+    # delay seen in Gate3 (foot up 0.19-0.21 s after the command; the far steps' clips lift theirs after 0.13 s).
+    jam_step_lead_s: float = 0.0
+    # The strike joint velocities of the bank's step rows were solved with the pelvis at rest, and the reference then
+    # puts the step clip's pelvis velocity under them. 2026-12-13, tools/strike_lag.py on ft200 205000: with its root at
+    # rest the reference's racket has the commanded velocity in every family (speed 0.99-1.00 of it, elevation 0.0 deg);
+    # with the clip's root velocity at the strike frame the right-step backhand's (jam clip: pelvis -0.28 m/s sideways,
+    # -0.16 m/s down, turning 0.33 rad/s) is 6-10 deg under the command and the far step forehand's (pelvis turning
+    # 0.66 rad/s) 11-18% over its speed; the policy makes up for it against its own reference (wrist roll +1.3..+1.7,
+    # wrist pitch -1.1, wrist yaw -0.9..-1.4 rad/s). True: when the bank is loaded those rows' joint velocities are
+    # re-solved (least travel under ``target_move_follow_weights``, waist and right arm) so that the racket's velocity
+    # and its face's turning rate with the pelvis moving as their clip's does at the strike are the bank's at rest.
+    # Stand rows and the poses are untouched. Not with ``extra_step_early`` (there the step is done before the strike).
+    extra_step_root_velocity: bool = False
     # With this probability a direct question is announced up to this much earlier than the Planner did.
     # The stroke of a ball is decided by where it is, not by how early it is announced (the actor is told
     # neither): before this, direct questions ended at 0.40 s and clip questions began at 0.46 s, and
@@ -344,6 +372,28 @@ class TaskCfg:
     # 0.2 s rose 0.82 -> 0.93: the policy arrives stiller by lunging less. The rocking on the robot is a matter of the steady
     # hold (it went on for 90 s). > 0: the term counts only once the hold is this old (s).
     hold_still_after_s: float = 0.0
+    # Hold upright (2026-12-14; 0 = off). In the hold the pelvis' roll and pitch against the reference's, at a kernel of
+    # ``hold_upright_std`` rad. Why: the stance yields to a steady load - under 8 N on the chest ft200 205000 settles
+    # 1.3 deg along the force, the robot under a true vertical stands 2.3-2.8 deg back on its heels and creeps there in a
+    # long wait on the mocap too (logs of 2026-12-14) - and nothing prices it: ``trunk_upright``'s kernel is 0.12 rad
+    # (1.3 deg costs 3.5% of a weight of 0.5), the paper's root kernel 0.4 rad. Counts from ``hold_upright_after_s`` into
+    # the hold (the return from a stroke is not a stance fault).
+    hold_upright: float = 0.0
+    hold_upright_std: float = 0.02
+    hold_upright_after_s: float = 0.5
+    # The trunk in the hold (2026-12-07). On the robot ft166 196000 (and ft158 221000) sway where ft128 163000 does not: in the
+    # long holds the trunk (IMU) rolls 0.33 deg rms at 1 Hz against 0.04 and pitches 0.24 deg against 0.06 below 0.75 Hz, with
+    # the pelvis as still as ft128's (0.06 / 0.04 deg); the waist commands move 3-8 times more (tools/hold_dither.py, scratch
+    # probe/dither_spectrum.py; the Gate3 pause scene on the robot-like plant gives the same order ft128 < ft160 < ft165 <
+    # ft166). Nothing in the reward sees it: ``hold_still`` reads the pelvis only, and ``waist_rest``'s speed kernel is
+    # 0.15 rad/s wide (the sway is 0.04 rad/s) and cannot be narrowed, because it also counts during the recovery (ft104).
+    # This term is ``hold_still``'s rate kernel for the three waist joints, in the hold only and as a penalty (zero with the
+    # waist at rest, so the other terms keep their scale; ``arm_rest``'s form). 0 = off.
+    # FAILED as ft167 (ft166 + this term, 2026-12-07): the sway did not fall. The waist's rates are an effect: the commands
+    # of the whole balance loop move in the hold after a stroke (``hold_action_slow``). Leave it off.
+    trunk_still: float = 0.0
+    trunk_still_rate_std: float = 0.06  # rad/s, root of the summed squares of the three waist joint rates
+    trunk_still_after_s: float = 0.0
     # One-sided episodes (2026-11-30). Every question draws its family afresh, so an episode is half forehand, half
     # backhand; the test suites and the robot's sessions are 70-90% backhand, and there (Gate3, Supergate) the stance creeps
     # to the left over a run of backhands and settles 3-9 deg off, a different heading for every checkpoint, with the
@@ -397,6 +447,36 @@ class TaskCfg:
     # beyond 0.10 rad 67-100% of the hold; ft134 without the term: one joint, 39%), with the narrow kernel at 0.05 (ft150)
     # and at 0.10 (ft151) alike. Left for the record; the adopted recipe (ft144) has it at 0.
     arm_rest_after_s: float = 0.0
+    # The end of the stroke as well (2026-12-12, ft199 = ft197's recipe with the side split at -0.46): from 1.05 s after the
+    # strike - every clip is back at HOLD 0.90 s after it (frame 105) and stays there to its last frame (1.58 s) - the
+    # right arm of some strokes swings on past HOLD and comes back a second later (Gate3 209000: shoulder pitch +0.5 rad
+    # against HOLD's -0.35, wrist yaw -0.8, the racket down to 0.93 m, 31 self-contact events in 11 scenes; the training
+    # simulator shows it too, tools/return_dip.py: wrist yaw 0.46 rad or more below HOLD in a tenth of the stand
+    # backhands, 0.09 with ft197; it starts in the stand forehand at 205000). The term counts in the hold only, so
+    # nothing but the tracking kernels holds the arms there. > 0: it also counts in the stroke once the strike is this
+    # long past (s; the reference is HOLD at rest from 0.90). Not the 0.7 s of ft104's rest term, which shortened the
+    # strokes: there the reference is still on its way back.
+    arm_rest_return_s: float = 0.0
+    # Early preparation (2026-12-12, user: "为什么不能提前引拍"). The Planner knows the SIDE of a ball long before it knows
+    # the strike point well enough to command it (first command 0.39 s before the strike, the ball seen 0.76 s before
+    # it; the place predicted 0.60 s ahead is 9 cm off, median), and the balls commanded less than 0.30 s ahead are the
+    # ones lost (ft166 196000, exact commands: 62% legal under 0.25 s, 87% at 0.25-0.30 s, 95% from 0.34 s; if they
+    # were as good as the rest: +47 of 1200 general, +14-22 of 726 human balls). With this probability a direct
+    # stroke is preceded by a prepare phase of ``prepare_s`` seconds in which the actor is told the side only - the
+    # side's median target and velocity with the clock standing at PREP_TTS - and the reference takes waist and right
+    # arm from HOLD to that side's ready pose over ``prepare_blend_s`` (smoothstep); root, legs and left arm stay
+    # HOLD. The ready pose is ``prepare_pose`` = (share, s): that share of the side's median strike offset, held back
+    # by its median strike rates times s - a point every stroke of the side passes near, with room to run up. The
+    # stroke then starts from it: the offset fades as the strike pose comes in. ``prepare_wrong``: share of the
+    # prepares that show the other side (the split is a prediction too). ``prepare_false``: share of them that no
+    # stroke follows (the reference goes back to HOLD). Half of the strokes should stay unprepared: the deployed
+    # Planner does not send the packet until it is patched.
+    prepare_probability: float = 0.0
+    prepare_s: tuple[float, float] = (0.10, 0.40)
+    prepare_blend_s: float = 0.25
+    prepare_pose: tuple[float, float] = (0.5, 0.04)
+    prepare_wrong: float = 0.1
+    prepare_false: float = 0.1
     # The target of the idle packet (what the actor is told before the first ball), relative to the station. The Runner
     # takes it from the bundle: the strike plane and the middle of the forehand box (pp_policy.hpp, "pre-engage hold
     # target"), so the bundle options move it: --strike-plane 0.58 with --lateral-reach -0.92 and --side-split -0.46
@@ -467,6 +547,13 @@ class TaskCfg:
     # two feet's mean squared horizontal distance from the reference's. 0: off.
     step_reach: float = 0.0
     step_reach_std: float = 0.15
+    # False: the term counts while the reference moves only, not in its hold (2026-12-07). Tried as the cause of the
+    # trunk motion that came with the jam line (Gate3 pause scene, robot-like plant, 0.25-0.75 Hz in the hold: ankle-pitch
+    # command 0.38 deg rms for ft128, 0.83 for ft134 without the term, 2.16 for ft135 = ft134 + the term) and REFUTED:
+    # ft168 (ft165 + this switch off, 3000 iterations) kept 1.98-2.48 with the trunk roll higher (0.43-0.47 against 0.28).
+    # ft135 moved because it really steps; the motion sits in the holds after a step to the right and, on the robot, in
+    # every hold after a stroke (``hold_action_slow``). The switch stays for the record; leave it on.
+    step_reach_in_hold: bool = True
     # The clip the ``step_cross`` rows take root, legs and left arm from, in place of the other side's step clip
     # (2026-12-03): the user's recording of a backhand from a step to the right, through tools/supergate/jam_clip.py
     # (140 frames, strike on frame 60, HOLD at both ends). Its foot leaves the ground 0.24 s before the strike and
@@ -520,11 +607,67 @@ class TaskCfg:
     push_xy: float = 0.4
     push_z: float = 0.1
     push_yaw: float = 0.3
+    # Push forces (training only unless the trainer's ``push_eval``; 0 = none, the recipes before 2026-12-14). The
+    # kick above is ONE tick: the whole robot, feet included, gets a velocity, and nothing has to be leaned against.
+    # A hand on the chest is a force that lasts, acts above the centre of mass and bends the trunk over the waist
+    # (the user, 2026-12-14: "我发现我如果往机器人的胸前推 他还是会倒 可能是这个原因 我们的随机推没加好";
+    # tools/push_probe.py: ft200 205000 falls in 20% of the robots under 40 N for 3 s on the sternum). While the
+    # reference is in a hold (not during the entry handoff) a push starts at ``push_force_rate`` per second: a
+    # horizontal force of ``push_force`` N (uniform) in any direction on the torso, ``push_force_above`` m over its
+    # centre of mass (uniform; waist to shoulders), for ``push_force_s`` seconds (log-uniform), with ramps of
+    # ``push_force_ramp_s`` at both ends; it ends with the hold (over one ramp). The actor is not told; the dynamics
+    # model is (five more inputs: the force and its moment in the root frame, core/dynamics.py), so the policy
+    # gradient sees what the force does. A resume from a checkpoint without it needs ``wm_refit_iterations``.
+    push_force_rate: float = 0.0
+    push_force: tuple[float, float] = (10.0, 70.0)
+    push_force_s: tuple[float, float] = (0.1, 3.0)
+    push_force_above: tuple[float, float] = (-0.15, 0.25)
+    push_force_ramp_s: float = 0.1
+    # Long pushes are small ones: a push longer than ``push_force_long[0]`` s draws its force from ``push_force[0]`` to
+    # ``push_force_long[1]`` N. Why (tools/push_probe.py, 2026-12-14): ft200 205000 stands 40 N for 1 s and falls in
+    # 28% / 100% of the robots under 15 / 25 N held for 20 s, and under 4-8 N it settles 0.8-1.3 deg along the force:
+    # a stance that yields to a steady load, which is what a robot whose balance is not the model's shows in a wait
+    # (Gate3 with the torso's centre of mass 3 cm back, 5 Nm = 4 N on the chest: -2.4 deg). (1e9, 0) = no such rule.
+    push_force_long: tuple[float, float] = (1.0e9, 0.0)
+    # Stance turns (training only): at this rate per second an environment whose reference is in the hold AFTER a
+    # stroke starts a slow turn of the whole robot about the vertical through its pelvis: by up to +-``stance_turn``
+    # rad (uniform), never to a heading beyond +-``stance_turn_limit`` rad, at ``stance_turn_speed`` rad/s; the turn
+    # ends with the hold. Like the pushes, the dynamics model cannot predict it: every tick of a turn is a window
+    # boundary of the replay (core/trainer.py). Why (2026-12-11, the user saw both hands rise over the head in a wait
+    # after a stroke): in Gate3 the feet turn on the floor over a run of strokes; a hold after a stroke (the actor still
+    # reads that stroke's target) with the stance turned 8 deg and more raises both arms, leans the pelvis back and
+    # turns on by itself (tools/hold_turn.py: ft190 202000 shoulder-pitch targets -0.69 / -0.75 against -0.45 / -0.55
+    # of the paired controls, ft172 199000 -0.60 / -0.67). Training almost never meets that state: 0.26% of the
+    # after-stroke hold time lies beyond 8 deg (tools/hold_turn.py mix=train). 0 = off.
+    stance_turn_rate: float = 0.0
+    stance_turn: float = 0.2
+    stance_turn_limit: float = 0.3
+    stance_turn_speed: float = 0.1
+    # With ``stance_turn_reset`` the episode ends (as a time-out does) when a hold that was turned ends: no stroke is
+    # played from a turned stance, so the option changes what the policy meets in the hold and nothing in the strokes.
+    # (ft191, without it: the arms stay down in the turned hold, but strokes asking for the torque limit 13.8 -> 16.8%
+    # of the general suite, short-notice ones 37.7 -> 52.7%.)
+    stance_turn_reset: bool = False
+    # With ``stance_turn_return`` a turn is undone inside the same hold: the robot is turned out, and turned back at the
+    # same speed in time for the next ball (the task knows when it comes), staying turned ``stance_turn_stay_s`` at
+    # least; the size of a turn is cut to what the rest of the hold leaves room for. No stroke starts from a turned
+    # stance and no episode is cut short. (ft192, with the reset instead: limit strokes 15.2% against ft190's 13.8%.)
+    stance_turn_return: bool = False
+    stance_turn_stay_s: float = 0.5
     # sensing (uniform half-widths / gaussian std), HOPE recipe
     joint_offset: float = 0.01  # per-env encoder offset: shifts observation and action zero
     noise_gyro: float = 0.2
     noise_joint_pos: float = 0.01
     noise_joint_vel: float = 0.5
+    # Quiet worlds. The noise above moves every model's commands in the hold by about 0.5 deg (0.25-0.75 Hz), so a policy
+    # whose commands move by themselves is not told apart from one that only answers the noise: without sensor noise
+    # ft128's commands in the hold after a stroke move 0.19 deg rms (right shoulder pitch) / 0.17 (hip pitch) / 0.25 (ankle
+    # pitch), ft166's 0.52 / 0.43 / 0.50 - with it 0.52 / 0.52 / 1.9 against 0.44 / 0.58 / 1.7 (tools/hold_probe.py
+    # dwell=20 cmd=1 smooth=0.2 noise=0|1). The robot is the quiet case (2026-12-06: ft128 0.08 deg, ft166 0.42).
+    # ``quiet_probability``: share of the episodes whose sensor noise (gyro, joints, mocap, target) is scaled by a draw
+    # from [0, ``quiet_noise``]; the others keep it whole. ``hold_action_slow`` counts in the quiet worlds only.
+    quiet_probability: float = 0.0
+    quiet_noise: float = 0.1
     mocap_bias: tuple[float, ...] = (0.005, 0.005, 0.003)
     mocap_noise: tuple[float, ...] = (0.003, 0.003, 0.005)
     mocap_rpy_bias: tuple[float, ...] = (0.005236, 0.005236, 0.008727)
@@ -558,6 +701,38 @@ class TaskCfg:
     # its tilt is leans less (waist pitch at the far backhand strike 8.6 -> 5.8-6.0 deg in Gate3). The rocking is a matter of
     # the hold. True: the frame carries the late pose only on hold ticks and the current one during a stroke.
     mocap_delay_hold_only: bool = False
+    # Tilt from the pelvis IMU (2026-12-14; user: "直接用imu起来还是不行 估计要训练也这么做 然后要有点噪声"). The Runner switch
+    # HOPE_BASE_TILT_FROM_IMU (tools/gate3/runner_build8_imu_tilt.patch) builds the policy's base attitude as
+    # yaw(mocap) (x) tilt(IMU): roll and pitch are the IMU's - of this tick, not late, not frozen by a mocap dropout, free of
+    # the mocap's ground-plane error - while heading and position stay the mocap's (late, held, biased as before). No
+    # training world had that mix: the whole pose was late by one delay, so a policy could read its tilt and its place as
+    # one sample. ``imu_tilt_probability``: share of the episodes whose frame is built that way; the other episodes keep the
+    # mocap attitude. The IMU's errors in those episodes: a constant mounting angle against the pelvis link (the episode's
+    # ``mocap_rpy`` roll / pitch draw: one bias per robot, whatever its source), a slow wander of roll / pitch
+    # (``imu_tilt_drift`` rad, standard deviation of a first-order process with time constant ``imu_tilt_drift_s``; an
+    # attitude filter leans on the accelerometer and so on the body's acceleration; measured on the robot at rest: +-0.07 deg,
+    # in strokes not measurable from the logs) and the white noise of ``mocap_rpy_noise`` on every tick. The IMU sample has
+    # the age of the gyro's (``state_age_s``). 0 = off: no draw, no tape entry.
+    imu_tilt_probability: float = 0.0
+    imu_tilt_drift: tuple[float, float] = (0.004363, 0.004363)
+    imu_tilt_drift_s: float = 1.0
+    # White noise on the gravity vector the frame reads from the IMU, per component and tick, uniform +- this (2026-12-15;
+    # user: look at what Unitree's open training does with the IMU first). unitree_rl_gym / unitree_rl_lab / unitree_rl_mjlab
+    # read the IMU's quaternion as it comes (no filter), observe the gravity vector in the pelvis frame and train with uniform
+    # +-0.05 on each of its components every step (+-0.2 rad/s on the gyro, as ``noise_gyro`` here) - and with no bias, no
+    # mounting angle, no drift and no delay on it. +-0.05 is ~1.65 deg rms per tick, eight times ``mocap_rpy_noise``; it is
+    # not what the sensor does (tick noise measured on the robot 0.003-0.008 deg) but it keeps a policy from acting on one
+    # sample of its tilt. Only in the episodes on the IMU (``imu_tilt_probability``), scaled down in a quiet world like
+    # every sensor noise. 0 = off: no draw.
+    imu_gravity_noise: float = 0.0
+    # Age of the joint state and the gyro in the frame, seconds: each episode draws one value from this range and its frames
+    # carry gyro / joint positions / joint velocities as they were that long before the tick (SimCfg.state_snapshots must be
+    # on; at most 0.015). Until 2026-12-11 every frame had the state of the tick's very end. In Gate3 the Runner's joint
+    # state is 4 ms old in most launches and 12 ms in some; the 12 ms launches return 6-13 fewer of ~110 balls with the
+    # same commands (returns go long), and Supergate with the state n ms old gives 622 / 613 / 601 / 585 of 726 human
+    # balls at 0 / 4 / 8 / 12 ms (ft172 199000, exact commands). The robot's age is not known. (0, 0) = off: no draw, no
+    # tape entry. The base pose keeps its own delay (``mocap_delay_ticks``); commands, clock and target are live.
+    state_age_s: tuple[float, float] = (0.0, 0.0)
     target_bias: float = 0.003
     target_noise: float = 0.003
     # The Planner's prediction of the strike is off. On the real sessions of 2026-11-21 (tools/real/commit_replay.py)
@@ -625,6 +800,26 @@ class TaskCfg:
     # ``direct_action``'s lead asks the command to go ahead). The plant's own best answer takes about 0.10 s.
     target_move_follow_s: float = 0.0
     target_move_follow_weights: tuple[float, ...] = (0.3, 0.1, 0.1, 1.0, 1.0, 0.3, 1.0, 0.5, 0.5, 0.5)
+    # Corrections that cross a stroke boundary (2026-12-09). The policy reads the stroke from where the ball is, and a
+    # training move stays on its stroke's side: a correction that carries the command over a lateral boundary (step
+    # forehand | stand forehand | step to the right | stand backhand | step backhand) is something no stroke has seen.
+    # Supergate, real Planner traces, ft172 199000 on the robot-like plant (general suite, scratch probe/trace_loss.py):
+    # the 100 strokes of 1200 whose first and last command lie on different sides of a boundary come back 71% with the
+    # stream against 89% told the last command from the start (exact 92%); 6 cm or closer to the split or to the
+    # step-right band without crossing 63-76% against 74-85%; all others 85% against 88%. ``target_move_cross`` > 0:
+    # a move may carry the target this far (m) beyond its stroke's lateral range; the stroke, its clip and its
+    # reference stay the ones that were started.
+    target_move_cross: float = 0.0
+    # The frames the actor already holds (2026-12-09). The actor is given ten frames and each carries the target as it was
+    # told at that tick: after a correction one frame says the new place and nine the old one, and the aim of the command
+    # turns over three to four ticks (tools/move_response.py rewrite=1: with the stored frames' target columns shifted by
+    # the move the racket takes up 0.61-0.66 of a move 0.16 s before the strike against 0.41-0.43, 0.45-0.49 against
+    # 0.23-0.25 at 0.12 s, with no training). The Runner can do that shift (tools/supergate/stream_history.py,
+    # ``SUPERGATE_STREAM_HISTORY=1``); a policy that is to be run that way is trained that way: with
+    # ``target_move_history`` the collection and the policy update shift the target columns (103..105) of every stored
+    # frame by the moves made since that frame was taken, so the history always reads as if the target had been where
+    # it is now. Without a move nothing changes. Needs the Runner-side shift at deployment to pay.
+    target_move_history: bool = False
     target_trace: str = ""
     target_trace_floor_s: float = 0.0
     target_trace_probability: float = 1.0
@@ -668,6 +863,25 @@ class TaskCfg:
     # smooth swing, and in HOLD the command has no reason to move at all.
     action_accel: float = -5.0
     hold_action_rate: float = -10.0
+    # The same in the HOLD over a longer horizon. ``hold_action_rate`` counts the change from one tick to the next, so a
+    # command swinging at 0.5 Hz costs it 1/250 of what the same swing at 8 Hz does. ft128 -> ft166 the commands of both
+    # arms, the waist pitch and the hip pitch in the hold after a stroke grew 2-5x at 0.25-0.75 Hz (robot 2026-12-06: right
+    # shoulder pitch 0.08 -> 0.42 deg rms, hip pitch 0.07 -> 0.57; the trunk sways with them), and ft169 (hold_action_rate
+    # -100) did not change it. Freezing the arms or the waist in the simulator leaves the rest swinging (tools/hold_probe.py
+    # freeze=): it is the whole balance loop hunting, not one joint.
+    # ``hold_action_slow`` (weight, <= 0; 0 = off): the squared size of what is left of the commanded targets after their
+    # running mean (time constant ``hold_action_slow_tau_s``) is taken out twice - a command at rest or creeping steadily
+    # to its place costs nothing, a swing at 0.5 Hz nearly its whole square. rad2, summed over the joints whose names
+    # hold one of ``hold_action_slow_joints`` (empty: every joint). Counted in the hold after a stroke once it is
+    # ``hold_action_slow_after_s`` old (not before the first ball), and with ``quiet_probability`` > 0 in the quiet
+    # worlds only, by 1 - their share of the noise: under the whole sensor noise the commands answer the noise and ft128
+    # reads like ft166. Without sensor noise, robot-like plant, 4 s and more into the hold (hold_probe.py dwell=20 cmd=1
+    # noise=0): ft128 3.2e-4 rad2 per tick (arms 1.0, waist 0.9, hips + knees 0.5, ankles 0.8), ft166 10.4e-4 (2.9 / 2.0
+    # / 2.6 / 2.9). The trainer carries the means (``Trainer.a_slow``, ``slow_action``).
+    hold_action_slow: float = 0.0
+    hold_action_slow_tau_s: float = 0.7
+    hold_action_slow_after_s: float = 1.0
+    hold_action_slow_joints: tuple[str, ...] = ()
     # Tighter posture terms (core/tracking.py): feet against the teacher, pelvis height.
     feet_position: float = 1.0
     feet_position_std: float = 0.06
@@ -887,6 +1101,94 @@ def flight_landing(p0, v, w, table_z=0.78, steps=36, dt=0.03, drag=0.12453915600
     return torch.where(landed[:, None], where, p[:, :2])
 
 
+class PushForce:
+    """The push forces of TaskCfg.push_force_rate: per robot what is left of its running push (ticks), its age, its
+    force at full size (N, world x / y) and how far over the torso's centre of mass it acts (m)."""
+
+    WRENCH = 5  # what the dynamics model is told: the force (3) and its moment (2) in the root frame
+
+    def __init__(self, n, device, cfg, dt):
+        self.cfg, self.dt = cfg, dt
+        self.left = torch.zeros(n, dtype=torch.long, device=device)
+        self.age = torch.zeros(n, dtype=torch.long, device=device)
+        self.force = torch.zeros(n, 2, device=device)
+        self.above = torch.zeros(n, device=device)
+        self.ticks = 0  # robot ticks under a force so far
+
+    def reset(self, ids):
+        self.left[ids] = 0
+
+    def step(self, eligible, rand=None):
+        """One tick. ``eligible`` (N,) bool: a push may start or go on (the reference is in a hold); ``rand`` (N, 5)
+        uniform [0, 1): does one start, how long, how large, where to, how high (drawn here when None). Returns the
+        force of this tick (N, 2; N, world x / y) and its height over the torso's centre of mass (N,)."""
+        cfg, dt = self.cfg, self.dt
+        n = len(self.left)
+        u = torch.rand(n, 5, device=self.left.device) if rand is None else rand
+        ramp = max(1, int(round(cfg.push_force_ramp_s / dt)))
+        self.left = torch.where(eligible, self.left, self.left.clamp(max=ramp))  # a push ends with the hold
+        start = eligible & (self.left == 0) & (u[:, 0] < cfg.push_force_rate * dt)
+        lo, hi = cfg.push_force_s
+        ticks = torch.round(lo * (hi / lo) ** u[:, 1] / dt).long().clamp(min=1)
+        top = torch.where(ticks * dt > cfg.push_force_long[0], min(cfg.push_force[1], max(cfg.push_force_long[1], cfg.push_force[0])), cfg.push_force[1])
+        size = cfg.push_force[0] + (top - cfg.push_force[0]) * u[:, 2]
+        angle = 2 * math.pi * u[:, 3]
+        self.left = torch.where(start, ticks, self.left)
+        self.age = torch.where(start, torch.zeros_like(self.age), self.age)
+        self.force = torch.where(start[:, None], torch.stack((size * torch.cos(angle), size * torch.sin(angle)), -1), self.force)
+        self.above = torch.where(start, cfg.push_force_above[0] + (cfg.push_force_above[1] - cfg.push_force_above[0]) * u[:, 4], self.above)
+        on = self.left > 0
+        scale = torch.minimum((self.age + 1).float(), self.left.float()).clamp(max=ramp) / ramp * on
+        self.age = self.age + on.long()
+        self.left = (self.left - 1).clamp(min=0)
+        self.ticks += int(on.sum())
+        return self.force * scale[:, None], self.above
+
+    @staticmethod
+    def wrench(s, force, above):
+        """What the dynamics model is told (N, 5): the force in the root frame over 50 N and its moment about the
+        torso's centre of mass (the height times the force's x / y there) over 10 Nm."""
+        R = quat_to_matrix(s[:, 3:7])
+        f = (R.transpose(-1, -2) @ torch.cat((force, torch.zeros_like(force[:, :1])), -1)[..., None])[..., 0]
+        return torch.cat((f / 50.0, above[:, None] * f[:, 0:2] / 10.0), -1)
+
+
+def stance_turn_step(yaw, left, eligible, cfg, dt, rand, draw):
+    """One tick of the stance turns (TaskCfg.stance_turn_rate). ``yaw`` (N,) heading of each robot, ``left`` (N,) what
+    is left of its turn (rad, signed; 0 = none), ``eligible`` (N,) bool: the reference is in the hold after a stroke.
+    ``rand`` and ``draw`` are uniform [0, 1) numbers per robot (does a turn start; how far). Returns (the turn of
+    this tick per robot, the new ``left``): a turn ends with the hold, a new one starts at ``stance_turn_rate`` per
+    second towards a heading inside +-``stance_turn_limit``, and runs at ``stance_turn_speed``."""
+    left = torch.where(eligible, left, torch.zeros_like(left))
+    start = eligible & (left == 0) & (rand < cfg.stance_turn_rate * dt)
+    goal = (yaw + (2 * draw - 1) * cfg.stance_turn).clamp(-cfg.stance_turn_limit, cfg.stance_turn_limit)
+    left = torch.where(start, goal - yaw, left)
+    step = left.clamp(-cfg.stance_turn_speed * dt, cfg.stance_turn_speed * dt)
+    return step, left - step
+
+
+def stance_turn_return_step(yaw, left, total, phase, eligible, remain, cfg, dt, rand, draw):
+    """One tick of the stance turns that are undone inside the hold (TaskCfg.stance_turn_return). Per robot: ``yaw``
+    heading, ``left`` what is left of the running leg (rad, signed), ``total`` the turn made so far in this hold,
+    ``phase`` 0 = no turn yet / 1 = turned out (or on the way) / 2 = on the way back or back, ``eligible`` the
+    reference is in the hold after a stroke, ``remain`` seconds until that hold ends; ``rand`` / ``draw`` uniform
+    [0, 1) (does a turn start; how far). Returns (the turn of this tick, left, total, phase)."""
+    speed = cfg.stance_turn_speed
+    zero = torch.zeros_like(left)
+    left, total = torch.where(eligible, left, zero), torch.where(eligible, total, zero)
+    phase = torch.where(eligible, phase, torch.zeros_like(phase))
+    room = ((remain - cfg.stance_turn_stay_s) * 0.5 * speed).clamp(min=0.0)  # the largest turn there is time to make and undo
+    start = eligible & (phase == 0) & (rand < cfg.stance_turn_rate * dt) & (room > 0.02)
+    goal = (yaw + (2 * draw - 1) * cfg.stance_turn).clamp(-cfg.stance_turn_limit, cfg.stance_turn_limit)
+    left = torch.where(start, torch.maximum(torch.minimum(goal - yaw, room), -room), left)
+    phase = torch.where(start, torch.ones_like(phase), phase)
+    back = eligible & (phase == 1) & (remain <= (total + left).abs() / speed + 2 * dt)
+    left = torch.where(back, -total, left)
+    phase = torch.where(back, torch.full_like(phase, 2), phase)
+    step = left.clamp(-speed * dt, speed * dt)
+    return step, left - step, total + step, phase
+
+
 def _envelope(t, T):
     """Cubic Hermite bump of the arm adapter: value/slope weights of (delta_q, delta_dq)."""
     pre = t < 0
@@ -928,6 +1230,9 @@ class FourStrokeTask:
         # --- action contract -------------------------------------------------------------
         self.default_q = torch.tensor(a3.DEFAULT_Q, **f32)
         self.scale = torch.tensor(a3.ACTION_SCALE, **f32)
+        # rad of commanded target per unit of action, on the joints ``hold_action_slow`` counts (0 elsewhere)
+        self.slow_scale = self.scale * torch.tensor(
+            [float(not cfg.hold_action_slow_joints or any(k in n for k in cfg.hold_action_slow_joints)) for n in a3.JOINTS], **f32)
         self.soft_lo, self.soft_hi = torch.tensor(a3.QDES_LO, **f32), torch.tensor(a3.QDES_HI, **f32)
         # motor torque limits and hard joint ranges, deploy joint order (TaskCfg.torque_limit, range_keepout)
         self.effort = torch.tensor([float(sim.model.actuator(n + "_pd").forcerange[1]) for n in a3.JOINTS], **f32)
@@ -1181,6 +1486,12 @@ class FourStrokeTask:
             # rows kept without a strike pose (``pose_free``, jam_bank.py): asked like ``extra_free`` questions
             free = np.concatenate([f["pose_free"] if "pose_free" in f.files else np.zeros(len(f["family"]), bool) for f in files])[rows]
             self.q_free = torch.cat((self.q_free, torch.tensor(free, device=dev)))
+            if cfg.extra_step_root_velocity and self.extra_posed and self.extra_steps:  # see TaskCfg.extra_step_root_velocity
+                if cfg.extra_step_early[1] > 0:
+                    raise ValueError("extra_step_root_velocity is for steps that are still moving at the strike: not with extra_step_early")
+                self.extra_root_fit = FourStrokeTask._root_velocity_fit(
+                    self, torch.tensor(x["family"][rows].astype(np.int64), device=dev), torch.tensor(cross, device=dev), torch.tensor(far, **f32))
+                print("extra_step_root_velocity: " + ", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in self.extra_root_fit.items()), flush=True)
             if cfg.extra_balance > 0:  # rows of the extra bank sorted by (stroke, speed bin, height bin)
                 fam = torch.tensor(x["family"][rows].astype(np.int64), device=dev)
                 speed = torch.bucketize(torch.tensor(np.linalg.norm(x["incoming_velocity"][rows], axis=1), **f32),
@@ -1206,6 +1517,7 @@ class FourStrokeTask:
         self.side_lock = torch.full((N,), -1, dtype=torch.long, device=dev)  # 0 forehand / 1 backhand episode, -1 mixed
         self.delay = z(N, dtype=torch.bool)
         self.arm_delay = z(N, dtype=torch.bool)  # this episode's arm commands act a tick late (arm_delay_probability)
+        self.noise_scale = torch.ones(N, device=dev)  # this episode's share of the sensor noise (quiet_probability)
         self.arm_joints = torch.tensor([any(k in n for k in ("shoulder", "elbow", "wrist")) for n in a3.JOINTS], device=dev)
         self.short = z(N, dtype=torch.bool)  # the current question was announced late
         self.rush = z(N, dtype=torch.bool)  # ... less than the shortest preparation of any clip ahead
@@ -1214,14 +1526,33 @@ class FourStrokeTask:
         self.mocap_pose = z(N, 7)  # the base pose held during it
         self.mocap_pose[:, 3] = 1.0
         self.mocap_lag = z(N, dtype=torch.long)  # ticks by which this episode's mocap pose is late (mocap_delay_ticks)
+        self.state_age = z(N)  # s by which this episode's gyro / joint state in the frame is old (state_age_s)
         self.mocap_ring = z(N, max(cfg.mocap_delay_ticks) + 1, 7)  # the last base poses, newest last
         self.mocap_ring[:, :, 3] = 1.0
+        self.imu_tilt = z(N, dtype=torch.bool)  # this episode's roll / pitch come from the pelvis IMU (imu_tilt_probability)
+        self.imu_drift = z(N, 3)  # the IMU's slow roll / pitch error of this tick, rad (imu_tilt_drift; yaw stays 0)
         self.direct = z(N, dtype=torch.bool)  # the current question's reference is a direct stroke (extra bank)
         self.cross = z(N, dtype=torch.bool)  # ... a step struck from the other side's step clip (TaskCfg.jam_bounds)
         self.far = z(N)  # ... its weight towards the turned step clip (TaskCfg.far_clip)
         self._row_free = bool(self.q_free.any())
         self.free = z(N, dtype=torch.bool)  # ... asked without a pose (``extra_free``)
         self.notice = torch.ones(N, **f32)  # ... announced this long before its strike
+        # TaskCfg.prepare_probability: ticks left of the prepare phase before the clock runs, whether a stroke follows it,
+        # the side it shows (0 forehand, 1 backhand) and how far the reference is into that side's ready pose
+        self.prep, self.prep_fake = z(N, dtype=torch.long), z(N, dtype=torch.bool)
+        self.prep_side, self.prep_level = z(N, dtype=torch.long), z(N)
+        self._prepare = bool(cfg.prepare_probability > 0 and self.extra is not None and self.extra_posed)
+        if self._prepare:
+            share, back = cfg.prepare_pose
+            fam = self.q_family[self.extra]
+            usable = ~self.q_cross[self.extra] & ~self.q_free[self.extra]
+            mid = lambda v, m: v[m].median(0).values  # noqa: E731
+            sides = [(fam == side) & usable for side in (0, 1)]  # the stand strokes of each side
+            self.prep_q = torch.stack([share * mid(self.extra_q, m) - back * mid(self.extra_dq, m) for m in sides])
+            self.prep_load = torch.stack([share * (mid(self.extra_load, m) - self.hold_load) for m in sides])
+            self.prep_pos = torch.stack([mid(self.q_pos[self.extra], m) for m in sides])
+            self.prep_vel = torch.stack([mid(self.q_vel[self.extra], m) for m in sides])
+        self._ready_share = z(N, NJ)  # share of the ready offset in the reference of this tick (for the gravity load)
         self._hold_joints = self.hold_ref[13:13 + NJ].clone()
         self.entry = torch.full((N,), -1, dtype=torch.long, device=dev)  # ticks into the entry handoff; -1 = none
         a, b, c = cfg.side_bounds  # lateral range per family: stand fh, stand bh, step fh, step bh
@@ -1231,7 +1562,7 @@ class FourStrokeTask:
             self._side_lo[1] = cfg.jam_bounds[1] + 0.002
         kp_s, kd_s = stand_gains()
         self.stand_kp, self.stand_kd = torch.tensor(kp_s, **f32), torch.tensor(kd_s, **f32)
-        self.policy_kp, self.policy_kd = torch.tensor(a3.KP, **f32), torch.tensor(a3.KD, **f32)
+        self.policy_kp, self.policy_kd = torch.tensor(a3.KP, **f32), torch.tensor(getattr(sim, "message_kd", a3.KD), **f32)
         self.action_lead = cfg.direct_action_lead_s + (
             (self.policy_kd / self.policy_kp)[self.stroke_joints] if cfg.direct_action_joint_lag else 0.0)
         half = 0.5 * (math.log(sim.cfg.pd_scale[1]) - math.log(sim.cfg.pd_scale[0]))
@@ -1248,6 +1579,7 @@ class FourStrokeTask:
         self.mv_since = torch.full((N,), 10 ** 6, dtype=torch.long, device=dev)  # ticks since this stroke's target moved
         self.mv_shift = z(N, NJ)  # the reference strike pose's answer to that move (TaskCfg.target_move_follow_s)
         self.mv_done = z(N, 3)  # the move this stroke's target has made (taken back when the next question is drawn)
+        self.mv_cum = z(N, 3)  # every move this environment's targets have made, never taken back (TaskCfg.target_move_history)
         self._target_error = torch.tensor(cfg.target_error, **f32)
         self._trace = None
         if cfg.target_trace:
@@ -1268,6 +1600,7 @@ class FourStrokeTask:
         # Device constants: nothing may be copied from the host inside a captured update.
         self._mocap_noise = torch.tensor(cfg.mocap_noise, **f32)
         self._mocap_rpy_noise = torch.tensor(cfg.mocap_rpy_noise, **f32)
+        self._imu_drift_sd = torch.tensor(tuple(cfg.imu_tilt_drift), **f32)
         # --- metrics ----------------------------------------------------------------------
         self._m = dict(strikes=z(4), pos=z(4), comp=z(4), vb=z(4), pos_err=z(4), vel_err=z(4), normal_err=z(4),
                        short_strikes=z(4), short_comp=z(4), rush_strikes=z(4), rush_comp=z(4), table=z(4),
@@ -1284,7 +1617,7 @@ class FourStrokeTask:
                                           + cfg.heading + cfg.feet_heading
                                           + cfg.direct_arm + cfg.direct_face + cfg.direct_drive + cfg.direct_action
                                           + cfg.left_arm + cfg.feet_slip + cfg.stance_command + cfg.waist_rest
-                                          + cfg.direct_waist_roll + cfg.racket_blade + cfg.hold_still)
+                                          + cfg.direct_waist_roll + cfg.racket_blade + cfg.hold_still + cfg.hold_upright)
 
     # ------------------------------------------------------------------ random helpers
     def _rand(self, *shape):
@@ -1425,7 +1758,7 @@ class FourStrokeTask:
             d = self._randn(n, 2).clamp(-2.0, 2.0) * torch.tensor(cfg.target_move_std, device=self.device)
             if cfg.side_consistent:  # the moved target stays on its stroke's side
                 y = self.q_pos[row, 1] + self.jit_pos[ids, 1]
-                d[:, 0] = (y + d[:, 0]).clamp(lo, hi) - y
+                d[:, 0] = (y + d[:, 0]).clamp(lo - cfg.target_move_cross, hi + cfg.target_move_cross) - y
             self.mv_at[ids] = torch.where(on, STRIKE_FRAME - at.long(), torch.full_like(self.k[ids], -1))
             self.mv_delta[ids] = 0.0
             self.mv_delta[ids, 1:] = d
@@ -1434,6 +1767,16 @@ class FourStrokeTask:
         self._stroke_table[ids] = 0.0
         self.k[ids] = STRIKE_FRAME - torch.round(lead / self.dt).long()
         self.wait[ids] = -1
+        if getattr(self, "_prepare", False):  # drawn only when enabled
+            lo, hi = cfg.prepare_s
+            ticks = torch.round((lo + self._rand(n) * (hi - lo)) / self.dt).long()
+            on = extra & (self._rand(n) < cfg.prepare_probability)
+            wrong = self._rand(n) < cfg.prepare_wrong
+            side = torch.where(wrong, 1 - family % 2, family % 2)
+            # a ready pose still fading (after a prepare without a stroke) keeps its side: the reference does not jump
+            self.prep_side[ids] = torch.where(self.prep_level[ids] > 0, self.prep_side[ids], side)
+            self.prep[ids] = torch.where(on, ticks, torch.zeros_like(ticks))
+            self.prep_fake[ids] = False
         self.target_bias[ids] = self._randn(n, 3) * cfg.target_bias
         if self._trace is not None:  # drawn only when enabled
             self.trace_row[ids] = (self._rand(n) * len(self._trace)).long().clamp(max=len(self._trace) - 1)
@@ -1466,13 +1809,15 @@ class FourStrokeTask:
         cfg = self.cfg
         held = self.hold > 0
         self.hold = (self.hold - 1).clamp(min=0)
-        self.k = self.k + (~held).long()
+        prepping = ~held & (self.prep > 0)  # the clock stands while a side is prepared (TaskCfg.prepare_probability)
+        self.prep = torch.where(prepping, self.prep - 1, self.prep)
+        self.k = self.k + (~held & ~prepping).long()
         self.ep_step += 1
         self.since_stand += 1
         self.entry = torch.where(self.entry >= 0, self.entry + 1, self.entry)
         self.entry = torch.where(self.entry.float() * self.dt >= cfg.entry_handoff_s, torch.full_like(self.entry, -1), self.entry)
         # From +0.5 s after the strike the next ball is scheduled once.
-        schedule = (self.k >= NEXT_BALL_FRAME) & (self.wait < 0) & ~held
+        schedule = (self.k >= NEXT_BALL_FRAME) & (self.wait < 0) & ~held & ~prepping
         n = int(self.N)
         arrival = self._randint(*cfg.next_ball_steps, n)
         arrival = torch.where(self._rand(n) < cfg.immediate_probability, torch.zeros_like(arrival), arrival)
@@ -1482,9 +1827,26 @@ class FourStrokeTask:
         self.wait = torch.where(self.wait > 0, self.wait - 1, self.wait)
         self.k = self.k.clamp(max=LAST_FRAME)
         ids = arrived.nonzero().flatten()
+        if len(ids) and self._prepare and cfg.prepare_false > 0:  # drawn only when enabled: a prepare that no stroke follows
+            # from the hold only: the reference of a recovery under way would have nowhere to go back to
+            fake = (self._rand(len(ids)) < cfg.prepare_probability * cfg.prepare_false) & (self.k[ids] >= LAST_FRAME)
+            lo, hi = cfg.prepare_s
+            ticks = torch.round((lo + self._rand(len(ids)) * (hi - lo)) / self.dt).long().clamp(min=1)
+            side = (self._rand(len(ids)) < 0.5).long()
+            none = ids[fake]
+            self.prep[none], self.prep_fake[none], self.wait[none] = ticks[fake], True, -1  # the next ball is scheduled after it
+            self.prep_side[none] = torch.where(self.prep_level[none] > 0, self.prep_side[none], side[fake])
+            ids = ids[~fake]
         if len(ids):
             self._new_question(ids)
         holding = (self.hold > 0) | (self.k >= LAST_FRAME)
+        if self._prepare:  # the ready pose comes in while a side is prepared, goes out in a hold, stays through the approach
+            prepping = (self.hold == 0) & (self.prep > 0)
+            step = self.dt / cfg.prepare_blend_s
+            level = torch.where(prepping, self.prep_level + step, torch.where(holding, self.prep_level - step, self.prep_level))
+            struck = ~prepping & ~holding & (self.k >= STRIKE_FRAME)
+            self.prep_level = torch.where(struck, torch.zeros_like(level), level.clamp(0.0, 1.0))
+            holding = holding & ~prepping & (self.prep_level <= 0)
         self.hold_age = torch.where(holding, self.hold_age + 1, torch.zeros_like(self.hold_age))
         if cfg.retime_probability > 0:  # the strike moves: the clock jumps, the reference's phase does not (_reference)
             move = (self.k == self.rt_at) & ~held & (self.rt_at >= 0)
@@ -1496,6 +1858,7 @@ class FourStrokeTask:
             move = (self.k == self.mv_at) & ~held & (self.mv_at >= 0)
             self.jit_pos = self.jit_pos + torch.where(move[:, None], self.mv_delta, torch.zeros_like(self.mv_delta))
             self.mv_done = self.mv_done + torch.where(move[:, None], self.mv_delta, torch.zeros_like(self.mv_delta))
+            self.mv_cum = self.mv_cum + torch.where(move[:, None], self.mv_delta, torch.zeros_like(self.mv_delta))
             self.mv_at = torch.where(move, torch.full_like(self.mv_at, -1), self.mv_at)
             self.mv_since = torch.where(move, torch.zeros_like(self.mv_since), (self.mv_since + 1).clamp_max(10 ** 6))
             if cfg.target_move_follow_s > 0 and self.extra is not None:  # the reference follows (direct strokes with a pose)
@@ -1507,6 +1870,10 @@ class FourStrokeTask:
             self.target_z = keep * self.target_z + math.sqrt(1 - keep * keep) * self._randn(n, 3)
         if cfg.mocap_delay_ticks[1] > 0:
             self.mocap_ring = torch.cat((self.mocap_ring[:, 1:], self.sim.state()[:, None, :7]), 1)
+        if cfg.imu_tilt_probability > 0 and max(cfg.imu_tilt_drift) > 0:  # drawn only when enabled
+            keep = math.exp(-self.dt / cfg.imu_tilt_drift_s)
+            walk = keep * self.imu_drift[:, :2] + math.sqrt(1 - keep * keep) * self._randn(n, 2) * self._imu_drift_sd
+            self.imu_drift = torch.cat((walk, torch.zeros_like(walk[:, :1])), -1)
         if cfg.mocap_dropout_rate > 0:  # drawn only when enabled
             a, b = cfg.mocap_dropout_s
             start = (self.mocap_out == 0) & (self._rand(n) < cfg.mocap_dropout_rate * self.dt)
@@ -1523,7 +1890,10 @@ class FourStrokeTask:
         if self.extra is not None and self.extra_steps:  # a direct step: the clip's preparation fits the notice
             step = self.direct & (f >= 2)
             T = torch.where(step, self.notice.clamp_min(self.dt), T)
-            L = torch.where(step, torch.maximum(T, torch.full_like(T, self.cfg.extra_step_lead_s)), L)
+            lead = torch.full_like(T, self.cfg.extra_step_lead_s)
+            if self.cfg.jam_step_lead_s > 0 and getattr(self, "cross", None) is not None and getattr(self, "_jam_legs", None) is not None:
+                lead = torch.where(self.cross, torch.full_like(T, self.cfg.jam_step_lead_s), lead)
+            L = torch.where(step, torch.maximum(T, lead), L)
         true = (STRIKE_FRAME - k).float() * self.dt  # the clock: time to the strike
         r, pace = true, None  # the reference's phase, and how fast it runs against the clock
         if self.cfg.retime_probability > 0:  # the strike moved during this stroke: the phase closes the gap smoothly
@@ -1532,11 +1902,23 @@ class FourStrokeTask:
             x = ((true - settle) / span).clamp(0.0, 1.0)
             r = true - self.rt_amp * x * x * (3 - 2 * x)
             pace = 1 - self.rt_amp * 6 * x * (1 - x) / span
-        u = (r / T).clamp(0.0, 1.0)
+        rs, Ts, Ls, planted = r, T, L, None  # the clip's phase: a step announced early runs ahead of the stroke (extra_step_early)
+        if step is not None and self.cfg.extra_step_early[1] > 0:
+            lo, most = self.cfg.extra_step_early
+            ahead = torch.where(step, (self.notice - lo).clamp(0.0, most), torch.zeros_like(T))
+            Ts = (T - ahead).clamp_min(self.dt)
+            Ls = torch.where(step, torch.maximum(Ts, lead), L)
+            rs = r - ahead
+            planted = (r > 0) & (rs <= 0)  # the step is done: the clip's strike frame until the strike
+        u = (rs / Ts).clamp(0.0, 1.0)
         smooth = u * u * (3 - 2 * u)
-        src = r + (L - T) * smooth
+        src = rs + (Ls - Ts) * smooth
+        if planted is not None:
+            src = torch.where(planted, torch.zeros_like(src), src)
         pre_frame = torch.round(STRIKE_FRAME - src / self.dt).long().clamp(min=0)
-        rate = torch.where(r > 0, 1 + (L - T) / T * 6 * u * (1 - u), torch.ones_like(r))
+        rate = torch.where(rs > 0, 1 + (Ls - Ts) / Ts * 6 * u * (1 - u), torch.ones_like(r))
+        if planted is not None:
+            rate = torch.where(planted, torch.zeros_like(rate), rate)
         frame = torch.where(r > 0, pre_frame, k)
         startup = self.hold > 0
         in_hold = startup | (k >= LAST_FRAME)
@@ -1597,6 +1979,20 @@ class FourStrokeTask:
             ref[:, 7:13] *= pace[:, None]
             ref[:, 13 + NJ:] *= pace[:, None]
         ref = torch.where(in_hold[:, None], self.hold_ref[None], ref)
+        if getattr(self, "_prepare", False):  # a side is prepared, or its ready pose goes back to HOLD
+            prepping = ~startup & (self.prep > 0)
+            lvl = self.prep_level
+            ready = prepping | (~startup & (k >= LAST_FRAME) & (lvl > 0))
+            offset = self.prep_q[self.prep_side]
+            pose = self.hold_ref[None].repeat(len(lvl), 1)
+            pose[:, 13:13 + NJ] += (lvl * lvl * (3 - 2 * lvl))[:, None] * offset
+            going = torch.where(prepping & (lvl < 1), 1.0, torch.where(prepping, 0.0, -1.0))
+            pose[:, 13 + NJ:] = (going * 6 * lvl * (1 - lvl) / self.cfg.prepare_blend_s)[:, None] * offset
+            ref = torch.where(ready[:, None], pose, ref)
+            in_hold = in_hold & ~ready
+            tts = torch.where(prepping, torch.full_like(tts, PREP_TTS), tts)
+            share = (lvl * lvl * (3 - 2 * lvl))[:, None].expand(-1, NJ)
+            self._ready_share = torch.where(ready[:, None], share, self._ready_share if self.extra is not None else torch.zeros_like(share))
         return ref, tts, in_hold, startup
 
     def _far_blend(self, ref, frame, weight):
@@ -1611,6 +2007,57 @@ class FourStrokeTask:
         out = a + t * (self.clip[self._far_legs + i, frame] - a)
         out[:, 3:7] = out[:, 3:7] / out[:, 3:7].norm(dim=-1, keepdim=True)
         return torch.where((weight > 0)[:, None], out, ref)
+
+    def _root_velocity_fit(self, family, cross, far):
+        """TaskCfg.extra_step_root_velocity: ``extra_dq`` of the step rows (``family`` >= 2; per pose-table row with ``cross``
+        and ``far`` as the questions carry them) re-solved in place, so that with the pelvis moving as their step clip's
+        does at the strike frame the racket's velocity and its face's turning rate are what the bank's rates give with
+        the pelvis at rest. Least travel under ``TaskCfg.target_move_follow_weights`` from the racket's numeric Jacobian
+        over waist and right arm at the reference's strike state (as ``_move_shift``). Returns what it did (a dict)."""
+        cfg, joints = self.cfg, self.stroke_joints
+        dev, dt = self.extra_dq.device, self.extra_dq.dtype
+        weights = torch.tensor(cfg.target_move_follow_weights, device=dev, dtype=dt)
+        m, eps, face = len(joints), 1e-3, 0.3  # a radian of face turn weighs as 0.3 m
+        damp = 1e-4 * torch.eye(6, device=dev, dtype=dt)  # the face rows have rank two
+        todo = torch.nonzero(family >= 2).flatten()
+        before, after, size = [], [], []
+        for part in todo.split(2048):
+            n, f = len(part), family[part]
+            legs = torch.where(cross[part], 5 - f if self._jam_legs is None else torch.full_like(f, self._jam_legs), f)
+            clip = self.clip[legs, STRIKE_FRAME]
+            if self._far_legs is not None:
+                clip = FourStrokeTask._far_blend(self, clip, torch.full_like(f, STRIKE_FRAME), far[part] * (f == 3))
+            pose = self.hold_ref[None].repeat(n, 1)
+            pose[:, 13:13 + NJ] += self.extra_q[part]
+            base = torch.where(self._stroke_cols[None], pose, clip)
+            base[:, 13 + NJ:] = 0.0
+            carried = base.clone()  # the pelvis moving, every joint still: what the step alone gives the racket
+            base[:, 7:13] = 0.0
+            states = base[None].repeat(m + 1, 1, 1)
+            for c, j in enumerate(joints.tolist()):
+                states[c + 1, :, 13 + j] += eps
+            sign = torch.where(f % 2 == 0, 1.0, -1.0).to(dt)
+            with torch.no_grad():
+                pos, _, normal = self.racket(self.kin(states.flatten(0, 1)), sign.repeat(m + 1))
+                bodies = self.kin(carried)
+                _, v_root, n0 = self.racket(bodies, sign)
+                turn = torch.cross(bodies[2][:, self.wrist], n0, dim=-1)
+            pos, normal = pos.view(m + 1, n, 3), normal.view(m + 1, n, 3)
+            J = torch.cat((pos[1:] - pos[:1], face * (normal[1:] - normal[:1])), -1).permute(1, 2, 0) / eps  # (n, 6, joints)
+            JW = J * weights
+            want = -torch.cat((v_root, face * turn), -1)
+            d = (JW.transpose(1, 2) @ torch.linalg.solve(J @ JW.transpose(1, 2) + damp, want[:, :, None]))[..., 0]
+            d = d.clamp(-3.0, 3.0)
+            self.extra_dq[part[:, None], joints[None]] += d
+            left = (J @ d[:, :, None])[..., 0] - want
+            before.append(v_root.norm(dim=-1))
+            after.append(left[:, :3].norm(dim=-1))
+            size.append(d.abs().max(dim=-1).values)
+        if not before:
+            return dict(rows=0)
+        before, after, size = torch.cat(before), torch.cat(after), torch.cat(size)
+        return dict(rows=len(todo), racket_velocity_from_the_step_mps=float(before.median()), left_mps=float(after.median()),
+                    left_max_mps=float(after.max()), largest_joint_rate_change_median=float(size.median()), largest_joint_rate_change_max=float(size.max()))
 
     def _move_shift(self, ids):
         """Joint offsets (n, NJ) that carry the racket of the strike pose of worlds ``ids`` by their target's move
@@ -1651,7 +2098,10 @@ class FourStrokeTask:
             return torch.zeros(self.N, len(joints), device=self.device)
         i = self._extra_row(self.row)
         hold = self.hold_load[joints]
-        return (hold + self._blend[:, joints] * (self.extra_load[i][:, joints] - hold)) * self.direct[:, None].float()
+        load = hold + self._blend[:, joints] * (self.extra_load[i][:, joints] - hold)
+        if getattr(self, "_prepare", False):  # the ready pose's share of its side's load
+            load = load + self._ready_share[:, joints] * self.prep_load[self.prep_side][:, joints]
+        return load * self.direct[:, None].float()
 
     def _extra_row(self, row):
         """Index of bank row ``row`` in the extra bank's pose tables (row 0 for a bank without poses)."""
@@ -1669,7 +2119,10 @@ class FourStrokeTask:
         if self.extra is None or cfg.extra_front_load <= 0:
             return w
         i = self._extra_row(self.row)
-        on = (self.direct & (tts > 0) & ~in_hold.bool())[:, None].float()
+        on = (self.direct & (tts > 0) & ~in_hold.bool())
+        if getattr(self, "_prepare", False):  # the way to the ready pose is no urgent stroke
+            on = on & ~((self.hold == 0) & (self.prep > 0))
+        on = on[:, None].float()
         relief = (1 - cfg.extra_front_smooth) * (self.extra_front[i] / cfg.extra_front_load).clamp(0.0, 1.0)
         urgent = self._urgency()
         if urgent is not None:
@@ -1815,6 +2268,12 @@ class FourStrokeTask:
             q, rate = q + a * w * shift, rate + (da * w + a * dw) * shift
         if straight is not None:
             q, rate = q + straight[0], rate + straight[1]
+        lvl = getattr(self, "prep_level", None)
+        if getattr(self, "_prepare", False) and lvl is not None and len(lvl) == len(row):  # from the ready pose (TaskCfg.prepare_probability)
+            offset = (lvl * lvl * (3 - 2 * lvl))[:, None] * self.prep_q[self.prep_side]
+            keep = torch.where(pre, 1 - a, torch.zeros_like(a))  # it fades as the strike pose comes in
+            q, rate = q + keep * offset, rate - torch.where(pre, da, torch.zeros_like(da)) * offset
+            self._ready_share = keep * (lvl * lvl * (3 - 2 * lvl))[:, None]
         if getattr(self, "direct_window", None) is not None:
             from .stroke_window import basis
             bank_row, phase, fitted = self._direct_window_rows(i)
@@ -1844,6 +2303,20 @@ class FourStrokeTask:
         rows = torch.arange(int(self.N), device=self.mocap_ring.device)
         return dict(mocap_late=self.mocap_ring[rows, newest - self.mocap_lag], mocap_lag=self.mocap_lag.float())
 
+    def _state_late(self):
+        """Gyro and joint state of this tick as the frame gets them (TaskCfg.state_age_s), for the tape; nothing when off."""
+        if self.cfg.state_age_s[1] <= 0:
+            return {}
+        return dict(state_late=self.sim.state_aged(self.state_age), state_age=self.state_age)
+
+    def state_between(self, s_prev, s, age):
+        """``state_late`` for an imagined step: gyro and joint state ``age`` (B,) seconds before state ``s``, linear between
+        ``s`` and the state one tick earlier (the learner's model has no physics steps inside a tick; the simulator's own
+        ``state_aged`` interpolates between them)."""
+        f = (age / self.dt).clamp(0.0, 1.0)[:, None]
+        pick = lambda x: torch.cat((x[:, 10:13], x[:, 13:]), -1)  # noqa: E731
+        return (1 - f) * pick(s) + f * pick(s_prev)
+
     def tape(self):
         """Exogenous record of the current tick (cached until the clock advances)."""
         if self._tape is None:
@@ -1860,6 +2333,13 @@ class FourStrokeTask:
                 size = 0.1 + 0.9 * tts.clamp(0.0, 0.45) / 0.35
                 white = self.cfg.target_stream_white * self._randn(int(self.N), 3) if self.cfg.target_stream_white > 0 else 0.0
                 err = (self.target_z + white) * self._target_error * size[:, None] * live
+            obs_tpos = torch.where(idle, self._idle_pos[None], tpos + self.target_bias + err * self._yz)
+            obs_tts, obs_tvel = tts + err[:, 0], torch.where(idle, self._idle_vel[None], tvel)
+            if getattr(self, "_prepare", False):  # a side is prepared: its median target, the clock standing
+                prepping = ~startup & (self.prep > 0)
+                obs_tpos = torch.where(prepping[:, None], self.prep_pos[self.prep_side], obs_tpos)
+                obs_tvel = torch.where(prepping[:, None], self.prep_vel[self.prep_side], obs_tvel)
+                obs_tts = torch.where(prepping, torch.full_like(obs_tts, PREP_TTS), obs_tts)
             self._tape = dict(
                 ref=ref, tts=tts, in_hold=in_hold.float(), idle=startup.float(),
                 tpos=tpos, tvel=tvel, vin=self.q_vin[row], spin=self.q_spin[row],
@@ -1869,12 +2349,14 @@ class FourStrokeTask:
                 sign=torch.where(self.family % 2 == 0, 1.0, -1.0),
                 family=self.family.float(),
                 # what the actor is told: the idle packet before the first ball, else the biased target
-                obs_tpos=torch.where(idle, self._idle_pos[None], tpos + self.target_bias + err * self._yz),
-                obs_tts=tts + err[:, 0],
-                obs_tvel=torch.where(idle, self._idle_vel[None], tvel),
+                obs_tpos=obs_tpos, obs_tts=obs_tts, obs_tvel=obs_tvel,
                 mocap_bias=self.mocap_bias, mocap_rpy=self.mocap_rpy, q0=self.q0,
                 mocap_hold=(self.mocap_out > 0).float(), mocap_pose=self.mocap_pose,
+                **(dict(noise_scale=self.noise_scale) if self.cfg.quiet_probability > 0 else {}),
+                **(dict(mv_cum=self.mv_cum) if self.cfg.target_move_history and self.cfg.target_move_probability > 0 else {}),
                 **self._mocap_late(),
+                **self._state_late(),
+                **(dict(imu_tilt=self.imu_tilt.float(), imu_drift=self.imu_drift) if self.cfg.imu_tilt_probability > 0 else {}),
                 load=self._load(),
                 smooth=self._smooth(tts, in_hold),
                 # a stroke without a pose, from its announcement to shortly after the strike
@@ -1910,11 +2392,17 @@ class FourStrokeTask:
         span = (120 - k0).clamp(min=1)
         self.k[ids] = torch.where(mid, k0 + (self._rand(n) * span).long(), k0)
         self.hold[ids] = hold
+        if self._prepare:  # no prepare phase before a start inside the stroke
+            self.prep[ids] = torch.where(mid, torch.zeros_like(k0), self.prep[ids])
+            self.prep_level[ids], self.prep_fake[ids] = 0.0, False
         self.ep_step[ids] = self._randint(0, cfg.episode_steps - 1, n) if initial else 0
         odd = ids % 2 == 1
         self.delay[ids] = odd & (self._rand(n) < cfg.delay_probability)
         if cfg.arm_delay_probability > 0:  # drawn only when enabled: the other draws of older recipes stay what they were
             self.arm_delay[ids] = self._rand(n) < cfg.arm_delay_probability
+        if cfg.quiet_probability > 0:  # drawn only when enabled, as above
+            quiet = self._rand(n) < cfg.quiet_probability
+            self.noise_scale[ids] = torch.where(quiet, self._rand(n) * cfg.quiet_noise, torch.ones(n, device=dev))
         self.mocap_bias[ids] = self._randn(n, 3) * torch.tensor(cfg.mocap_bias, device=dev)
         self.mocap_rpy[ids] = self._randn(n, 3) * torch.tensor(cfg.mocap_rpy_bias, device=dev)
         self._tape = None
@@ -1947,6 +2435,12 @@ class FourStrokeTask:
             lo, hi = cfg.mocap_delay_ticks
             self.mocap_lag[ids] = self._randint(lo, hi, n)
             self.mocap_ring[ids] = start[:, None, :7]
+        if cfg.state_age_s[1] > 0:  # drawn only when enabled
+            lo, hi = cfg.state_age_s
+            self.state_age[ids] = lo + self._rand(n) * (hi - lo)
+        if cfg.imu_tilt_probability > 0:  # drawn only when enabled; the wander starts anywhere in its own spread
+            self.imu_tilt[ids] = self._rand(n) < cfg.imu_tilt_probability
+            self.imu_drift[ids] = torch.cat((self._randn(n, 2) * self._imu_drift_sd, torch.zeros(n, 1, device=dev)), -1)
         self.sim.set_state(ids, start)
 
     # ------------------------------------------------------------------ action contract
@@ -1986,10 +2480,18 @@ class FourStrokeTask:
         return torch.where(h > 0, q_model, q_exec), q_pd, kp_pd, kd_pd
 
     # ------------------------------------------------------------------ observation
-    def frame(self, s, a_prev, tape, noise=True):
-        """The deployed 110-D ``hitter_pure`` frame for state ``s``."""
+    def frame(self, s, a_prev, tape, noise=True, clean_twin=False):
+        """The deployed 110-D ``hitter_pure`` frame for state ``s``. ``clean_twin``: also the same frame (the same noise
+        draws) as a mocap without this episode's attitude bias ``mocap_rpy`` would give it - what the teacher of
+        ``tools/distill_tilt.py`` is shown."""
         cfg = self.cfg
         p, quat, w, q, qd = s[:, 0:3], s[:, 3:7], s[:, 10:13], s[:, 13:13 + NJ], s[:, 13 + NJ:]
+        imu = quat  # the pelvis IMU's attitude: this tick's, whatever happens to the mocap pose below
+        if "state_late" in tape:  # gyro and joints as they were some ms before the tick (TaskCfg.state_age_s)
+            late = tape["state_late"]
+            w, q, qd = late[:, 0:3], late[:, 3:3 + NJ], late[:, 3 + NJ:]
+            if "imu_tilt" in tape:  # the IMU sample comes with the gyro's: as old, turned back by the rate over that time
+                imu = quat_mul(imu, quat_exp(-w * tape["state_age"][:, None]))
         if "mocap_late" in tape:  # mocap latency: the base pose of ``mocap_lag`` ticks ago (TaskCfg.mocap_delay_ticks)
             late = tape["mocap_lag"][:, None] > 0
             if cfg.mocap_delay_hold_only:
@@ -2000,20 +2502,45 @@ class FourStrokeTask:
         p_m = p + tape["mocap_bias"]
         rpy = tape["mocap_rpy"]
         tpos = tape["obs_tpos"]
+        mocap_quat, jitter, on_imu = quat, torch.zeros_like(rpy), None
+        if "imu_tilt" in tape:  # roll / pitch from the pelvis IMU, heading from the mocap pose (TaskCfg.imu_tilt_probability)
+            on_imu = tape["imu_tilt"][:, None] > 0.5
+            mixed = quat_mul(yaw_quat(quat), quat_mul(quat_conj(yaw_quat(imu)), imu))
+            quat = torch.where(on_imu, mixed, quat)
         if noise:
-            uniform = lambda x, half: x + (torch.rand_like(x) * 2 - 1) * half  # noqa: E731
+            k = tape["noise_scale"][:, None] if "noise_scale" in tape else 1.0  # a quiet world (TaskCfg.quiet_probability)
+            uniform = lambda x, half: x + (torch.rand_like(x) * 2 - 1) * half * k  # noqa: E731
             w, q, qd = uniform(w, cfg.noise_gyro), uniform(q, cfg.noise_joint_pos), uniform(qd, cfg.noise_joint_vel)
-            fresh = (~held).float()  # a held sample is one sample: no new measurement noise
+            fresh = (~held).float() * k  # a held sample is one sample: no new measurement noise
             p_m = p_m + torch.randn_like(p_m) * self._mocap_noise * fresh
-            rpy = rpy + torch.randn_like(rpy) * self._mocap_rpy_noise * fresh
-            tpos = tpos + torch.randn_like(tpos) * cfg.target_noise * (1 - tape["idle"])[:, None]
+            jitter = torch.randn_like(rpy) * self._mocap_rpy_noise
+            if on_imu is None:
+                jitter = jitter * fresh
+            else:  # the IMU's roll / pitch are new every tick, also while the mocap pose is held; and they wander
+                live = torch.cat((torch.where(on_imu, torch.ones_like(fresh) * k, fresh).expand(-1, 2), fresh), -1)
+                jitter = jitter * live + tape["imu_drift"] * on_imu * k
+            rpy = rpy + jitter
+            tpos = tpos + torch.randn_like(tpos) * cfg.target_noise * (1 - tape["idle"])[:, None] * k
         R = quat_to_matrix(quat_mul(quat, quat_exp(rpy)))
         forward = R[:, :2, 0]
         forward = forward / forward.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        return torch.cat((
-            w, q - tape["q0"], qd, a_prev * self.active, -R[:, 2, :], forward,
+        gravity = -R[:, 2, :]
+        if noise and on_imu is not None and cfg.imu_gravity_noise > 0:  # drawn only when enabled (TaskCfg.imu_gravity_noise)
+            gravity = gravity + (torch.rand_like(gravity) * 2 - 1) * cfg.imu_gravity_noise * k * on_imu
+        out = torch.cat((
+            w, q - tape["q0"], qd, a_prev * self.active, gravity, forward,
             -p_m[:, :2], tpos - p_m, tape["obs_tvel"], tape.get("obs_tts", tape["tts"])[:, None],  # tapes made by hand have one clock
         ), -1)
+        if not clean_twin:
+            return out
+        # the attitude columns (96-100) of a calibrated mocap: its own (late, held) attitude, the same white noise, no bias,
+        # no IMU in it (in an episode whose tilt is the IMU's the teacher is shown what the mocap would have given)
+        if on_imu is not None:
+            jitter = jitter - tape["imu_drift"] * on_imu * (tape["noise_scale"][:, None] if "noise_scale" in tape else 1.0) * float(noise)
+        R = quat_to_matrix(quat_mul(mocap_quat, quat_exp(jitter)))
+        forward = R[:, :2, 0]
+        forward = forward / forward.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        return out, torch.cat((out[:, :96], -R[:, 2, :], forward, out[:, 101:]), -1)
 
     # ------------------------------------------------------------------ reward and termination
     def table_depth(self, bodies, clearance=0.0, soft=False, edge=None):
@@ -2026,6 +2553,14 @@ class FourStrokeTask:
         pts = pos[:, None] + (rot[:, None] @ self.keepout_local[None, :, :, None])[..., 0]
         over = torch.sigmoid((pts[..., 0] - edge + 0.02) / 0.01) if soft else (pts[..., 0] > edge).float()
         return (cfg.table_top_z + clearance - pts[..., 2]).clamp_min(0.0) * over
+
+    @staticmethod
+    def shifted_history(obs, cum_history, cum_now):
+        """TaskCfg.target_move_history: the frames ``obs`` (B, frames, 110, oldest first, the newest last) with the target
+        columns of each frame moved by what the target has moved since that frame was taken: ``cum_history``
+        (B, frames - 1, 3) is the tape's ``mv_cum`` at the older frames, ``cum_now`` (B, 3) at the newest."""
+        shift = cum_now[:, None] - torch.cat((cum_history, cum_now[:, None]), 1)
+        return torch.cat((obs[..., :103], obs[..., 103:106] + shift, obs[..., 106:]), -1)
 
     def executed(self, q_cmd, q_prev, delay, arm_delay):
         """The joint targets the plant gets this tick: the last tick's for every joint of a delay world, and for the arm
@@ -2046,12 +2581,24 @@ class FourStrokeTask:
             flat = self.kin(ref.reshape(-1, ref.shape[-1]))
         return tuple(x.reshape(*ref.shape[:-1], *x.shape[1:]) for x in flat)
 
-    def _arm_rest(self, q, qd, ref, in_hold, hold_age=None):
+    def _hold_upright(self, s, ref, in_hold, hold_age):
+        """``hold_upright``: the pelvis' roll and pitch against the reference's (the difference of gravity's horizontal parts
+        in the two root frames = rad for small angles) at a kernel of ``hold_upright_std``, in a hold at least
+        ``hold_upright_after_s`` old. A reward in [0, weight]; heading and place are not this term's."""
+        cfg = self.cfg
+        lean = (represent(s)[:, 1:3] - represent(ref)[:, 1:3]).square().sum(-1)
+        on = in_hold.float() * (hold_age >= cfg.hold_upright_after_s).float()
+        return cfg.hold_upright * on * torch.exp(-lean / cfg.hold_upright_std ** 2)
+
+    def _arm_rest(self, q, qd, ref, in_hold, hold_age=None, tts=None):
         """TaskCfg.arm_rest: both arms against the reference (HOLD, at rest) while the reference is in its hold (once the hold is
-        ``arm_rest_after_s`` old, ``hold_age`` in s); 0 there, down to -weight."""
+        ``arm_rest_after_s`` old, ``hold_age`` in s) and, with ``arm_rest_return_s``, at the end of the stroke once the strike
+        is that long past (``tts`` = time to the strike, s); 0 there, down to -weight."""
         cfg, arms = self.cfg, self.both_arms
         if cfg.arm_rest_after_s > 0 and hold_age is not None:
             in_hold = in_hold.float() * (hold_age >= cfg.arm_rest_after_s).float()
+        if cfg.arm_rest_return_s > 0 and tts is not None:  # the end of the stroke too: the reference is back at HOLD
+            in_hold = torch.maximum(in_hold.float(), (tts < -cfg.arm_rest_return_s).float())
         err = (q[:, arms] - ref[:, 13 + arms]).square().mean(-1)
         rate = (qd[:, arms] - ref[:, 13 + NJ + arms]).square().mean(-1)
         pose = torch.exp(-err / cfg.arm_rest_std ** 2)
@@ -2059,11 +2606,57 @@ class FourStrokeTask:
             pose = 0.5 * (pose + torch.exp(-err / cfg.arm_rest_wide_std ** 2))
         return cfg.arm_rest * in_hold.float() * (0.5 * (pose + torch.exp(-rate / cfg.arm_rest_speed_std ** 2)) - 1.0)
 
-    def reward(self, s, a, a_prev, tape, detail=False, ref_bodies=None, a_prev2=None, s_prev=None, q_exec=None):
+    def _step_reach(self, feet_xy, ref_feet_xy, in_hold):
+        """``step_reach``: the feet's horizontal distance from the reference's, (B, feet, 2); 0 with the feet in place, down
+        to -weight. With ``step_reach_in_hold`` off, nothing while the reference is in its hold."""
+        cfg = self.cfg
+        away = (feet_xy - ref_feet_xy).square().sum(-1).mean(-1)
+        term = cfg.step_reach * (torch.exp(-away / cfg.step_reach_std ** 2) - 1.0)
+        return term if cfg.step_reach_in_hold else term * (1.0 - in_hold.float())
+
+    def _trunk_still(self, qd, ref, in_hold, hold_age=None):
+        """TaskCfg.trunk_still: the three waist joints' rates against the reference's (zero in a hold) while the reference is in
+        its hold (once the hold is ``trunk_still_after_s`` old, ``hold_age`` in s); 0 with the waist at rest, down to -weight."""
+        cfg, waist = self.cfg, self.stroke_joints[:3]
+        on = in_hold.float()
+        if cfg.trunk_still_after_s > 0 and hold_age is not None:
+            on = on * (hold_age >= cfg.trunk_still_after_s).float()
+        rate = (qd[:, waist] - ref[:, 13 + NJ + waist]).square().sum(-1)
+        return cfg.trunk_still * on * (torch.exp(-rate / cfg.trunk_still_rate_std ** 2) - 1.0)
+
+    def _slow_hold(self, tape):
+        """Ticks at which ``hold_action_slow`` counts: in the hold after a stroke, once it is ``hold_action_slow_after_s``
+        old. Not before the first ball: there the stand controller's handoff runs and every model is quiet on the robot."""
+        return (tape["in_hold"] > 0.5) & (tape["idle"] < 0.5) & (tape["hold_age"] >= self.cfg.hold_action_slow_after_s)
+
+    def _slow_weight(self, tape):
+        """Share of ``hold_action_slow`` this tick: all of it in a world without sensor noise, none under the whole noise
+        (there the command answers the noise, which the term is not about); every world when there are no quiet ones."""
+        on = self._slow_hold(tape).float()
+        return on * (1.0 - tape["noise_scale"]).clamp(0.0, 1.0) if "noise_scale" in tape else on
+
+    def slow_action(self, a_slow, a, tape):
+        """The two running means of the action after this tick (``TaskCfg.hold_action_slow``; ``tape`` of the reached
+        tick), side by side (N, 2 NJ): the mean of the action and the mean of that mean, each over
+        ``hold_action_slow_tau_s``, where the term counts; both are the action itself elsewhere."""
+        alpha = self.dt / self.cfg.hold_action_slow_tau_s
+        m1, m2 = a_slow[:, :NJ], a_slow[:, NJ:]
+        m1 = m1 + alpha * (a - m1)
+        m2 = m2 + alpha * (m1 - m2)
+        return torch.where(self._slow_hold(tape)[:, None], torch.cat((m1, m2), -1), torch.cat((a, a), -1))
+
+    @staticmethod
+    def slow_part(a_slow, a):
+        """What of the action neither stands still nor creeps steadily: a - 2 mean + mean of the mean (the running-mean
+        filter applied twice: a ramp leaves nothing, a swing at 0.5 Hz nearly all of itself)."""
+        return a - 2 * a_slow[:, :NJ] + a_slow[:, NJ:]
+
+    def reward(self, s, a, a_prev, tape, detail=False, ref_bodies=None, a_prev2=None, s_prev=None, q_exec=None, a_slow=None):
         """Reward of reaching ``s`` with action ``a`` under the tape of the reached tick (dt-scaled).
         ``a_prev2`` is the action before ``a_prev``; without it the second-difference term is zero.
         ``s_prev`` and ``q_exec`` are the state the tick started from and the PD target it ran with: the torque
-        the command asked for (``torque_limit``); without them that term is zero."""
+        the command asked for (``torque_limit``); without them that term is zero. ``a_slow``: the running means of the
+        actions before this one (``slow_action``); without it ``hold_action_slow`` is zero."""
         cfg, ref = self.cfg, tape["ref"]
         bodies = self.kin(s)
         if ref_bodies is None:
@@ -2085,6 +2678,10 @@ class FourStrokeTask:
         rate = (smooth * (a - a_prev).square()).sum(-1)
         terms["action_rate"] = cfg.action_rate * rate
         terms["hold_action_rate"] = cfg.hold_action_rate * tape["in_hold"] * rate
+        if cfg.hold_action_slow != 0:
+            terms["hold_action_slow"] = (cfg.hold_action_slow * self._slow_weight(tape)
+                                         * (self.slow_scale * self.slow_part(a_slow, a)).square().sum(-1)
+                                         if a_slow is not None else torch.zeros_like(rate))
         terms["action_accel"] = cfg.action_accel * (
             (smooth * (a - 2 * a_prev + a_prev2).square()).sum(-1) if a_prev2 is not None else torch.zeros_like(rate))
         q = s[:, 13:13 + NJ]
@@ -2170,19 +2767,22 @@ class FourStrokeTask:
         else:
             terms["hold_still"] = cfg.hold_still * still * 0.5 * (
                 torch.exp(-drift / cfg.hold_still_speed_std ** 2) + torch.exp(-tilt_rate / cfg.hold_still_rate_std ** 2))
+        if cfg.hold_upright > 0:  # the pelvis' roll and pitch against the reference's in the settled hold
+            terms["hold_upright"] = self._hold_upright(s, ref, tape["in_hold"], tape["hold_age"])
+        if cfg.trunk_still > 0:  # the waist joints' rates in the hold (the pelvis is hold_still's)
+            terms["trunk_still"] = self._trunk_still(s[:, 13 + NJ:13 + 2 * NJ], ref, tape["in_hold"], tape["hold_age"])
         feet = self.track[self.feet]
         slip = (bodies[3][:, feet, :2] - ref_bodies[3][:, feet, :2]).square().sum(-1).mean(-1)
         terms["feet_slip"] = cfg.feet_slip * tape["settled"] * torch.exp(-slip / cfg.feet_slip_std ** 2)
         if cfg.step_reach > 0:
-            away = (bodies[0][:, feet, :2] - ref_bodies[0][:, feet, :2]).square().sum(-1).mean(-1)
-            terms["step_reach"] = cfg.step_reach * (torch.exp(-away / cfg.step_reach_std ** 2) - 1.0)
+            terms["step_reach"] = self._step_reach(bodies[0][:, feet, :2], ref_bodies[0][:, feet, :2], tape["in_hold"])
         stroke = ((tts < cfg.left_arm_before_s) & (tts > -cfg.left_arm_after_s) & (tape["in_hold"] < 0.5)).float()
         left_q = (q[:, self.left_arm] - ref[:, 13 + self.left_arm]).square().mean(-1)
         left_qd = (s[:, 13 + NJ + self.left_arm] - ref[:, 13 + NJ + self.left_arm]).square().mean(-1)
         terms["left_arm"] = cfg.left_arm * (1 - stroke) * 0.5 * (
             torch.exp(-left_q / cfg.left_arm_std ** 2) + torch.exp(-left_qd / cfg.left_arm_speed_std ** 2))
         if cfg.arm_rest > 0:
-            terms["arm_rest"] = self._arm_rest(q, s[:, 13 + NJ:13 + 2 * NJ], ref, tape["in_hold"], tape["hold_age"])
+            terms["arm_rest"] = self._arm_rest(q, s[:, 13 + NJ:13 + 2 * NJ], ref, tape["in_hold"], tape["hold_age"], tts)
         at_ball = torch.exp(-(rpos - tape["tpos"]).square().sum(-1) / cfg.landing_reach_std ** 2) if cfg.landing_reach_std > 0 else 1.0
         v_exe, w_exe = paddle_contact(tape["vin"], rvel, rnormal, tape["spin"], with_spin=True)
         v_cmd, w_cmd = paddle_contact(tape["vin"], tvel, tnormal, tape["spin"], with_spin=True)
