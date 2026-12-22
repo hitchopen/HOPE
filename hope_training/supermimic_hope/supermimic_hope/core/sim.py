@@ -22,6 +22,14 @@ from .. import a3
 from .dynamics import NJ, STATE
 
 
+def data_file(name: str) -> Path:
+    """The file a setting names. A checkpoint keeps the path of the computer it was trained on (``actuator_fit`` of
+    ft166_196000); where that path does not exist, the published file of the same name is taken."""
+    package, path = Path(__file__).resolve().parents[2], Path(name)
+    places = (path, package / path, package / "assets/actuators" / path.name, package / "lineage/assets" / path.name)
+    return next((p for p in places if p.is_file()), path)
+
+
 @dataclass
 class SimCfg:
     """Startup domain randomization (HOPE recipe; paper Table A.3 has friction and torso COM)."""
@@ -60,6 +68,16 @@ class SimCfg:
     # Gate3 and Supergate) and that position is one more entry of the world model's context. "" = MJCF only and
     # the context of the checkpoints before this existed.
     actuator_fit: str = ""
+    # The damping sent with every joint command (a3.KD) replaced for named joints: "fragment=value" items, e.g.
+    # ("right_wrist_yaw=1.0",). The gains travel with the model package (ONNX ``joint_damping``, deploy.yaml
+    # ``damping``; tools/build_gate3_bundle.py writes this setting into both), so it is a property of the checkpoint.
+    # Why (2026-12-09): the commands carry no joint velocity, so a moving joint runs kd / kp behind its command:
+    # 0.10 s at the wrist yaw (20 / 2), 0.05-0.07 s at shoulder and elbow. Robot traces of 12-05 / 12-06: the wrist
+    # yaw's command leads the joint by 83-92 ms at speed and its motor gives 0.5 N m of its 6 (the damping term is
+    # balanced by the lead). In the forced-notice probe (tools/notice_push.py, ft172 199000, 0.22 s) the wrist yaw
+    # asks for its torque limit on 28-42% of the stroke's ticks and is the largest single cause of the face error.
+    # () = a3.KD, the checkpoints before this existed.
+    message_kd: tuple[str, ...] = ()
     actuator_blend: tuple[float, float] = (-0.25, 1.25)
     # Where the nominal worlds sit on that scale (2026-11-29). A policy cannot tell the MJCF's actuators from the robot's
     # within a stroke, so one trained over the whole range settles between them: ft89 159000 (fit3, blend -0.25..1.25,
@@ -69,6 +87,15 @@ class SimCfg:
     # most on the steep and short-notice strokes whose returns fly long on the robot. With ``actuator_nominal`` = 1 and
     # a blend range around 1 the worlds are the robot's as far as it is known. 0 = the nominal worlds are the MJCF's.
     actuator_nominal: float = 0.0
+    # Each joint at its own place on that scale (2026-12-05). On the robot ft128 163000's backhand racket runs 1.18 x the
+    # commanded speed 60 ms before the commanded instant and 0.88 x at it, 0.85 x in front of the body and 1.08 x far to
+    # the left; its own joint commands replayed in the MJCF / fit3 / fit6 plants give a flat 0.92-0.95 everywhere
+    # (tools/real/replay_speed.py --zones): the shoulder's joints are quicker and swing back further than any of the
+    # plants', the elbow stalls and then surges, and a refit of the same factors does not close it (fit7, held out
+    # 0.658 -> 0.650). With one position for all joints a policy can lean on how the joints move together; here every
+    # fitted joint of a world gets the world's position plus its own offset, uniform in +- this (non-nominal worlds
+    # only; drawn after everything else; not in the world model's context). 0 = as before.
+    actuator_joint_spread: float = 0.0
     # The right arm's weight (2026-11-28). At rest between strokes the robot holds its right shoulder and elbow with
     # 0.81-0.83 of the MJCF's gravity torque (tools/real/static_gravity.py, 2604 rests of the sessions of 2026-11-21 / 23;
     # a Gate3 trace gives 0.96-1.04): the model's right arm is about 18% heavier than the robot's, outside
@@ -86,6 +113,12 @@ class SimCfg:
     impratio: float = 10.0
     nconmax: int = 48
     njmax: int = 160
+    # Keep the state after each of a control tick's first three physics steps (5 ms apart), so that ``state_aged`` can
+    # hand out the joint state of up to 15 ms before the tick's end (TaskCfg.state_age_s). 2026-12-11: in Gate3 the
+    # Runner works with a joint state 4 ms old in most launches and 12 ms old in some, and those runs return 6-13
+    # fewer of ~110 balls; Supergate with the state n ms old: 622 / 613 / 601 / 585 of 726 at 0 / 4 / 8 / 12 ms.
+    # False: nothing is kept and the captured graph is what it was.
+    state_snapshots: bool = False
 
 
 RIGHT_ARM_BODIES = ("right_shoulder_pitch_Link", "right_shoulder_roll_Link", "right_shoulder_yaw_Link", "right_elbow_Link",
@@ -123,7 +156,14 @@ class WarpSim:
             self.d = mjw.put_data(self.model, d0, nworld=self.N, nconmax=self.cfg.nconmax, njmax=self.cfg.njmax)
         self.qpos, self.qvel = wp.to_torch(self.d.qpos), wp.to_torch(self.d.qvel)
         self.ctrl = wp.to_torch(self.d.ctrl)
+        self.xfrc = wp.to_torch(self.d.xfrc_applied)  # (N, bodies, 6): force and torque on each body, world frame
+        self.torso = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "torso_Link")
         self._randomize(seed)
+        self._snap = None
+        if self.cfg.state_snapshots:  # made before the capture: the copies are part of the graph
+            with wp.ScopedDevice(self.wp_device):
+                self._snap = [(wp.clone(self.d.qpos), wp.clone(self.d.qvel)) for _ in range(3)]
+            self._snap_t = [(wp.to_torch(a), wp.to_torch(b)) for a, b in self._snap]
         self.graph = None
         with wp.ScopedDevice(self.wp_device):
             mjw.set_const(self.m, self.d)
@@ -197,7 +237,7 @@ class WarpSim:
         # Actuators between the MJCF's and the ones identified on the robot (drawn last, as above).
         self.fit_kp, self.blend = None, torch.zeros(N, device=dev)
         if cfg.actuator_fit:
-            fitted = json.loads(Path(cfg.actuator_fit).read_text())["params"]["joints"]
+            fitted = json.loads(data_file(cfg.actuator_fit).read_text())["params"]["joints"]
             lo, hi = cfg.actuator_blend
             u = unit(keep_nominal=False)
             lam = torch.where(nominal, torch.full((N,), float(cfg.actuator_nominal)), spread(u, cfg.actuator_blend))
@@ -206,10 +246,12 @@ class WarpSim:
             self.fit_kp = torch.ones(a3.NJ, device=dev)
             arrays = {"damping": wp.to_torch(self.m.dof_damping), "friction": wp.to_torch(self.m.dof_frictionloss),
                       "armature": wp.to_torch(self.m.dof_armature)}
-            for name, factors in fitted.items():
+            blended = []  # (array, dof, the MJCF's values, fitted factor, joint's column): for the per-joint offsets below
+            for col, (name, factors) in enumerate(fitted.items()):
                 j = a3.JOINTS.index(name + "_joint")
                 dof = int(self.ix["dof"][j])
                 for key, array in arrays.items():
+                    blended.append((array, dof, array[:, dof].clone(), float(factors.get(key, 1.0)), col))
                     # never exactly zero: the solver's friction rows of a joint exist for every world or for none
                     array[:, dof] *= (1.0 + self.blend * (float(factors.get(key, 1.0)) - 1.0)).clamp_min(1e-3)
                 self.fit_kp[j] = float(factors.get("kp", 1.0))
@@ -221,9 +263,15 @@ class WarpSim:
             mass[:, arm] *= factor[:, None]
             inertia[:, arm] *= factor[:, None, None]
             self.right_arm_factor = factor
+        if cfg.actuator_fit and cfg.actuator_joint_spread > 0.0:
+            offset = (unit((N, len(fitted))) * float(cfg.actuator_joint_spread)).to(dev)  # nominal worlds: 0
+            for array, dof, mjcf, factor, col in blended:
+                array[:, dof] = mjcf * (1.0 + (self.blend + offset[:, col]) * (factor - 1.0)).clamp_min(1e-3)
+            self.joint_blend = self.blend[:, None] + offset
         # kp' = kp * alpha; kd' = kd_message * beta (the MJCF passive joint damping stays as it is, or is blended above).
         kp = torch.as_tensor(a3.KP, dtype=torch.float32, device=dev)[None] * alpha
-        kd = torch.as_tensor(a3.KD, dtype=torch.float32, device=dev)[None] * beta
+        self.message_kd = a3.message_kd(cfg.message_kd)  # see SimCfg.message_kd
+        kd = torch.as_tensor(self.message_kd, dtype=torch.float32, device=dev)[None] * beta
         self._gain, self._bias = wp.to_torch(self.m.actuator_gainprm), wp.to_torch(self.m.actuator_biasprm)
         self.kp, self.kd, self.friction = kp, kd, mu
         self.set_gains(kp, kd)
@@ -234,10 +282,20 @@ class WarpSim:
         self._bias[:, :, 1] = -kp
         self._bias[:, :, 2] = -kd
 
+    def set_push(self, force, above):
+        """From the next tick on: a horizontal force (N, 2; N, world x / y) on the torso, acting ``above`` (N,) m over
+        its centre of mass (TaskCfg.push_force_rate). Zeros end it."""
+        self.xfrc[:, self.torso, 0:2] = force
+        self.xfrc[:, self.torso, 3] = -above * force[:, 1]  # r x F with r = (0, 0, above)
+        self.xfrc[:, self.torso, 4] = above * force[:, 0]
+
     # ------------------------------------------------------------------ stepping
     def _tick(self):
-        for _ in range(4):
+        for k in range(4):
             mjw.step(self.m, self.d)
+            if self._snap is not None and k < 3:
+                wp.copy(self._snap[k][0], self.d.qpos)
+                wp.copy(self._snap[k][1], self.d.qvel)
 
     def step(self, qdes, kp=None, kd=None):
         """Advance one 20 ms control tick with PD targets ``qdes`` (N, 31); ``kp``/``kd`` replace
@@ -261,10 +319,27 @@ class WarpSim:
             self.qpos[:, :7], self.qvel[:, :6], self.qpos[:, self.qids], self.qvel[:, self.vids],
         ), -1)
 
+    def state_aged(self, age):
+        """Gyro, joint positions and joint velocities (N, 3 + 31 + 31) as they were ``age`` (N,) seconds before the end of
+        the last control tick, 0 to 0.015 s, linear between the kept physics steps (SimCfg.state_snapshots)."""
+        if self._snap is None:
+            raise RuntimeError("state_aged needs SimCfg.state_snapshots")
+        pick = lambda qp, qv: torch.cat((qv[:, 3:6], qp[:, self.qids], qv[:, self.vids]), -1)  # noqa: E731
+        # newest first: the tick's end, then 5 / 10 / 15 ms before it
+        stack = torch.stack([pick(self.qpos, self.qvel)] + [pick(*self._snap_t[k]) for k in (2, 1, 0)], 1)
+        f = (age / 0.005).clamp(0.0, 3.0)
+        lo = f.floor().long().clamp(max=2)
+        w = (f - lo)[:, None]
+        rows = torch.arange(stack.shape[0], device=stack.device)
+        return (1 - w) * stack[rows, lo] + w * stack[rows, lo + 1]
+
     def set_state(self, ids, s):
         """Write full states ``s`` (len(ids), 75) and clear warm-start accelerations."""
         self.qpos[ids, :7] = s[:, :7]
         self.qvel[ids, :6] = s[:, 7:13]
         self.qpos[ids[:, None], self.qids[None]] = s[:, 13:13 + NJ]
         self.qvel[ids[:, None], self.vids[None]] = s[:, 13 + NJ:STATE]
+        if self._snap is not None:  # a new episode has no past: every kept step is its start
+            for qp, qv in self._snap_t:
+                qp[ids], qv[ids] = self.qpos[ids], self.qvel[ids]
         wp.to_torch(self.d.qacc_warmstart)[ids] = 0.0

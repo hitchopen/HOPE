@@ -1,6 +1,6 @@
 # HOPE A3 Console
 
-Install the bundled [field Console](hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe) in Foxglove Desktop, reload the window and import the [field three-view layout](../../layouts/field_three_view.json) or the [Live 3D layout](../../layouts/console_3d.json) (Console, live ball state and the 「HOPE Live 3D」 panel). The [computer and robot setup checklist](../../../docs/operations/field_setup_checklist.md) covers the acquisition host, HDU/MDU and recording acceptance.
+Install the bundled [field Console](hopeopen.hope-a3-console-2.2.0-beta.10.field.50.foxe) in Foxglove Desktop, reload the window and import the [field three-view layout](../../layouts/field_three_view.json) or the [Live 3D layout](../../layouts/console_3d.json) (Console, live ball state and the 「HOPE Live 3D」 panel). The [computer and robot setup checklist](../../../docs/operations/field_setup_checklist.md) covers the acquisition host, HDU/MDU and recording acceptance.
 
 Console heartbeat expiry is 2 s and operator-relay expiry is 1 s in normal mocap play. [Runner safety contract](../../../docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss)
 
@@ -195,7 +195,7 @@ ROS 2 message-latency card.
 
 ## Public release
 
-The installer for this field source is [hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe](hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe). Historical panel versions describe older interfaces.
+The installer for this field source is [hopeopen.hope-a3-console-2.2.0-beta.10.field.50.foxe](hopeopen.hope-a3-console-2.2.0-beta.10.field.50.foxe). Historical panel versions describe older interfaces.
 See [current Runner/serve behavior](../../../docs/operations/runtime_xbox.md)
 for Kernel completion, v12 timing and release limitations.
 
