@@ -39,7 +39,7 @@ def generate_launch_description():
         mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.0}]
     feature_remappings = []
     # FT128 163000, FT158 221000 and FT166 196000 run FT48's packetizer and feature topics; only their saved feature masks are their own.
-    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls", "model221000": "ft158-controls", "model196000": "ft166-controls", "model199000": "ft172-controls", "model205000": "ft200-controls", "model209000": "ft224-controls", "model213000": "ft211-controls"}
+    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls", "model221000": "ft158-controls", "model196000": "ft166-controls", "model199000": "ft172-controls", "model205000": "ft200-controls", "model213000": "ft211-controls"}
     if os.environ.get("HOPE_PACKETIZER_PROFILE") in ft48_profiles:
         feature_remappings = [
             ("/hope/planner/ft89_features" + suffix, "/hope/planner/ft48_features" + suffix)

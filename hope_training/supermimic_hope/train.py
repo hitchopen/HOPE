@@ -46,45 +46,10 @@ def apply_overrides(cfg, args):
     return cfg
 
 
-def unavailable(paths) -> list[Path]:
-    """The files that are missing or still Git LFS pointers (a clone without their contents)."""
-    out = []
-    for path in map(Path, paths):
-        if path.is_file():
-            with path.open("rb") as f:
-                if not f.read(40).startswith(b"version https://git-lfs"):
-                    continue
-        out.append(path.resolve())
-    return out
-
-
-def how_to_get(paths: list[Path]) -> str:
-    """What to run to get those files; empty when nothing is missing."""
-    repo, lines = ROOT.parents[1], []
-    for path in paths:
-        if path.is_file() and path.is_relative_to(repo):
-            lines.append(f'only a Git LFS pointer: git -C "{repo}" lfs pull --include="{path.relative_to(repo)}" --exclude=""')
-        else:
-            lines.append(f"missing: {path}")
-    return "\n".join(lines)
-
-
-def data_files(cfg) -> list[Path]:
-    from supermimic_hope.core.sim import data_file
-
-    task = cfg.task
-    files = [cfg.resume, cfg.sim.actuator_fit, task.jam_clip,
-             *(task.extra_bank.split(",") if task.extra_probability > 0 else ())]
-    files = [data_file(f) for f in files if f]
-    return [ROOT.parent / "whole_body_tracking" / task.assets / "physical_tuple_bank.npz", *files]
-
-
 def main(argv=None):
     from supermimic_hope.core.trainer import TrainCfg, Trainer
 
     cfg = apply_overrides(TrainCfg(), sys.argv[1:] if argv is None else argv)
-    if problems := how_to_get(unavailable(data_files(cfg))):
-        raise SystemExit(problems)
     trainer = Trainer(cfg)
     if cfg.resume:
         trainer.load(cfg.resume)

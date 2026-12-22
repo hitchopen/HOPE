@@ -54,7 +54,7 @@ class Tape:
         pick = torch.argsort((~valid).int(), stable=True)[:batch]
         return first[pick], env[pick], age[pick]
 
-    def sample(self, batch, length, keys=None, history=0, history_key="frame", history_extra=()):
+    def sample(self, batch, length, keys=None, history=0, history_key="frame"):
         """Windows ``(batch, length, ...)``. With ``history`` > 0 also returns
         ``history`` (batch, history, ...): the ``history_key`` rows preceding the
         window start, oldest first, clamped at the episode start (the deployed
@@ -69,6 +69,4 @@ class Tape:
             limit = torch.minimum(self.data["since"][first, env], age)[:, None]
             rows_h = (first[:, None] - torch.minimum(back, limit)) % self.T
             out["history"] = self.data[history_key][rows_h, env[:, None]]
-            for k in history_extra:  # the same rows of other keys: out["history/<key>"]
-                out["history/" + k] = self.data[k][rows_h, env[:, None]]
         return out

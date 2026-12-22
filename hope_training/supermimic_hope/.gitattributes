@@ -1,3 +1,0 @@
-# Question banks of ft166_196000, ft224_209000 and of the runs before them (60-68 MB each): Git LFS, like the training checkpoints.
-assets/*_jamclip4*.npz filter=lfs diff=lfs merge=lfs -text
-lineage/assets/*.npz filter=lfs diff=lfs merge=lfs -text

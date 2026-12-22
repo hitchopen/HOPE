@@ -464,8 +464,8 @@ test('a pruned robot catalog exposes exactly its two receive policies', () => {
   assert.ok(rows.every(row => !row.props.disabled));
 });
 
-test('the field catalog offers FT224 209000, FT211 213000, FT200 205000, FT172 199000, FT166 196000, FT158 221000 and FT128 163000 beside FT48 137000 and 14200 Best', () => {
-  const catalog = ['model137000', 'model14200best', 'model163000', 'model196000', 'model199000', 'model205000', 'model209000', 'model213000', 'model221000'];
+test('the field catalog offers FT211 213000, FT200 205000, FT172 199000, FT166 196000, FT158 221000 and FT128 163000 beside FT48 137000 and 14200 Best', () => {
+  const catalog = ['model137000', 'model14200best', 'model163000', 'model196000', 'model199000', 'model205000', 'model213000', 'model221000'];
   const field = {mode:'OPTITRACK', policy_model:'model196000', policy_catalog:catalog,
     policy_models_age_s:0, policy_models_config_revision:1,
     policy_models:Object.fromEntries(catalog.map(name => [name, {available:true, reason:''}]))};
@@ -475,7 +475,7 @@ test('the field catalog offers FT224 209000, FT211 213000, FT200 205000, FT172 1
   assert.ok(rows.every(row => !row.props.disabled));
 });
 
- test('legacy field picker offers twenty-one models and gates 23700 on fresh installation and normal play', async () => {
+ test('legacy field picker offers twenty models and gates 23700 on fresh installation and normal play', async () => {
   const best='14200 Best · Serve + receive';
   const harness=panelHarness('linux','STOPPED',false,{mode:'OPTITRACK', policy_model:'model14200best', policy_models_age_s:0, policy_models_config_revision:1, policy_models:{model14200best:{available:true,reason:''}}},0,[],{lifecycleConfigRevision:1},{language:'en'});
   const tree=harness.render();
@@ -483,8 +483,7 @@ test('the field catalog offers FT224 209000, FT211 213000, FT200 205000, FT172 1
   assert.equal(selected.props.disabled,false);
   assert.equal(selected.props['aria-pressed'],true);
   const rows = elements(tree).filter(n => n.props?.role === 'option' && n.props?.className === 'c-pol');
-  assert.equal(rows.length, 21);
-  assert.equal(button(tree, "FT224 209000 · Receive only").props.disabled, true);
+  assert.equal(rows.length, 20);
   assert.equal(button(tree, "FT211 213000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT200 205000 · Receive only").props.disabled, true);
   assert.equal(button(tree, "FT172 199000 · Receive only").props.disabled, true);

@@ -2,7 +2,7 @@
 
 For a new field computer or A3 robot, start with the [现场装机与验收清单 / field setup checklist](docs/operations/field_setup_checklist.md). It covers Linux capture, an independent Apple Silicon Mac, HDU and MDU installation, daily preflight and a three-machine recording check. The Mac desktop and its bridged Ubuntu guest have separate setup steps. [Mac field operator guide](docs/operations/mac_field_operator.md)
 
-The field release ships Console `2.2.0-beta.10.field.50`, the three-view layout, the [Live 3D layout](foxglove/layouts/console_3d.json) and the receive-only policy bundles listed in the [model catalog](a3_deploy/a3_deploy_example/models/README.md). Read both board catalogs for the selected model. Console changes since the last release are in the [Console changelog](foxglove/extensions/hope-a3-console/CHANGELOG.md). [Computer and robot checklist](docs/operations/field_setup_checklist.md)
+The field release ships Console `2.2.0-beta.10.field.49`, the three-view layout, the [Live 3D layout](foxglove/layouts/console_3d.json) and the receive-only policy bundles listed in the [model catalog](a3_deploy/a3_deploy_example/models/README.md). Read both board catalogs for the selected model. Console changes since the last release are in the [Console changelog](foxglove/extensions/hope-a3-console/CHANGELOG.md). [Computer and robot checklist](docs/operations/field_setup_checklist.md)
 
 **SuperMimic 1.0 (ft48_137000, author: dongc1):** use, training and Gate3 test guide in [English](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) and [中文](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md).
 
@@ -54,7 +54,7 @@ The repository includes SuperMimic and Isaac Lab training, a spin-aware ROS 2 Pl
 
 ## A3 deployment
 
-**FT48-137000 is receive-only.** The clone includes the ONNX, `deploy.yaml`, Planner profile and launcher, plus Foxglove Console `2.2.0-beta.10.field.50`, the three-view layout and the Live 3D layout. [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json)
+**FT48-137000 is receive-only.** The clone includes the ONNX, `deploy.yaml`, Planner profile and launcher, plus Foxglove Console `2.2.0-beta.10.field.49`, the three-view layout and the Live 3D layout. [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json)
 
 1. **Install the operator computer.** Use Ubuntu 24.04 with ROS 2 Jazzy. On Apple Silicon, run Foxglove Desktop on macOS and use a wired-bridged ARM64 Ubuntu 24.04 guest with its own LAN address for ROS 2 and mocap. [Field computer setup](docs/operations/field_setup_checklist.md#电脑首次安装) · [Mac field operator guide](docs/operations/mac_field_operator.md)
 2. **Install the matched robot packages.** Build the Rockchip ARM64 Runner for the target BSP and install it on the MDU alongside the FT48 bundle. Install the matching Planner profile and native operations services on the HDU, and the matching FT48 packetizer on the operator computer. Initialize `model137000` explicitly on both boards. With HOPE `STOPPED`, select **FT48 137000 · Receive only** and **PPQ004** in Foxglove, then verify both board selections and the policy and deploy hashes. [Robot installation and FT48 selection](docs/operations/field_setup_checklist.md#机器人首次安装)

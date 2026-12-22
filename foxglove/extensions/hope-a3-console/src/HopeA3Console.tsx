@@ -163,7 +163,7 @@ const SERVICES = {
 type ServiceKey = keyof typeof SERVICES;
 type TopicName = (typeof TOPICS)[keyof typeof TOPICS];
 
-type PolicyModel = "model213000" | "model209000" | "model205000" | "model199000" | "model196000" | "model221000" | "model163000" | "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
+type PolicyModel = "model213000" | "model205000" | "model199000" | "model196000" | "model221000" | "model163000" | "model159000" | "model137000" | "model54000" | "model400center3" | "model400" | "model14600" | "model11999" | "model12600" | "model17400" | "model12000" | "model13800" | "modelfusion" | "model13800astra" | "model14200" | "model14200fusion" | "model14200best" | "model15200body" | "model19000" | "model26500" | "model23700";
 type ServeSegments = { version: number; branch_frame: number; policy_ready_s: number | null; policy_blend_s: number;
   policy_sha256: string; clips: Record<string, { frames: number; duration_s: number } | undefined> };
 type FieldStatus = {
@@ -965,7 +965,6 @@ type PolicyRow = { model: PolicyModel; name: string; label?: LocalText; note?: L
   /** Kept in the catalog but not shown in the dropdown. */
   hidden?: boolean };
 const POLICY_ROWS: PolicyRow[] = [
-  { model: "model209000", name: "FT224 209000", label: msg("hopeA3Console.model209000"), serve: false },
   { model: "model213000", name: "FT211 213000", label: msg("hopeA3Console.model213000"), serve: false },
   { model: "model205000", name: "FT200 205000", label: msg("hopeA3Console.model205000"), serve: false },
   { model: "model199000", name: "FT172 199000", label: msg("hopeA3Console.model199000"), serve: false },
@@ -995,7 +994,7 @@ const POLICY_NAMES: Partial<Record<PolicyModel, string>> = {
   model14600: "14600", model11999: "11999", model12600: "12600", model17400: "17400", model12000: "12000",
   model13800: "13800", modelfusion: "Fusion", model13800astra: "13800 Astra", model14200: "14200",
   model14200fusion: "14200 Fusion", model15200body: "15200 BODY", model14200best: "14200 Best", model19000: "19000 GRU", model26500: "26500",
-  model209000: "FT224 209000", model213000: "FT211 213000", model205000: "FT200 205000", model199000: "FT172 199000", model196000: "FT166 196000", model221000: "FT158 221000", model163000: "FT128 163000", model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
+  model213000: "FT211 213000", model205000: "FT200 205000", model199000: "FT172 199000", model196000: "FT166 196000", model221000: "FT158 221000", model163000: "FT128 163000", model159000: "FT89 159000", model137000: "FT48 137000", model54000: "54000", model23700: "23700 Mobile", model400center3: "400 Center3", model400: "400",
 };
 // Hashes from model14200best/manifest.json; the matched serve CSV identifies which bundle is installed.
 const BEST_14200_VARIANTS = [
@@ -3015,10 +3014,10 @@ function HopeA3Console({ context }: { context: PanelExtensionContext }): ReactEl
 
   // ---- play ----
   const plannerFresh = isFresh(snapshot, TOPICS.plannerDiagnostics, now, 2_500);
-  // FT128 163000, FT158 221000, FT166 196000, FT172 199000, FT200 205000, FT224 209000 and FT211 213000 run FT48's packetizer, so they read the same feature topics.
+  // FT128 163000, FT158 221000, FT166 196000, FT172 199000, FT200 205000 and FT211 213000 run FT48's packetizer, so they read the same feature topics.
   const featureKey = field?.policy_model === "model137000" || field?.policy_model === "model163000" ||
     field?.policy_model === "model221000" || field?.policy_model === "model196000" ||
-    field?.policy_model === "model199000" || field?.policy_model === "model205000" || field?.policy_model === "model209000" || field?.policy_model === "model213000" ? "ft48IncomingFeatures"
+    field?.policy_model === "model199000" || field?.policy_model === "model205000" || field?.policy_model === "model213000" ? "ft48IncomingFeatures"
     : field?.policy_model === "model159000" ? "incomingFeatures" : undefined;
   const featureTopic = featureKey && TOPICS[featureKey];
   const featureState = fieldFresh && featureKey && featureTopic && isFresh(snapshot, featureTopic, now, 2500)

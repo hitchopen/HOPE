@@ -83,28 +83,22 @@ def mlp(inp, hidden, out):
 
 
 class Dynamics(nn.Module):
-    def __init__(self, ctx_dim, hidden=(2048, 2048, 2048), dt=0.02, decimation=4, amp=False, wrench_dim=0):
+    def __init__(self, ctx_dim, hidden=(2048, 2048, 2048), dt=0.02, decimation=4, amp=False):
         super().__init__()
         self.dt, self.amp = dt, amp
-        # An outside force of the tick (TaskCfg.push_force_rate): ``wrench_dim`` more inputs after the context, zeros
-        # when the caller gives none. They are the tail of the input, as a wider context is (Trainer.load pads).
-        self.wrench_dim = wrench_dim
         # Semi-implicit composition of ``decimation`` substeps under constant acceleration.
         self.c = (decimation + 1) / (2 * decimation)
         self.state_norm = RunningNorm(REP)
         self.target_norm = RunningNorm(NJ)
-        self.net = mlp(REP + NJ + ctx_dim + wrench_dim, hidden, 6 + NJ)
+        self.net = mlp(REP + NJ + ctx_dim, hidden, 6 + NJ)
 
     @torch.no_grad()
     def update_normalization(self, s, qdes):
         self.state_norm.update(represent(s))
         self.target_norm.update(qdes)
 
-    def forward(self, s, qdes, ctx, wrench=None):
-        """Next state after one 20 ms control tick with PD targets ``qdes``; ``wrench`` (..., wrench_dim): the outside
-        force of this tick as PushForce.wrench gives it (None = no force)."""
-        if self.wrench_dim:
-            ctx = torch.cat((ctx, ctx.new_zeros(*ctx.shape[:-1], self.wrench_dim) if wrench is None else wrench), -1)
+    def forward(self, s, qdes, ctx):
+        """Next state after one 20 ms control tick with PD targets ``qdes``."""
         p, quat, v, w, q, qd = split(s)
         R = quat_to_matrix(quat)
         Rt = R.transpose(-1, -2)

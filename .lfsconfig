@@ -1,5 +1,0 @@
-# The files of the fine-tuning steps before ft166_196000 and ft224_209000 (700 MB) are only needed to repeat those steps. A clone leaves
-# them as Git LFS pointers; to get them:
-#   git lfs pull --include="hope_training/supermimic_hope/lineage/**" --exclude=""
-[lfs]
-	fetchexclude = hope_training/supermimic_hope/lineage/**
