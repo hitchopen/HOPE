@@ -106,7 +106,7 @@ class Trainer:
             if noise:
                 a = (a + noise * torch.randn_like(a)) * task.active
             q_cmd = task.qdes(a)
-            q_exec = torch.where(task.delay[:, None], self.q_prev, q_cmd)
+            q_exec = task.executed(q_cmd, self.q_prev, task.delay, task.arm_delay)
             if cfg.task.entry_handoff_s > 0 and cfg.task.entry_handoff_probability > 0:
                 # Entry handoff: the plant runs the blended PD; the tape logs the equivalent target.
                 q_exec, q_pd, kp, kd = task.handoff(s, q_exec, tape, sim.kp, sim.kd)
@@ -123,7 +123,7 @@ class Trainer:
             truncated = task.timed_out() & ~terminated
             done = terminated | truncated
             record = dict(s=s, qdes=q_exec, a=a, a_prev=self.a_prev, qcmd_prev=self.q_prev, frame=frame,
-                          delay=task.delay.float(), **{"tape/" + k: v for k, v in tape.items() if k != "q0"})
+                          delay=task.delay.float(), arm_delay=task.arm_delay.float(), **{"tape/" + k: v for k, v in tape.items() if k != "q0"})
             # Random pushes (training only unless ``self.push_eval``): a velocity kick on the root after this
             # tick. The window boundary keeps the kick out of the dynamics model's training pairs.
             pushed = torch.zeros_like(done)

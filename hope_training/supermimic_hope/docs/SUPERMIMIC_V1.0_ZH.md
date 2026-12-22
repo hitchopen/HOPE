@@ -321,6 +321,8 @@ python3 $T/feet.py $OUT/standard; python3 $T/lean.py $OUT/standard      # 脚部
 
 Supergate 是离线测试，可以一次评测大量来球。它使用自己固定版本的 Planner，所以成绩和 Gate3 不同。同一个部署包每次测试的结果都一样。
 
+> 2026-12-21 检查：分支 `codex/supergate-tools-20261113` 目前不在这个仓库里，所以下面的命令暂时无法执行。部署、训练和 Gate3 都不需要 Supergate。
+
 ```bash
 # 只需运行一次（在仓库根目录）。Supergate 的源代码来自这个分支：
 git fetch origin codex/supergate-tools-20261113
