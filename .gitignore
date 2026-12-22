@@ -21,6 +21,9 @@ checkpoints/
 *.pth
 *.ckpt
 *.log
+# Published SuperMimic checkpoints (Git LFS).
+!hope_training/supermimic_hope/models/**/*.pt
+!hope_training/supermimic_hope/lineage/**/*.pt
 
 # Published model_14600 export baseline; generated training checkpoints stay local.
 !hope_training/whole_body_tracking/checkpoints/
@@ -30,6 +33,9 @@ checkpoints/
 # Exported / converted policies (regenerate with scripts/export_onnx.py)
 *.onnx
 !**/tests/**/*.onnx
+# Published policies: without these lines a plain `git add` leaves the network out of a deployment bundle.
+!a3_deploy/a3_deploy_example/models/foxglove_policies/**/policy.onnx
+!hope_training/supermimic_hope/models/**/policy.onnx
 *.rknn
 *.engine
 *.trt

@@ -300,6 +300,7 @@ export const zh = {
   "hopeA3Console.model26500ReceiveOnly": "26500 · 仅接球",
   "hopeA3Console.model23700Best": "23700 Best · speed104 · 移动 · 仅接球",
   "hopeA3Console.model159000": "FT89 159000 · 仅接球",
+  "hopeA3Console.model209000": "FT224 209000 · 仅接球",
   "hopeA3Console.model213000": "FT211 213000 · 仅接球",
   "hopeA3Console.model205000": "FT200 205000 · 仅接球",
   "hopeA3Console.model199000": "FT172 199000 · 仅接球",

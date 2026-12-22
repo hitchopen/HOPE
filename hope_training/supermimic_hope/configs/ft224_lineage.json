@@ -1,0 +1,317 @@
+{
+ "released": "ft224_209000",
+ "after": "ft166_lineage.json",
+ "stages": [
+  {
+   "name": "ft172",
+   "from": "ft166",
+   "start": 196000,
+   "stop": 199000,
+   "change": "quiet waits: slow swings of the commands are penalised where the sensors are quiet; racket swing direction rewarded; forehand joint speeds in the question bank solved again",
+   "settings": {
+    "ema_decay": 0.999,
+    "learn.batch": 2048,
+    "sim.actuator_fit": "assets/actuators/fit8e_train.json",
+    "sim.actuator_blend": [
+     0.3,
+     1.3
+    ],
+    "sim.actuator_nominal": 1.0,
+    "sim.right_arm_mass_scale": [
+     0.78,
+     1.0
+    ],
+    "sim.right_arm_mass_nominal": 0.82,
+    "task.extra_bank": "lineage/assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_twist095_straight_jamclip4_fhrates.npz",
+    "task.extra_probability": 0.6,
+    "task.extra_cruise_s": [
+     0.0,
+     0.04
+    ],
+    "task.extra_cruise_step": 0.0,
+    "task.extra_cruise_taper": true,
+    "task.extra_cruise_brake": 1.0,
+    "task.feet_slip": 0.0,
+    "task.hold_still": 2.0,
+    "task.arm_rest": 2.0,
+    "task.side_bounds": [
+     -0.68,
+     -0.34,
+     0.44
+    ],
+    "task.jam_bounds": [
+     -0.34,
+     -0.22
+    ],
+    "task.step_reach": 2.0,
+    "task.jam_clip": "assets/backhand_right_step_20261203.npz",
+    "task.stand_x": [
+     -0.01,
+     0.1
+    ],
+    "task.quiet_probability": 0.3,
+    "task.mocap_delay_ticks": [
+     0,
+     5
+    ],
+    "task.arm_delay_probability": 1.0,
+    "task.hold_action_slow": -100.0,
+    "task.landing": 4.0,
+    "task.landing_fine_std": 0.07,
+    "task.racket_steady": 2.0,
+    "task.racket_steady_step": 0.0,
+    "task.racket_swing": 2.0,
+    "task.torque_limit": -10.0,
+    "task.torque_limit_step": 0.0,
+    "task.direct_rate_zero_at_limit": false
+   }
+  },
+  {
+   "name": "ft197",
+   "from": "ft172",
+   "start": 199000,
+   "stop": 203000,
+   "change": "joint state up to 12 ms old; the robot is turned slowly in the wait and turned back; torque limit penalty -10 -> -15; seed 1",
+   "settings": {
+    "seed": 1,
+    "ema_decay": 0.999,
+    "learn.batch": 2048,
+    "sim.actuator_fit": "assets/actuators/fit8e_train.json",
+    "sim.actuator_blend": [
+     0.3,
+     1.3
+    ],
+    "sim.actuator_nominal": 1.0,
+    "sim.right_arm_mass_scale": [
+     0.78,
+     1.0
+    ],
+    "sim.right_arm_mass_nominal": 0.82,
+    "sim.state_snapshots": true,
+    "task.extra_bank": "lineage/assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_twist095_straight_jamclip4_fhrates.npz",
+    "task.extra_probability": 0.6,
+    "task.extra_cruise_s": [
+     0.0,
+     0.04
+    ],
+    "task.extra_cruise_step": 0.0,
+    "task.extra_cruise_taper": true,
+    "task.extra_cruise_brake": 1.0,
+    "task.feet_slip": 0.0,
+    "task.hold_still": 2.0,
+    "task.arm_rest": 2.0,
+    "task.side_bounds": [
+     -0.68,
+     -0.34,
+     0.44
+    ],
+    "task.jam_bounds": [
+     -0.34,
+     -0.22
+    ],
+    "task.step_reach": 2.0,
+    "task.jam_clip": "assets/backhand_right_step_20261203.npz",
+    "task.stand_x": [
+     -0.01,
+     0.1
+    ],
+    "task.stance_turn_rate": 1.0,
+    "task.stance_turn": 0.3,
+    "task.stance_turn_limit": 0.4,
+    "task.stance_turn_speed": 0.25,
+    "task.stance_turn_return": true,
+    "task.quiet_probability": 0.3,
+    "task.mocap_delay_ticks": [
+     0,
+     5
+    ],
+    "task.state_age_s": [
+     0.0,
+     0.012
+    ],
+    "task.arm_delay_probability": 1.0,
+    "task.hold_action_slow": -100.0,
+    "task.landing": 4.0,
+    "task.landing_fine_std": 0.07,
+    "task.racket_steady": 2.0,
+    "task.racket_steady_step": 0.0,
+    "task.racket_swing": 2.0,
+    "task.torque_limit": -15.0,
+    "task.torque_limit_step": 0.0,
+    "task.direct_rate_zero_at_limit": false
+   }
+  },
+  {
+   "name": "ft200",
+   "from": "ft197",
+   "start": 203000,
+   "stop": 205000,
+   "change": "border between forehand and backhand -0.34 -> -0.46 m, with a question bank solved for it; the arms also rest at the end of the stroke",
+   "settings": {
+    "seed": 1,
+    "ema_decay": 0.999,
+    "learn.batch": 2048,
+    "sim.actuator_fit": "assets/actuators/fit8e_train.json",
+    "sim.actuator_blend": [
+     0.3,
+     1.3
+    ],
+    "sim.actuator_nominal": 1.0,
+    "sim.right_arm_mass_scale": [
+     0.78,
+     1.0
+    ],
+    "sim.right_arm_mass_nominal": 0.82,
+    "sim.state_snapshots": true,
+    "task.extra_bank": "assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_twist095_straight_jamclip4_wide46_seam130_fhrates.npz",
+    "task.extra_probability": 0.6,
+    "task.extra_cruise_s": [
+     0.0,
+     0.04
+    ],
+    "task.extra_cruise_step": 0.0,
+    "task.extra_cruise_taper": true,
+    "task.extra_cruise_brake": 1.0,
+    "task.feet_slip": 0.0,
+    "task.hold_still": 2.0,
+    "task.arm_rest": 2.0,
+    "task.arm_rest_return_s": 1.0,
+    "task.side_bounds": [
+     -0.68,
+     -0.46,
+     0.44
+    ],
+    "task.jam_bounds": [
+     -0.46,
+     -0.22
+    ],
+    "task.step_reach": 2.0,
+    "task.jam_clip": "assets/backhand_right_step_20261203.npz",
+    "task.stand_x": [
+     -0.01,
+     0.1
+    ],
+    "task.stance_turn_rate": 1.0,
+    "task.stance_turn": 0.3,
+    "task.stance_turn_limit": 0.4,
+    "task.stance_turn_speed": 0.25,
+    "task.stance_turn_return": true,
+    "task.quiet_probability": 0.3,
+    "task.mocap_delay_ticks": [
+     0,
+     5
+    ],
+    "task.state_age_s": [
+     0.0,
+     0.012
+    ],
+    "task.arm_delay_probability": 1.0,
+    "task.hold_action_slow": -100.0,
+    "task.landing": 4.0,
+    "task.landing_fine_std": 0.07,
+    "task.racket_steady": 2.0,
+    "task.racket_steady_step": 0.0,
+    "task.racket_swing": 2.0,
+    "task.torque_limit": -15.0,
+    "task.torque_limit_step": 0.0,
+    "task.direct_rate_zero_at_limit": false
+   }
+  },
+  {
+   "name": "ft224",
+   "from": "ft200",
+   "start": 205000,
+   "stop": 209000,
+   "change": "roll and pitch from the IMU, with noise; pushes of 10-70 N on the trunk in the wait; pelvis held upright; the dynamics model is fitted again for 300 iterations first",
+   "settings": {
+    "seed": 1,
+    "wm_refit_iterations": 300,
+    "ema_decay": 0.999,
+    "learn.batch": 2048,
+    "sim.actuator_fit": "assets/actuators/fit8e_train.json",
+    "sim.actuator_blend": [
+     0.3,
+     1.3
+    ],
+    "sim.actuator_nominal": 1.0,
+    "sim.right_arm_mass_scale": [
+     0.78,
+     1.0
+    ],
+    "sim.right_arm_mass_nominal": 0.82,
+    "sim.state_snapshots": true,
+    "task.extra_bank": "assets/general_questions_v1_g1234_urdf2_home058_split034_steady1_twist095_straight_jamclip4_wide46_seam130_fhrates.npz",
+    "task.extra_probability": 0.6,
+    "task.extra_cruise_s": [
+     0.0,
+     0.04
+    ],
+    "task.extra_cruise_step": 0.0,
+    "task.extra_cruise_taper": true,
+    "task.extra_cruise_brake": 1.0,
+    "task.feet_slip": 0.0,
+    "task.hold_still": 2.0,
+    "task.hold_upright": 1.0,
+    "task.hold_upright_std": 0.03,
+    "task.arm_rest": 2.0,
+    "task.arm_rest_return_s": 1.0,
+    "task.side_bounds": [
+     -0.68,
+     -0.46,
+     0.44
+    ],
+    "task.jam_bounds": [
+     -0.46,
+     -0.22
+    ],
+    "task.step_reach": 2.0,
+    "task.jam_clip": "assets/backhand_right_step_20261203.npz",
+    "task.stand_x": [
+     -0.01,
+     0.1
+    ],
+    "task.push_force_rate": 0.2,
+    "task.stance_turn_rate": 1.0,
+    "task.stance_turn": 0.3,
+    "task.stance_turn_limit": 0.4,
+    "task.stance_turn_speed": 0.25,
+    "task.stance_turn_return": true,
+    "task.quiet_probability": 0.3,
+    "task.mocap_rpy_bias": [
+     0.0,
+     0.0,
+     0.008727
+    ],
+    "task.mocap_rpy_noise": [
+     0.0,
+     0.0,
+     0.005236
+    ],
+    "task.mocap_delay_ticks": [
+     0,
+     5
+    ],
+    "task.imu_tilt_probability": 1.0,
+    "task.imu_tilt_drift": [
+     0.0,
+     0.0
+    ],
+    "task.imu_gravity_noise": 0.05,
+    "task.state_age_s": [
+     0.0,
+     0.012
+    ],
+    "task.arm_delay_probability": 1.0,
+    "task.hold_action_slow": -100.0,
+    "task.landing": 4.0,
+    "task.landing_fine_std": 0.07,
+    "task.racket_steady": 2.0,
+    "task.racket_steady_step": 0.0,
+    "task.racket_swing": 2.0,
+    "task.torque_limit": -15.0,
+    "task.torque_limit_step": 0.0,
+    "task.direct_rate_zero_at_limit": false
+   }
+  }
+ ]
+}
