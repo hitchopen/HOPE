@@ -345,6 +345,8 @@ On step balls, the pelvis moved about 9 cm sideways. The four step backhands not
 Supergate is an offline test that plays many balls at once. It uses its own pinned Planner, so its score is not the
 same as Gate3's. The same bundle gives the same score every time.
 
+> Checked on 2026-12-21: the branch `codex/supergate-tools-20261113` is not in this repository, so the commands below cannot be run for now. Deployment, training and Gate3 do not need Supergate.
+
 ```bash
 # Once, from the repository root. The Supergate sources come from this branch:
 git fetch origin codex/supergate-tools-20261113

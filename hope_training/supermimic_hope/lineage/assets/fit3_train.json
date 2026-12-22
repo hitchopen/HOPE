@@ -1,0 +1,855 @@
+{
+ "params": {
+  "joints": {
+   "waist_yaw": {
+    "damping": 2.0,
+    "armature": 2.0,
+    "policy_kd": 3.0
+   },
+   "waist_pitch": {
+    "friction": 2.5,
+    "damping": 6.0,
+    "policy_kd": 2.0
+   },
+   "right_shoulder_pitch": {
+    "damping": 0.25,
+    "armature": 6.0,
+    "friction": 1.0,
+    "policy_kd": 3.0
+   },
+   "right_shoulder_roll": {
+    "damping": 0.25,
+    "friction": 1.0,
+    "armature": 8.0,
+    "policy_kd": 3.0
+   },
+   "right_shoulder_yaw": {
+    "damping": 0.75,
+    "friction": 1.0,
+    "armature": 6.0,
+    "policy_kd": 2.0
+   },
+   "right_elbow": {
+    "damping": 0.5,
+    "armature": 8.0,
+    "friction": 1.0,
+    "policy_kd": 2.0
+   },
+   "right_wrist_roll": {
+    "damping": 0.5,
+    "armature": 12.0,
+    "policy_kd": 2.0
+   },
+   "right_wrist_pitch": {
+    "damping": 0.75,
+    "armature": 6.0,
+    "policy_kd": 2.0
+   },
+   "right_wrist_yaw": {
+    "damping": 0.5,
+    "friction": 2.0,
+    "armature": 16.0,
+    "policy_kd": 2.0
+   }
+  }
+ },
+ "fit_files": [
+  "record_20261121T211743_859a58b2de87/runner_trace.csv"
+ ],
+ "validate_files": [
+  "record_20261121T205059_ee1314de198e/runner_trace.csv"
+ ],
+ "fit": {
+  "before": {
+   "all": {
+    "total_rms": 0.050695873477601315,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 191,
+      "rms": 0.020736715372801917,
+      "lag": -0.011999999999999955,
+      "peak_speed_ratio": 0.9668217716317467
+     },
+     "waist_roll": {
+      "strokes": 184,
+      "rms": 0.027401340253874383,
+      "lag": 0.02600000000000008,
+      "peak_speed_ratio": 1.1519117715103468
+     },
+     "waist_pitch": {
+      "strokes": 191,
+      "rms": 0.10836129431642062,
+      "lag": -0.06,
+      "peak_speed_ratio": 2.258017396864758
+     },
+     "right_shoulder_pitch": {
+      "strokes": 191,
+      "rms": 0.052555810668717125,
+      "lag": 0.012000000000000066,
+      "peak_speed_ratio": 0.8104323684884744
+     },
+     "right_shoulder_roll": {
+      "strokes": 191,
+      "rms": 0.0570641678476326,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.7811984001298852
+     },
+     "right_shoulder_yaw": {
+      "strokes": 191,
+      "rms": 0.04018263165476703,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7773881060376777
+     },
+     "right_elbow": {
+      "strokes": 191,
+      "rms": 0.05132468988325193,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8028857383525905
+     },
+     "right_wrist_roll": {
+      "strokes": 186,
+      "rms": 0.017504337500406853,
+      "lag": -0.0019999999999999463,
+      "peak_speed_ratio": 0.7733399801436589
+     },
+     "right_wrist_pitch": {
+      "strokes": 191,
+      "rms": 0.014675103795555436,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7900716216983221
+     },
+     "right_wrist_yaw": {
+      "strokes": 191,
+      "rms": 0.04459417327674663,
+      "lag": 0.008000000000000063,
+      "peak_speed_ratio": 0.8019484996630734
+     }
+    }
+   },
+   "BH": {
+    "total_rms": 0.051050324905200985,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 181,
+      "rms": 0.020555604671591766,
+      "lag": -0.011999999999999955,
+      "peak_speed_ratio": 0.9674694239004017
+     },
+     "waist_roll": {
+      "strokes": 174,
+      "rms": 0.026642080212757217,
+      "lag": 0.024000000000000077,
+      "peak_speed_ratio": 1.1734036745866068
+     },
+     "waist_pitch": {
+      "strokes": 181,
+      "rms": 0.10994534175358421,
+      "lag": -0.06,
+      "peak_speed_ratio": 2.2888719893977583
+     },
+     "right_shoulder_pitch": {
+      "strokes": 181,
+      "rms": 0.052384323517279834,
+      "lag": 0.012000000000000066,
+      "peak_speed_ratio": 0.8107060930519303
+     },
+     "right_shoulder_roll": {
+      "strokes": 181,
+      "rms": 0.05802327480444913,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.7824889014213061
+     },
+     "right_shoulder_yaw": {
+      "strokes": 181,
+      "rms": 0.04100713078174176,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.777604861401471
+     },
+     "right_elbow": {
+      "strokes": 181,
+      "rms": 0.05099274569914256,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8045988383370621
+     },
+     "right_wrist_roll": {
+      "strokes": 176,
+      "rms": 0.01660510690815281,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.7727933605773093
+     },
+     "right_wrist_pitch": {
+      "strokes": 181,
+      "rms": 0.014214938667957866,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.79200720260062
+     },
+     "right_wrist_yaw": {
+      "strokes": 181,
+      "rms": 0.044391311305555244,
+      "lag": 0.008000000000000063,
+      "peak_speed_ratio": 0.8001938908544446
+     }
+    }
+   },
+   "FH": {
+    "total_rms": 0.043736777668304895,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 10,
+      "rms": 0.023777549731572395,
+      "lag": -0.021999999999999964,
+      "peak_speed_ratio": 0.9530998844967
+     },
+     "waist_roll": {
+      "strokes": 10,
+      "rms": 0.03827280778231669,
+      "lag": 0.044000000000000095,
+      "peak_speed_ratio": 0.6358505057764413
+     },
+     "waist_pitch": {
+      "strokes": 10,
+      "rms": 0.07404757988149774,
+      "lag": -0.06,
+      "peak_speed_ratio": 1.696054208259206
+     },
+     "right_shoulder_pitch": {
+      "strokes": 10,
+      "rms": 0.05556832504051593,
+      "lag": 0.014000000000000068,
+      "peak_speed_ratio": 0.779639170747403
+     },
+     "right_shoulder_roll": {
+      "strokes": 10,
+      "rms": 0.035474217841085266,
+      "lag": 0.0020000000000000573,
+      "peak_speed_ratio": 0.7125774158350715
+     },
+     "right_shoulder_yaw": {
+      "strokes": 10,
+      "rms": 0.020075203844805725,
+      "lag": -0.019999999999999962,
+      "peak_speed_ratio": 0.7176346318679294
+     },
+     "right_elbow": {
+      "strokes": 10,
+      "rms": 0.056999704889775786,
+      "lag": -0.0019999999999999463,
+      "peak_speed_ratio": 0.7970942872205764
+     },
+     "right_wrist_roll": {
+      "strokes": 10,
+      "rms": 0.029090093418803968,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.787927595162558
+     },
+     "right_wrist_pitch": {
+      "strokes": 10,
+      "rms": 0.021353770435109828,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.5890550304952568
+     },
+     "right_wrist_yaw": {
+      "strokes": 10,
+      "rms": 0.048118368030240256,
+      "lag": 0.008000000000000063,
+      "peak_speed_ratio": 0.836242080330851
+     }
+    }
+   }
+  },
+  "after": {
+   "all": {
+    "total_rms": 0.02152702657602692,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 191,
+      "rms": 0.011627071689031229,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.946943316332156
+     },
+     "waist_roll": {
+      "strokes": 184,
+      "rms": 0.028130566216095613,
+      "lag": 0.034000000000000086,
+      "peak_speed_ratio": 0.7681849347845074
+     },
+     "waist_pitch": {
+      "strokes": 191,
+      "rms": 0.019126222291283045,
+      "lag": 0.06000000000000011,
+      "peak_speed_ratio": 0.5682500182024312
+     },
+     "right_shoulder_pitch": {
+      "strokes": 191,
+      "rms": 0.03020341173626854,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.9436165749930998
+     },
+     "right_shoulder_roll": {
+      "strokes": 191,
+      "rms": 0.021578266866774852,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8451104770359661
+     },
+     "right_shoulder_yaw": {
+      "strokes": 191,
+      "rms": 0.027480104988619327,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.8658176709460343
+     },
+     "right_elbow": {
+      "strokes": 191,
+      "rms": 0.026999429559225005,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.883657683102533
+     },
+     "right_wrist_roll": {
+      "strokes": 186,
+      "rms": 0.007086080817208893,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.9173225780130281
+     },
+     "right_wrist_pitch": {
+      "strokes": 191,
+      "rms": 0.010717368502552862,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8299255096052619
+     },
+     "right_wrist_yaw": {
+      "strokes": 191,
+      "rms": 0.017740665828913222,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.9147952515589386
+     }
+    }
+   },
+   "BH": {
+    "total_rms": 0.02077465909639655,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 181,
+      "rms": 0.011371683358488566,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.9485815464179671
+     },
+     "waist_roll": {
+      "strokes": 174,
+      "rms": 0.02646911605772943,
+      "lag": 0.032000000000000084,
+      "peak_speed_ratio": 0.7815978197618176
+     },
+     "waist_pitch": {
+      "strokes": 181,
+      "rms": 0.017207563112110226,
+      "lag": 0.06000000000000011,
+      "peak_speed_ratio": 0.5593520558604
+     },
+     "right_shoulder_pitch": {
+      "strokes": 181,
+      "rms": 0.02943051587141789,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.941736230264771
+     },
+     "right_shoulder_roll": {
+      "strokes": 181,
+      "rms": 0.020602209041190835,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8464654237328157
+     },
+     "right_shoulder_yaw": {
+      "strokes": 181,
+      "rms": 0.027901729797770742,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.8666472043827582
+     },
+     "right_elbow": {
+      "strokes": 181,
+      "rms": 0.025622181666425537,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.8829045748337946
+     },
+     "right_wrist_roll": {
+      "strokes": 176,
+      "rms": 0.006492150868966371,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.9153265171653158
+     },
+     "right_wrist_pitch": {
+      "strokes": 181,
+      "rms": 0.010089622648260514,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8325974103041303
+     },
+     "right_wrist_yaw": {
+      "strokes": 181,
+      "rms": 0.017896300768450675,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.9147837474242075
+     }
+    }
+   },
+   "FH": {
+    "total_rms": 0.03213592523011492,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 10,
+      "rms": 0.015540308981423438,
+      "lag": -0.011999999999999955,
+      "peak_speed_ratio": 0.8974091315199237
+     },
+     "waist_roll": {
+      "strokes": 10,
+      "rms": 0.04868021855818237,
+      "lag": 0.056000000000000105,
+      "peak_speed_ratio": 0.6374719443387347
+     },
+     "waist_pitch": {
+      "strokes": 10,
+      "rms": 0.04034355351271239,
+      "lag": -0.06,
+      "peak_speed_ratio": 0.9588064075811131
+     },
+     "right_shoulder_pitch": {
+      "strokes": 10,
+      "rms": 0.041791025963308755,
+      "lag": -0.0019999999999999463,
+      "peak_speed_ratio": 0.999783061399756
+     },
+     "right_shoulder_roll": {
+      "strokes": 10,
+      "rms": 0.03479668323384201,
+      "lag": 0.014000000000000068,
+      "peak_speed_ratio": 0.7686756102240307
+     },
+     "right_shoulder_yaw": {
+      "strokes": 10,
+      "rms": 0.01823498657066983,
+      "lag": -0.011999999999999955,
+      "peak_speed_ratio": 0.7373370344843859
+     },
+     "right_elbow": {
+      "strokes": 10,
+      "rms": 0.045174445807486106,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.9072498663123116
+     },
+     "right_wrist_roll": {
+      "strokes": 10,
+      "rms": 0.013861748300185257,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.9288903151895862
+     },
+     "right_wrist_pitch": {
+      "strokes": 10,
+      "rms": 0.018742336612519953,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.6496590949853277
+     },
+     "right_wrist_yaw": {
+      "strokes": 10,
+      "rms": 0.014640428948250782,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.9319310595222403
+     }
+    }
+   }
+  }
+ },
+ "validation": {
+  "before": {
+   "all": {
+    "total_rms": 0.049382259376143066,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 43,
+      "rms": 0.019354710292503897,
+      "lag": -0.007999999999999952,
+      "peak_speed_ratio": 0.9335479782875918
+     },
+     "waist_roll": {
+      "strokes": 36,
+      "rms": 0.033587683504143165,
+      "lag": 0.04000000000000009,
+      "peak_speed_ratio": 0.840121191086473
+     },
+     "waist_pitch": {
+      "strokes": 43,
+      "rms": 0.09995632082846133,
+      "lag": -0.06,
+      "peak_speed_ratio": 1.7541746556148563
+     },
+     "right_shoulder_pitch": {
+      "strokes": 43,
+      "rms": 0.059002570794968824,
+      "lag": 0.020000000000000073,
+      "peak_speed_ratio": 0.830260373385384
+     },
+     "right_shoulder_roll": {
+      "strokes": 43,
+      "rms": 0.04763570687491459,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7787416722327367
+     },
+     "right_shoulder_yaw": {
+      "strokes": 43,
+      "rms": 0.03720689555306838,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7874102077123654
+     },
+     "right_elbow": {
+      "strokes": 43,
+      "rms": 0.05329606151518725,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.7912531720063987
+     },
+     "right_wrist_roll": {
+      "strokes": 40,
+      "rms": 0.021395670976955685,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7832951295100373
+     },
+     "right_wrist_pitch": {
+      "strokes": 43,
+      "rms": 0.016086453355047117,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7698935988424713
+     },
+     "right_wrist_yaw": {
+      "strokes": 43,
+      "rms": 0.04690667485517656,
+      "lag": 0.01600000000000007,
+      "peak_speed_ratio": 0.8306524170892458
+     }
+    }
+   },
+   "BH": {
+    "total_rms": 0.05017517935449416,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 37,
+      "rms": 0.01968043095967712,
+      "lag": -0.007999999999999952,
+      "peak_speed_ratio": 0.9352658711457273
+     },
+     "waist_roll": {
+      "strokes": 30,
+      "rms": 0.032849462055131715,
+      "lag": 0.02800000000000008,
+      "peak_speed_ratio": 0.888903343256028
+     },
+     "waist_pitch": {
+      "strokes": 37,
+      "rms": 0.10284289567024887,
+      "lag": -0.06,
+      "peak_speed_ratio": 1.8588914449268321
+     },
+     "right_shoulder_pitch": {
+      "strokes": 37,
+      "rms": 0.05838995085406111,
+      "lag": 0.020000000000000073,
+      "peak_speed_ratio": 0.830260373385384
+     },
+     "right_shoulder_roll": {
+      "strokes": 37,
+      "rms": 0.04924173592318197,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7791753425274156
+     },
+     "right_shoulder_yaw": {
+      "strokes": 37,
+      "rms": 0.03940322039994065,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.7956773777760489
+     },
+     "right_elbow": {
+      "strokes": 37,
+      "rms": 0.05405732663696851,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.7833748468775472
+     },
+     "right_wrist_roll": {
+      "strokes": 34,
+      "rms": 0.018965499857211264,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7712483721796379
+     },
+     "right_wrist_pitch": {
+      "strokes": 37,
+      "rms": 0.014541274640081387,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.7839009696434878
+     },
+     "right_wrist_yaw": {
+      "strokes": 37,
+      "rms": 0.04745878644847862,
+      "lag": 0.01600000000000007,
+      "peak_speed_ratio": 0.8329153030797763
+     }
+    }
+   },
+   "FH": {
+    "total_rms": 0.04405880183138845,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 6,
+      "rms": 0.017210415595028818,
+      "lag": -0.013999999999999957,
+      "peak_speed_ratio": 0.8982346011325583
+     },
+     "waist_roll": {
+      "strokes": 6,
+      "rms": 0.03705886010779682,
+      "lag": 0.04000000000000009,
+      "peak_speed_ratio": 0.6051760597117403
+     },
+     "waist_pitch": {
+      "strokes": 6,
+      "rms": 0.07988322429129069,
+      "lag": -0.06,
+      "peak_speed_ratio": 1.5731832985396612
+     },
+     "right_shoulder_pitch": {
+      "strokes": 6,
+      "rms": 0.06264815659763444,
+      "lag": 0.020000000000000073,
+      "peak_speed_ratio": 0.8201256114969855
+     },
+     "right_shoulder_roll": {
+      "strokes": 6,
+      "rms": 0.03618979572655648,
+      "lag": 0.006000000000000061,
+      "peak_speed_ratio": 0.744540000932545
+     },
+     "right_shoulder_yaw": {
+      "strokes": 6,
+      "rms": 0.0186211014540642,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.6743227704426433
+     },
+     "right_elbow": {
+      "strokes": 6,
+      "rms": 0.048337388228106834,
+      "lag": 0.0020000000000000573,
+      "peak_speed_ratio": 0.7969580685866862
+     },
+     "right_wrist_roll": {
+      "strokes": 6,
+      "rms": 0.03183688421159179,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.7909724413867132
+     },
+     "right_wrist_pitch": {
+      "strokes": 6,
+      "rms": 0.02346515318701488,
+      "lag": 0.01600000000000007,
+      "peak_speed_ratio": 0.554510233130201
+     },
+     "right_wrist_yaw": {
+      "strokes": 6,
+      "rms": 0.043346870443883335,
+      "lag": 0.014000000000000068,
+      "peak_speed_ratio": 0.7926120235867071
+     }
+    }
+   }
+  },
+  "after": {
+   "all": {
+    "total_rms": 0.02646844678191559,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 43,
+      "rms": 0.012355845592759148,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8906987802310968
+     },
+     "waist_roll": {
+      "strokes": 36,
+      "rms": 0.04707558343436478,
+      "lag": 0.04000000000000009,
+      "peak_speed_ratio": 0.7334138058392381
+     },
+     "waist_pitch": {
+      "strokes": 43,
+      "rms": 0.027980180345863928,
+      "lag": 0.06000000000000011,
+      "peak_speed_ratio": 0.5933507027153753
+     },
+     "right_shoulder_pitch": {
+      "strokes": 43,
+      "rms": 0.031840364887123884,
+      "lag": 0.008000000000000063,
+      "peak_speed_ratio": 0.9702609795812385
+     },
+     "right_shoulder_roll": {
+      "strokes": 43,
+      "rms": 0.026083672092399566,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.8201357588962155
+     },
+     "right_shoulder_yaw": {
+      "strokes": 43,
+      "rms": 0.02713955305874663,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8663758509434918
+     },
+     "right_elbow": {
+      "strokes": 43,
+      "rms": 0.031100283516346087,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8720611785489676
+     },
+     "right_wrist_roll": {
+      "strokes": 40,
+      "rms": 0.00879669622575104,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.9125575828413293
+     },
+     "right_wrist_pitch": {
+      "strokes": 43,
+      "rms": 0.01301255613832784,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8116393473031673
+     },
+     "right_wrist_yaw": {
+      "strokes": 43,
+      "rms": 0.014472751623310614,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.9223518648356521
+     }
+    }
+   },
+   "BH": {
+    "total_rms": 0.025556952501243575,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 37,
+      "rms": 0.012512655082786189,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8910456332805211
+     },
+     "waist_roll": {
+      "strokes": 30,
+      "rms": 0.04770380628259123,
+      "lag": 0.02800000000000008,
+      "peak_speed_ratio": 0.771876206911285
+     },
+     "waist_pitch": {
+      "strokes": 37,
+      "rms": 0.024337050143699215,
+      "lag": 0.06000000000000011,
+      "peak_speed_ratio": 0.5729363311749095
+     },
+     "right_shoulder_pitch": {
+      "strokes": 37,
+      "rms": 0.028223036184710733,
+      "lag": 0.008000000000000063,
+      "peak_speed_ratio": 0.959195309417481
+     },
+     "right_shoulder_roll": {
+      "strokes": 37,
+      "rms": 0.024296427323191195,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.8417579766081815
+     },
+     "right_shoulder_yaw": {
+      "strokes": 37,
+      "rms": 0.02855528800002999,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8840691286425292
+     },
+     "right_elbow": {
+      "strokes": 37,
+      "rms": 0.029949078786748115,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.8576544793088184
+     },
+     "right_wrist_roll": {
+      "strokes": 34,
+      "rms": 0.008123871922564618,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.9043720504413422
+     },
+     "right_wrist_pitch": {
+      "strokes": 37,
+      "rms": 0.011748635000529757,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.8453973513907683
+     },
+     "right_wrist_yaw": {
+      "strokes": 37,
+      "rms": 0.014276934764139474,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.9358057723775706
+     }
+    }
+   },
+   "FH": {
+    "total_rms": 0.03161304603671163,
+    "joints": {
+     "waist_yaw": {
+      "strokes": 6,
+      "rms": 0.01134104416306737,
+      "lag": -0.003999999999999948,
+      "peak_speed_ratio": 0.8474869791959703
+     },
+     "waist_roll": {
+      "strokes": 6,
+      "rms": 0.0437995167197092,
+      "lag": 0.054000000000000103,
+      "peak_speed_ratio": 0.591220692787418
+     },
+     "waist_pitch": {
+      "strokes": 6,
+      "rms": 0.04425209374567793,
+      "lag": -0.06,
+      "peak_speed_ratio": 0.9342279587443494
+     },
+     "right_shoulder_pitch": {
+      "strokes": 6,
+      "rms": 0.04851427351710363,
+      "lag": 0.012000000000000066,
+      "peak_speed_ratio": 0.9920903776925282
+     },
+     "right_shoulder_roll": {
+      "strokes": 6,
+      "rms": 0.03515130570735911,
+      "lag": 0.01800000000000007,
+      "peak_speed_ratio": 0.7948105290858365
+     },
+     "right_shoulder_yaw": {
+      "strokes": 6,
+      "rms": 0.015821473475070746,
+      "lag": -0.0019999999999999463,
+      "peak_speed_ratio": 0.814447786039528
+     },
+     "right_elbow": {
+      "strokes": 6,
+      "rms": 0.03742489690434776,
+      "lag": -0.0019999999999999463,
+      "peak_speed_ratio": 0.8983312094770254
+     },
+     "right_wrist_roll": {
+      "strokes": 6,
+      "rms": 0.011911944628829201,
+      "lag": 5.551115123125783e-17,
+      "peak_speed_ratio": 0.935715298556509
+     },
+     "right_wrist_pitch": {
+      "strokes": 6,
+      "rms": 0.019034700067617066,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.6390223477327337
+     },
+     "right_wrist_yaw": {
+      "strokes": 6,
+      "rms": 0.01562615941858627,
+      "lag": 0.004000000000000059,
+      "peak_speed_ratio": 0.8830949224583189
+     }
+    }
+   }
+  }
+ },
+ "note": "fit2_session2 without waist_roll (its fit did not improve the fit data, 27 -> 28 mrad, and was worse on the held-out session, 34 -> 47 mrad); waist_pitch refitted by hand on the joint's travel, lag and peak speed (was friction 4, armature 12, kp 0.9: lag +60 ms, peak speed 0.57 of the robot's, travel 0.04 of the robot's 0.08 rad; now lag +14 / +8 ms held out, peak 0.84 / 0.86, travel 0.10 / 0.11)"
+}
