@@ -58,6 +58,19 @@ REMOVE_GEOMS = ("gate3_table_visual", "gate3_table_collision", "gate3_net_collis
 SOLE_SPHERE = re.compile(r"(left|right)_foot\d+_collision")
 
 
+def message_kd(items=()) -> np.ndarray:
+    """``KD`` with the joints named by ``"fragment=value"`` items replaced (``SimCfg.message_kd``): every joint whose
+    name contains the fragment gets that damping."""
+    kd = KD.copy()
+    for item in items:
+        fragment, _, value = str(item).partition("=")
+        hit = [i for i, name in enumerate(JOINTS) if fragment in name]
+        if not hit or not _:
+            raise ValueError(f"message_kd: no joint for {item!r}")
+        kd[hit] = float(value)
+    return kd
+
+
 def build_model(xml: Path = GATE3_XML, check_sha: bool = True) -> tuple[mujoco.MjModel, dict]:
     raw = Path(xml).read_bytes()
     sha = hashlib.sha256(raw).hexdigest()

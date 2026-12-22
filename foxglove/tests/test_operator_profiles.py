@@ -148,7 +148,7 @@ class OperatorProfileTests(unittest.TestCase):
                         command = argv[host_index + 1:]
                         offset = 0
                         if command[0] == "/usr/bin/env":
-                            self.assertRegex(command[1], r"^HOPE_PACKETIZER_PROFILE=(default|model23700|model54000|model137000|model159000|model163000|model196000|model199000|model205000|model213000|model221000)$")
+                            self.assertRegex(command[1], r"^HOPE_PACKETIZER_PROFILE=(default|model23700|model54000|model137000|model159000|model163000|model196000|model199000|model205000|model209000|model213000|model221000)$")
                             self.assertRegex(command[2], r"^HOPE_LIFECYCLE_MACHINE_ID=[0-9a-f]{32}$")
                             offset = 3
                         self.assertEqual(command[offset], helper)

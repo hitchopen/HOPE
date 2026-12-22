@@ -17,8 +17,9 @@ from .landing_timing import TIMING_FIELDS, TIMING_WINDOW_FRAMES, trajectory_pena
 from .learners import LearnCfg, PolicyLearner, WorldModelLearner, cosine_lr
 from .nets import Actor, Critic
 from .replay import Tape
+from .rotations import quat_from_yaw, quat_mul, rotate, yaw_of
 from .sim import SimCfg, WarpSim
-from .task import FourStrokeTask, TaskCfg
+from .task import FourStrokeTask, PushForce, TaskCfg, stance_turn_return_step, stance_turn_step
 
 
 @dataclass
@@ -36,6 +37,12 @@ class TrainCfg:
     # the model learns the new dynamics before the policy follows it.
     wm_refit_iterations: int = 0
     action_noise: float = 0.1  # collection noise per action dimension (paper Table A.5)
+    # The quiet worlds (TaskCfg.quiet_probability) scale their collection noise by the same draw as their sensor noise.
+    # Without this they are not quiet: under noise 0.1 the commands in the hold after a stroke swing by 2.3-2.5 deg (left
+    # hip pitch, 0.15-1 Hz) for every policy, and ``hold_action_slow``'s filter reads 938 / 934 (1e-4 rad2 per tick) for
+    # ft224 209000 / ft238 213000, which read 1.7 / 28.8 without it: the slow swing of 14% of ft238's waits (ft224 1%)
+    # never shows in the training data and grows from run to run (12-17).
+    action_noise_quiet: bool = False
     frames: int = 10  # consecutive 110-D observations the actor receives
     actor_hidden: tuple[int, ...] = (2048, 1024, 512, 256)
     critic_hidden: tuple[int, ...] = (256, 128)
@@ -52,6 +59,11 @@ class TrainCfg:
     # Polyak average of the actor weights per policy update, saved as ``actor_ema``. Consecutive
     # iterates swing by tens of points of hit rate; the average is what evaluate/export use.
     ema_decay: float = 0.99
+    # The actor reads the stored frames of a revised stroke as if the newest command had always been told
+    # (nets.follow_history; saved with the actor as its ``follow`` flag, exported into the bundle's graph). The stream
+    # of the deployed Planner revises strike point and strike time during the swing; without this only the newest of
+    # the ten frames says so.
+    history_follow: bool = False
     learn: LearnCfg = field(default_factory=LearnCfg)
     sim: SimCfg = field(default_factory=SimCfg)
     task: TaskCfg = field(default_factory=TaskCfg)
@@ -67,10 +79,15 @@ class Trainer:
         self.sim = WarpSim(cfg.num_envs, dev, cfg.sim, seed=cfg.seed)
         self.task = FourStrokeTask(self.sim, cfg.task, seed=cfg.seed)
         self.ctx = self.task.context()  # (N, C): sim context + per-env task constants
-        self.f = Dynamics(self.ctx.shape[1], cfg.dynamics_hidden, self.task.dt, amp=cfg.amp).to(dev)
+        # Push forces (TaskCfg.push_force_rate): the dynamics model is told the force of each tick
+        self.push_force = PushForce(cfg.num_envs, dev, cfg.task, self.task.dt) if cfg.task.push_force_rate > 0 else None
+        self.f = Dynamics(self.ctx.shape[1], cfg.dynamics_hidden, self.task.dt, amp=cfg.amp,
+                          wrench_dim=PushForce.WRENCH if self.push_force is not None else 0).to(dev)
         self.actor = Actor(cfg.frames, cfg.actor_hidden, self.task.active, amp=cfg.amp).to(dev)
+        self.actor.set_follow(cfg.history_follow)
         self.a_prev = torch.zeros(cfg.num_envs, 31, device=dev)
         self.a_prev2 = torch.zeros(cfg.num_envs, 31, device=dev)
+        self.a_slow = torch.zeros(cfg.num_envs, 62, device=dev)  # two running means of the action (TaskCfg.hold_action_slow)
         self.task.reset(torch.arange(cfg.num_envs, device=dev), initial=True)
         critic_dim = self.task.critic_obs(self.sim.state(), self.a_prev, self.task.tape(), self.ctx).shape[1]
         self.critic = Critic(critic_dim, cfg.critic_hidden).to(dev)
@@ -84,8 +101,18 @@ class Trainer:
         self.steps = 0
         self.q_prev = self.task.q0.clone()
         self.push_eval, self.pushes = False, 0  # evaluation tools switch pushes on explicitly
+        self.turn_left = torch.zeros(cfg.num_envs, device=dev)  # what is left of each robot's stance turn (TaskCfg.stance_turn_rate)
+        self.stance_turn_ticks = 0
+        self.turned = torch.zeros(cfg.num_envs, dtype=torch.bool, device=dev)  # a stance turn was made in this episode
+        self.turn_total = torch.zeros(cfg.num_envs, device=dev)  # TaskCfg.stance_turn_return: the turn made in this hold ...
+        self.turn_phase = torch.zeros(cfg.num_envs, dtype=torch.long, device=dev)  # ... and its phase (0 none, 1 out, 2 back)
         frame = self.task.frame(self.sim.state(), self.a_prev, self.task.tape(), noise=True)
         self.history = frame[:, None].repeat(1, cfg.frames, 1)
+        # TaskCfg.target_move_history: the target's moves so far (the tape's ``mv_cum``) at each stored frame
+        self.history_mv = torch.zeros(cfg.num_envs, cfg.frames, 3, device=frame.device)
+        # tools/distill_tilt.py: the history of the same frames without the mocap attitude bias (``frame(clean_twin=True)``);
+        # while it is set, ``obs_pair`` holds what the actor read at the last tick and its unbiased twin.
+        self.twin, self.obs_pair = None, None
 
     # ------------------------------------------------------------------ collection
     @torch.no_grad()
@@ -98,15 +125,28 @@ class Trainer:
         for _ in range(n):
             s = sim.state()
             tape = task.tape()
-            frame = task.frame(s, self.a_prev, tape, noise=True)
+            if self.twin is None:
+                frame = task.frame(s, self.a_prev, tape, noise=True)
+            else:
+                frame, clean = task.frame(s, self.a_prev, tape, noise=True, clean_twin=True)
+                self.twin = torch.cat((self.twin[:, 1:], clean[:, None]), 1)
             self.history = torch.cat((self.history[:, 1:], frame[:, None]), 1)
             if learn:
                 self.actor.norm.update(frame)
-            a = self.actor(self.history)
+            if "mv_cum" in tape:  # the stored frames read as if the target had always been where it is now
+                self.history_mv = torch.cat((self.history_mv[:, 1:], tape["mv_cum"][:, None]), 1)
+                obs = task.shifted_history(self.history, self.history_mv[:, :-1], tape["mv_cum"])
+                twin = None if self.twin is None else task.shifted_history(self.twin, self.history_mv[:, :-1], tape["mv_cum"])
+            else:
+                obs, twin = self.history.clone() if self.twin is not None else self.history, self.twin
+            a = self.actor(obs)
+            if self.twin is not None:
+                self.obs_pair = (obs, twin.clone())
             if noise:
-                a = (a + noise * torch.randn_like(a)) * task.active
+                size = noise * task.noise_scale[:, None] if cfg.action_noise_quiet else noise
+                a = (a + size * torch.randn_like(a)) * task.active
             q_cmd = task.qdes(a)
-            q_exec = torch.where(task.delay[:, None], self.q_prev, q_cmd)
+            q_exec = task.executed(q_cmd, self.q_prev, task.delay, task.arm_delay)
             if cfg.task.entry_handoff_s > 0 and cfg.task.entry_handoff_probability > 0:
                 # Entry handoff: the plant runs the blended PD; the tape logs the equivalent target.
                 q_exec, q_pd, kp, kd = task.handoff(s, q_exec, tape, sim.kp, sim.kd)
@@ -114,20 +154,37 @@ class Trainer:
                 q_pd, kp, kd = q_exec, None, None
             if learn:
                 self.f.update_normalization(s, q_exec)
+            wrench = None
+            if self.push_force is not None:  # a force on the torso through this tick (training only unless ``push_eval``)
+                may = ((tape["in_hold"] > 0.5) | (tape["idle"] > 0.5)) & (tape["handoff"] <= 0) & bool(learn or self.push_eval)
+                force, above = self.push_force.step(may)
+                sim.set_push(force, above)
+                wrench = PushForce.wrench(s, force, above)
             sim.step(q_pd, kp, kd)
             s_next = sim.state()
             task.advance()
             nxt = task.tape()
-            reward, terms = task.reward(s_next, a, self.a_prev, nxt, detail=True, a_prev2=self.a_prev2, s_prev=s, q_exec=q_exec)
+            slow = cfg.task.hold_action_slow != 0
+            reward, terms = task.reward(s_next, a, self.a_prev, nxt, detail=True, a_prev2=self.a_prev2, s_prev=s, q_exec=q_exec,
+                                        a_slow=self.a_slow if slow else None)
             terminated = task.terminated(s_next, nxt)
             truncated = task.timed_out() & ~terminated
+            tc = cfg.task
+            if tc.stance_turn_rate > 0 and tc.stance_turn_reset and (learn or self.push_eval):
+                # TaskCfg.stance_turn_reset: a hold that was turned ends -> the episode ends with it
+                leave = self.turned & ~((nxt["in_hold"] > 0.5) & (nxt["idle"] < 0.5)) & ~terminated
+                truncated = truncated | leave
             done = terminated | truncated
             record = dict(s=s, qdes=q_exec, a=a, a_prev=self.a_prev, qcmd_prev=self.q_prev, frame=frame,
-                          delay=task.delay.float(), **{"tape/" + k: v for k, v in tape.items() if k != "q0"})
+                          delay=task.delay.float(), arm_delay=task.arm_delay.float(), **{"tape/" + k: v for k, v in tape.items() if k != "q0"})
+            if wrench is not None:
+                record["wrench"] = wrench
+            if slow:  # the means before this tick's action, as ``a_prev`` is the action before it
+                record["a_slow"] = self.a_slow
+                self.a_slow = task.slow_action(self.a_slow, a, nxt)
             # Random pushes (training only unless ``self.push_eval``): a velocity kick on the root after this
             # tick. The window boundary keeps the kick out of the dynamics model's training pairs.
             pushed = torch.zeros_like(done)
-            tc = cfg.task
             if tc.push_rate > 0 and (learn or self.push_eval):
                 pushed = (torch.rand(len(done), device=done.device) < tc.push_rate * task.dt) & ~done
                 ids = pushed.nonzero().flatten()
@@ -139,6 +196,26 @@ class Trainer:
                     kick[:, 5] *= tc.push_yaw
                     sim.qvel[ids, :6] += kick
                     self.pushes += len(ids)
+            # Stance turns (training only unless ``self.push_eval``): in the hold after a stroke the whole robot is
+            # turned slowly about the vertical through its pelvis; each tick of a turn is a window boundary too.
+            if tc.stance_turn_rate > 0 and (learn or self.push_eval):
+                after = (nxt["in_hold"] > 0.5) & (nxt["idle"] < 0.5) & ~done
+                n = len(done)
+                rand, draw = torch.rand(n, device=done.device), torch.rand(n, device=done.device)
+                if tc.stance_turn_return:
+                    remain = task.wait.clamp(min=0).float() * task.dt  # until the next ball arrives (0 while none is scheduled)
+                    step, self.turn_left, self.turn_total, self.turn_phase = stance_turn_return_step(
+                        yaw_of(sim.qpos[:, 3:7]), self.turn_left, self.turn_total, self.turn_phase, after, remain, tc, task.dt, rand, draw)
+                else:
+                    step, self.turn_left = stance_turn_step(yaw_of(sim.qpos[:, 3:7]), self.turn_left, after, tc, task.dt, rand, draw)
+                ids = (step != 0).nonzero().flatten()
+                if len(ids):
+                    turn = quat_from_yaw(step[ids])
+                    sim.qpos[ids, 3:7] = quat_mul(turn, sim.qpos[ids, 3:7])
+                    sim.qvel[ids, 0:3] = rotate(turn, sim.qvel[ids, 0:3])  # the root's linear velocity is in the world frame
+                    pushed = pushed | (step != 0)
+                    self.turned = self.turned | (step != 0)
+                    self.stance_turn_ticks += len(ids)
             if tc.landing_timing_weight > 0:
                 sample = {key: nxt[key].clone() for key in (*TIMING_FIELDS, "timing_aim") if key in nxt}
                 # Mark real episode and push boundaries before any subsequent window can use them.
@@ -158,11 +235,23 @@ class Trainer:
                 task.reset(ids)
                 self.a_prev[ids] = 0.0
                 self.a_prev2[ids] = 0.0
+                self.a_slow[ids] = 0.0
+                self.turned[ids] = False
+                self.turn_left[ids] = 0.0
+                self.turn_total[ids] = 0.0
+                self.turn_phase[ids] = 0
+                if self.push_force is not None:
+                    self.push_force.reset(ids)
                 self.q_prev[ids] = task.q0[ids]
                 s0 = sim.state()
-                first = task.frame(s0, self.a_prev, task.tape(), noise=True)
+                if self.twin is None:
+                    first = task.frame(s0, self.a_prev, task.tape(), noise=True)
+                else:
+                    first, first_clean = task.frame(s0, self.a_prev, task.tape(), noise=True, clean_twin=True)
+                    self.twin[ids] = first_clean[ids, None]
                 # The deployed runner seeds every history slot with the first frame of an episode.
                 self.history[ids] = first[ids, None]
+                self.history_mv[ids] = task.mv_cum[ids, None]
             acc.setdefault("reward", []).append(reward.mean())
             acc.setdefault("terminated", []).append(terminated.float().mean())
             self.steps += 1
@@ -174,13 +263,18 @@ class Trainer:
         """``batches`` stacked window batches for one model update: (batches, B, k, ...)."""
         lc = self.cfg.learn
         n = lc.wm_batches if batches is None else batches
-        b = self.tape.sample(n * lc.wm_batch, lc.wm_window, keys=("s", "qdes"))
+        pushed = ("wrench",) if "wrench" in self.tape.data else ()
+        b = self.tape.sample(n * lc.wm_batch, lc.wm_window, keys=("s", "qdes") + pushed)
         return dict(s=b["s"].unflatten(0, (n, lc.wm_batch)), qdes=b["qdes"].unflatten(0, (n, lc.wm_batch)),
-                    ctx=self.ctx[b["env"]].unflatten(0, (n, lc.wm_batch)))
+                    ctx=self.ctx[b["env"]].unflatten(0, (n, lc.wm_batch)),
+                    **({"wrench": b["wrench"].unflatten(0, (n, lc.wm_batch))} if pushed else {}))
 
     def policy_batch(self):
         lc = self.cfg.learn
-        b = self.tape.sample(lc.batch, lc.horizon + 1, history=self.cfg.frames - 1)
+        moved = ("tape/mv_cum",) if "tape/mv_cum" in self.tape.data else ()
+        b = self.tape.sample(lc.batch, lc.horizon + 1, history=self.cfg.frames - 1, history_extra=moved)
+        if moved:
+            b["history_mv"] = b.pop("history/tape/mv_cum")
         env = b.pop("env")
         tape = {k[5:]: b.pop(k) for k in [k for k in b if k.startswith("tape/")]}
         # Per-environment constants are not logged every step.
@@ -283,6 +377,9 @@ class Trainer:
             raise ValueError(f"{path} is not a supermimic_hope core checkpoint")
         self.actor.load_state_dict(payload["actor"])
         self.actor_ema.load_state_dict(payload.get("actor_ema", payload["actor"]))
+        if self.cfg.history_follow:  # a run that turns it on from a checkpoint trained without it
+            self.actor.set_follow(True)
+            self.actor_ema.set_follow(True)
         # A simulator with more context than the checkpoint's (SimCfg.actuator_fit appends one entry): the context
         # is the tail of the critic's and the dynamics model's input, so their first layers, the critic's input
         # normalizer and the optimizers' moments get zero columns there and start as the checkpoint's functions.
