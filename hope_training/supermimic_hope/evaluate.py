@@ -91,9 +91,34 @@ def main(argv=None):
     cfg.task.edge_probability = edge
     # Mocap dropouts (base pose frozen for 0.06-1 s) at this rate per second; 0 unless asked for, like the pushes.
     cfg.task.mocap_dropout_rate = float(opts.get("mocap_dropout", 0.0))
+    # Mocap latency (``mocap_delay=4`` or ``mocap_delay=0,5``: ticks by which the base pose in the frame is old;
+    # TaskCfg.mocap_delay_ticks); pinned to none unless asked for, whatever the checkpoint was trained with.
+    lag = [int(x) for x in opts.get("mocap_delay", "0").split(",")]
+    cfg.task.mocap_delay_ticks = (lag[0], lag[-1])
+    cfg.task.mocap_delay_hold_only = False  # the test delays the pose everywhere (the robot's case), however the checkpoint was trained
     extra = float(opts.get("extra", 0.0))  # share of questions from the Supergate question file (scored as rush)
     cfg.task.extra_probability = extra
     cfg.task.extra_bank = opts.get("extra_bank", cfg.task.extra_bank or "assets/general_questions_v1_g1234_urdf2_home058_split034.npz") if extra > 0 else ""
+    # The Planner's prediction error (``target_error=0.030,0.033,0.035``: what the real sessions showed) and its
+    # refinement before the strike (``refine=0.12,0.18``: seconds before the strike); both off unless asked for.
+    cfg.task.target_error = tuple(float(x) for x in opts["target_error"].split(",")) if "target_error" in opts else (0.0, 0.0, 0.0)
+    cfg.task.target_refine_tts = tuple(float(x) for x in opts["refine"].split(",")) if "refine" in opts else (0.0, 0.0)
+    # trace=<npz of tools/real/revision_traces.py>: the actor is told the real Planner's revisions of recorded balls; trace_floor=<s>: frozen
+    # that long before the strike (0.5 or more = the commit only, as deployed); off unless asked for
+    cfg.task.target_trace = opts.get("trace", "")
+    cfg.task.target_trace_floor_s = float(opts.get("trace_floor", 0.0))
+    cfg.task.target_trace_probability = float(opts.get("trace_share", 1.0))
+    cfg.task.target_move_probability = float(opts.get("move", 0.0))  # the true target moves once mid-stroke (told to the actor); off unless asked for
+    if "move_tts" in opts:
+        cfg.task.target_move_tts = tuple(float(x) for x in opts["move_tts"].split(","))
+    if "move_std" in opts:
+        cfg.task.target_move_std = tuple(float(x) for x in opts["move_std"].split(","))
+    cfg.task.target_stream_s = float(opts.get("stream", 0.0))  # the error streamed and shrinking towards the strike (correlation time, s)
+    cfg.task.retime_probability = float(opts.get("retime", 0.0))  # the strike time moves during the stroke; off unless asked for
+    if "retime_shift" in opts:
+        cfg.task.retime_shift_s = float(opts["retime_shift"])
+    if "retime_max" in opts:
+        cfg.task.retime_max_s = float(opts["retime_max"])
     contact, handoff = apply_physics(cfg, opts)
     # The plane pool is pinned like the other question settings; ``plane=1`` scores only the deploy
     # plane the bank is named after (strike 0.555-0.58 m ahead of the station).
@@ -124,6 +149,15 @@ def main(argv=None):
     name = (f"evaluation_{payload['iteration']}{'' if short == 0 else '_short_notice'}{'' if low == 0 else '_low_ball'}"
             f"{'' if jitter == 0 else '_jitter'}{'' if contact == 'pyramidal' else '_' + contact}"
             f"{'' if handoff == 0 else '_handoff'}{'' if rush == 0 else '_rush'}{'' if high == 0 else '_high_ball'}{'' if edge == 0 else '_edge'}{'' if extra == 0 else '_extra'}{'' if cfg.task.mocap_dropout_rate == 0 else '_mocap'}{'' if plane == 0 else '_plane'}{'_push' if trainer.push_eval else ''}.json")
+    if "target_error" in opts:
+        name = name.replace(".json", "_perr" + ("_refine" if "refine" in opts else "") + ("_stream" if "stream" in opts else "") + ".json")
+        result.update(target_error=list(cfg.task.target_error), target_refine_tts=list(cfg.task.target_refine_tts))
+    if cfg.task.mocap_delay_ticks[1] > 0:
+        name = name.replace(".json", f"_mocaplag{cfg.task.mocap_delay_ticks[0]}_{cfg.task.mocap_delay_ticks[1]}.json")
+        result.update(mocap_delay_ticks=list(cfg.task.mocap_delay_ticks))
+    if cfg.task.retime_probability > 0:
+        name = name.replace(".json", "_retime.json")
+        result.update(retime=cfg.task.retime_probability, retime_shift_s=cfg.task.retime_shift_s, retime_max_s=cfg.task.retime_max_s)
     out = Path(opts["out"]) if "out" in opts else path.with_name(name)
     out.write_text(json.dumps(result, indent=2))
     for k, v in result.items():

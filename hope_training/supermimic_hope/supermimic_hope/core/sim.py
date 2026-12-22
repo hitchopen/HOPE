@@ -22,6 +22,14 @@ from .. import a3
 from .dynamics import NJ, STATE
 
 
+def data_file(name: str) -> Path:
+    """The file a setting names. A checkpoint keeps the path of the computer it was trained on (``actuator_fit`` of
+    ft166_196000); where that path does not exist, the published file of the same name is taken."""
+    package, path = Path(__file__).resolve().parents[2], Path(name)
+    places = (path, package / path, package / "assets/actuators" / path.name, package / "lineage/assets" / path.name)
+    return next((p for p in places if p.is_file()), path)
+
+
 @dataclass
 class SimCfg:
     """Startup domain randomization (HOPE recipe; paper Table A.3 has friction and torso COM)."""
@@ -69,6 +77,15 @@ class SimCfg:
     # most on the steep and short-notice strokes whose returns fly long on the robot. With ``actuator_nominal`` = 1 and
     # a blend range around 1 the worlds are the robot's as far as it is known. 0 = the nominal worlds are the MJCF's.
     actuator_nominal: float = 0.0
+    # Each joint at its own place on that scale (2026-12-05). On the robot ft128 163000's backhand racket runs 1.18 x the
+    # commanded speed 60 ms before the commanded instant and 0.88 x at it, 0.85 x in front of the body and 1.08 x far to
+    # the left; its own joint commands replayed in the MJCF / fit3 / fit6 plants give a flat 0.92-0.95 everywhere
+    # (tools/real/replay_speed.py --zones): the shoulder's joints are quicker and swing back further than any of the
+    # plants', the elbow stalls and then surges, and a refit of the same factors does not close it (fit7, held out
+    # 0.658 -> 0.650). With one position for all joints a policy can lean on how the joints move together; here every
+    # fitted joint of a world gets the world's position plus its own offset, uniform in +- this (non-nominal worlds
+    # only; drawn after everything else; not in the world model's context). 0 = as before.
+    actuator_joint_spread: float = 0.0
     # The right arm's weight (2026-11-28). At rest between strokes the robot holds its right shoulder and elbow with
     # 0.81-0.83 of the MJCF's gravity torque (tools/real/static_gravity.py, 2604 rests of the sessions of 2026-11-21 / 23;
     # a Gate3 trace gives 0.96-1.04): the model's right arm is about 18% heavier than the robot's, outside
@@ -197,7 +214,7 @@ class WarpSim:
         # Actuators between the MJCF's and the ones identified on the robot (drawn last, as above).
         self.fit_kp, self.blend = None, torch.zeros(N, device=dev)
         if cfg.actuator_fit:
-            fitted = json.loads(Path(cfg.actuator_fit).read_text())["params"]["joints"]
+            fitted = json.loads(data_file(cfg.actuator_fit).read_text())["params"]["joints"]
             lo, hi = cfg.actuator_blend
             u = unit(keep_nominal=False)
             lam = torch.where(nominal, torch.full((N,), float(cfg.actuator_nominal)), spread(u, cfg.actuator_blend))
@@ -206,10 +223,12 @@ class WarpSim:
             self.fit_kp = torch.ones(a3.NJ, device=dev)
             arrays = {"damping": wp.to_torch(self.m.dof_damping), "friction": wp.to_torch(self.m.dof_frictionloss),
                       "armature": wp.to_torch(self.m.dof_armature)}
-            for name, factors in fitted.items():
+            blended = []  # (array, dof, the MJCF's values, fitted factor, joint's column): for the per-joint offsets below
+            for col, (name, factors) in enumerate(fitted.items()):
                 j = a3.JOINTS.index(name + "_joint")
                 dof = int(self.ix["dof"][j])
                 for key, array in arrays.items():
+                    blended.append((array, dof, array[:, dof].clone(), float(factors.get(key, 1.0)), col))
                     # never exactly zero: the solver's friction rows of a joint exist for every world or for none
                     array[:, dof] *= (1.0 + self.blend * (float(factors.get(key, 1.0)) - 1.0)).clamp_min(1e-3)
                 self.fit_kp[j] = float(factors.get("kp", 1.0))
@@ -221,6 +240,11 @@ class WarpSim:
             mass[:, arm] *= factor[:, None]
             inertia[:, arm] *= factor[:, None, None]
             self.right_arm_factor = factor
+        if cfg.actuator_fit and cfg.actuator_joint_spread > 0.0:
+            offset = (unit((N, len(fitted))) * float(cfg.actuator_joint_spread)).to(dev)  # nominal worlds: 0
+            for array, dof, mjcf, factor, col in blended:
+                array[:, dof] = mjcf * (1.0 + (self.blend + offset[:, col]) * (factor - 1.0)).clamp_min(1e-3)
+            self.joint_blend = self.blend[:, None] + offset
         # kp' = kp * alpha; kd' = kd_message * beta (the MJCF passive joint damping stays as it is, or is blended above).
         kp = torch.as_tensor(a3.KP, dtype=torch.float32, device=dev)[None] * alpha
         kd = torch.as_tensor(a3.KD, dtype=torch.float32, device=dev)[None] * beta

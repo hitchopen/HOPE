@@ -220,6 +220,7 @@ class PolicyLearner:
         cfg, task = self.cfg, self.task
         H = cfg.horizon
         ctx, delay = b["ctx"], b["delay"][:, 0] > 0.5
+        arm_delay = b["arm_delay"][:, 0] > 0.5 if "arm_delay" in b else torch.zeros_like(delay)
         s = b["s"][:, 0]
         a_prev, q_prev = b["a_prev"][:, 0], b["qcmd_prev"][:, 0]
         history = b["history"]
@@ -235,18 +236,29 @@ class PolicyLearner:
         # Entry handoff: inside it the model is driven by the blended command (task.handoff).
         handed = task.cfg.entry_handoff_s > 0 and task.cfg.entry_handoff_probability > 0
         gains = task.gains(ctx) if handed else None
+        # Mocap latency (TaskCfg.mocap_delay_ticks): the frame of step t carries the base pose of ``lag`` steps before. The
+        # tape has the logged one, which is the truth while that step lies before the window; from then on the pose is
+        # the imagined state's own, so what the actor is shown follows what its actions did.
+        late = "mocap_late" in b["tape"]
+        poses = [s[:, :7]]
         for t in range(H):
             tape = {k: v[:, t] for k, v in b["tape"].items()}
             nxt = {k: v[:, t + 1] for k, v in b["tape"].items()}
+            if late:
+                lag = tape["mocap_lag"].long()
+                own = torch.stack(poses, 1).gather(1, (t - lag).clamp(min=0)[:, None, None].expand(-1, 1, 7))[:, 0]
+                tape["mocap_late"] = torch.where((lag <= t)[:, None], own, tape["mocap_late"])
             feats.append(task.critic_obs(s, a_prev, tape, ctx).detach())
             frame = task.frame(s, a_prev, tape, noise=True)
             obs = torch.cat((history, frame[:, None]), 1)
             a = self.actor(obs)
             q_cmd = task.qdes(a, tape["q0"])
-            q_exec = torch.where(delay[:, None], q_prev, q_cmd)
+            q_exec = task.executed(q_cmd, q_prev, delay, arm_delay)
             if handed:
                 q_exec = task.handoff(s, q_exec, tape, *gains)[0]
             s_prev, s = s, self.f(s, q_exec, ctx)
+            if late:
+                poses.append(s[:, :7])
             r = task.reward(s, a, a_prev, nxt, ref_bodies=tuple(x[:, t + 1] for x in ref_bodies), a_prev2=a_prev2,
                             s_prev=s_prev, q_exec=q_exec)
             d = task.term_prob(s, nxt)
