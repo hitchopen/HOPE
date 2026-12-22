@@ -1,11 +1,12 @@
-"""Repeat the fine-tuning steps from ft48_137000 to ft166_196000, one at a time.
+"""Repeat the fine-tuning steps from ft48_137000 to ft166_196000 and on to ft224_209000, one at a time.
 
     python tools/lineage.py                          # the steps in order, what each changed, and missing files
     python tools/lineage.py ft71 [key=value ...]     # train one step
 
-The steps and their settings are in configs/ft166_lineage.json; docs/FT166_196000_EN.md explains them. A step
-continues the newest checkpoint of the step before it (logs/supermimic/*_lineage_<step>/model_<N>.pt). Where there
-is none it takes the released one, which exists for ft48 and ft165 only. ``resume=<model.pt>`` picks another.
+The steps and their settings are in configs/ft166_lineage.json (ft48 to ft166) and configs/ft224_lineage.json (ft166
+to ft224); docs/FT224_209000_EN.md explains them. A step continues the newest checkpoint of the step before it
+(logs/supermimic/*_lineage_<step>/model_<N>.pt). Where there is none it takes the released one, which exists for
+ft48, ft165, ft166 and ft200 only. ``resume=<model.pt>`` picks another.
 """
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG))
 import train  # noqa: E402
 
-LINEAGE = json.loads((PKG / "configs/ft166_lineage.json").read_text())
-RELEASED = {"ft48": "models/ft48_137000/model_137000.pt", "ft165": "lineage/ft165_195000/model_195000.pt"}
+STAGES = [s for name in ("ft166", "ft224") for s in json.loads((PKG / f"configs/{name}_lineage.json").read_text())["stages"]]
+RELEASED = {"ft48": "models/ft48_137000/model_137000.pt", "ft165": "lineage/ft165_195000/model_195000.pt",
+            "ft166": "models/ft166_196000/model_196000.pt", "ft200": "lineage/ft200_205000/model_205000.pt"}
 
 
 def start_checkpoint(stage: dict) -> Path:
@@ -40,7 +42,7 @@ def arguments(stage: dict) -> list[str]:
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    stages = {s["name"]: s for s in LINEAGE["stages"]}
+    stages = {s["name"]: s for s in STAGES}
     if not argv:
         for s in stages.values():
             print(f"{s['name']:6} {s['from']:>5} {s['start']} -> {s['stop']}  {s['change']}")
