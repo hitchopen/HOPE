@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.0-beta.10.field.50
+
+Needs the matching robot-side `hope_policy_models.py` and `hope_lifecycle_supervisor.py`.
+
+- Model picker: adds 「FT224 209000 · 仅接球」 (`model209000`). Same strike range and side split (-0.46) as FT200; it has
+  its own robot-side tuning and its own 来球预测 switch state (`ft224-controls`). It was trained with the tilt of the
+  pelvis IMU: set 「身体倾角」 to 「骨盆 IMU」 before START.
+
 ## 2.2.0-beta.10.field.49
 
 - Setup: clicking 「P1」 (or 「Linux」) while it is already selected no longer counts as a configuration edit, and an edit
