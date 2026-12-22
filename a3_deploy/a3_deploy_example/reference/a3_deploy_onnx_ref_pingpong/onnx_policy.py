@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """ONNX actor wrapper.
 
-The deployed model_21800 graph has the actor input plus a reference-motion clock:
+The historical model_21800 graph has the actor input plus a reference-motion clock:
 
     obs[1, 110], time_step[1, 1]  ->  actions[1, 31] + reference side outputs
 
+FT48-137000 and FT89-159000 use the same clock and stack ten 110-D frames.
 Compact single-input/single-output actors exported from the public training path
 remain supported as well.
 
@@ -14,7 +15,7 @@ the passive head columns of ``raw_action`` to form the applied action, which is 
 back as the next tick's ``last_action`` and passed through the ActionAdapter.
 
 Load-time gates (mirrored by the exporter's manifest):
-  * the trailing input/output dims must be OBS_DIM (110) / NUM_JOINTS (31);
+  * the actor accepts one 110-D frame or ten stacked frames and returns 31 actions;
   * an embedded ``joint_order`` metadata string must equal the canonical order;
   * an embedded ``contract`` metadata string must equal ``hitter_pure``.
 Models without the metadata keys (e.g. hand-authored test actors) load unchecked.
@@ -100,7 +101,11 @@ class OnnxPolicy:
         self._input_name = obs_input.name
         self._time_step_name = "time_step" if "time_step" in inputs else None
         self._output_name = action_output.name
-        self._validate_shape(obs_input.shape, OBS_DIM, "observation input")
+        # FT48 and FT89 stack ten consecutive policy-order frames, oldest first.
+        width = obs_input.shape[-1]
+        self._frame_count = 10 if width == OBS_DIM * 10 else 1
+        self._history = None
+        self._validate_shape(obs_input.shape, OBS_DIM * self._frame_count, "observation input")
         if self._time_step_name is not None:
             self._validate_shape(inputs[self._time_step_name].shape, 1, "time_step input")
         self._validate_shape(action_output.shape, NUM_JOINTS, "raw_action output")
@@ -165,9 +170,20 @@ class OnnxPolicy:
             x[slc] = sdk_values[self._policy_to_sdk]
         return x.reshape(1, OBS_DIM)
 
+    def reset_history(self) -> None:
+        self._history = None
+
     def infer(self, obs: np.ndarray, time_step: int = 0) -> np.ndarray:
         """Run one actor pass and return raw action in MuJoCo/SDK joint order."""
-        feeds = {self._input_name: self._observation_to_policy_order(obs)}
+        frame = self._observation_to_policy_order(obs)
+        if self._frame_count > 1:
+            if self._history is None:
+                self._history = np.repeat(frame, self._frame_count, axis=0)
+            else:
+                self._history[:-1] = self._history[1:]
+                self._history[-1] = frame[0]
+            frame = self._history.reshape(1, -1)
+        feeds = {self._input_name: frame}
         if self._time_step_name is not None:
             feeds[self._time_step_name] = np.asarray([[time_step]], dtype=np.float32)
         policy_action = self._sess.run([self._output_name], feeds)[0]

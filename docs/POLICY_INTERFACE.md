@@ -16,6 +16,20 @@ must all agree with it.
 | ONNX signature | `observation[1, 110] -> raw_action[1, 31]` |
 | Joint order | 31 DOF, see [joint order](#joint-order) |
 
+> **ft48_137000 (SuperMimic 1.0) differs from the table above:**
+>
+> | Property | ft48_137000 |
+> |----------|-------------|
+> | Input | `obs[1, 1100]`: 10 consecutive `hitter_pure` frames of 110 values, oldest first (`obs_frame_history=10`), plus `time_step[1, 1]` |
+> | Action output | `actions[1, 31]`. The ONNX also outputs the reference motion. |
+> | Normalization | Inside the ONNX. Give it raw observations. |
+> | Joint order | The order in the bundle (`joint_names`), **not** the table below. Index 0 is `left_hip_pitch_joint`; the passive head joints are 11 and 16. `joint_ids_map` in `deploy.yaml` maps the joints to the SDK order. |
+> | Action limits | `v11_affine_safe_qdes_v1`: clamps to the safe limits in the bundle |
+> | Export | `hope_training/supermimic_hope/tools/build_bundle.py` |
+>
+> Each 110-value frame uses the terms and order in the observation table below. The Runner reads all of this from the
+> bundle. Do not reorder the columns by hand. [SuperMimic 1.0 guide](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md)
+
 Named observation contracts are defined in one place —
 `hope_training/whole_body_tracking/source/whole_body_tracking/whole_body_tracking/tasks/tracking/actor_observation_contract.py`.
 Each task config selects one via its `actor_obs_contract` key, and the exported ONNX

@@ -1,6 +1,7 @@
 #include "a3_pingpong/pp_humanlike_policy.hpp"
 #include "a3_pingpong/pp_humanlike_contract.hpp"
 #include "a3_pingpong/pp_command_transition.hpp"
+#include "a3_pingpong/pp_arm_guidance.hpp"
 #include <onnxruntime_cxx_api.h>
 #include <yaml-cpp/yaml.h>
 #include <filesystem>
@@ -106,10 +107,12 @@ class PpHumanLikePolicy::Impl {
             throw std::runtime_error("invalid HumanLike joint limits/gains");
         }
       alpha = Vector3(c["alpha_cmd_vel"]);
+      nav_alpha = c["alpha_cmd_vel_nav"] ? Vector3(c["alpha_cmd_vel_nav"]) : alpha;
       lo = Vector3(c["cmd_vel_limit"][0]);
       hi = Vector3(c["cmd_vel_limit"][1]);
       delta = Vector3(c["cmd_transition_guard_max_delta"]);
-      if ((alpha.array() <= 0).any() || (alpha.array() > 1).any() || (delta.array() <= 0).any() ||
+      if ((alpha.array() <= 0).any() || (alpha.array() > 1).any() || (nav_alpha.array() <= 0).any() ||
+          (nav_alpha.array() > 1).any() || (delta.array() <= 0).any() ||
           (lo.array() > hi.array()).any())
         throw std::runtime_error("invalid HumanLike velocity parameters");
       HumanLikeGaitParameters gp;
@@ -163,6 +166,24 @@ class PpHumanLikePolicy::Impl {
       actor = std::make_unique<Network>(env, root / "policy.onnx", "actor_input", "actions", 1427, 25);
     }
 
+    // With independently guided arms, the gait actor has no authority over
+    // their pose. Advance its arm observation with its last requested pose
+    // and zero velocity. The legs, waist, IMU and ankle kinematics continue
+    // to use measured state; the separate arm servo uses measured q and dq.
+    std::array<double, 89> Observation(const robot_io::RobotState& s) const {
+      auto frame = HumanLike25Frame(s, params, velocity, previous, gait.features());
+      if (guide_enabled && !automatic_stand) {
+        for (int i = 0; i < 25; ++i) {
+          const int j = kHumanLike25ToSdk[i];
+          if (j >= 5 && j <= 18) {
+            frame[9 + i] = previous[i] * params.action_scale[j] * params.pos_scale[j];
+            frame[34 + i] = 0.;
+          }
+        }
+      }
+      return frame;
+    }
+
     void Reset(const robot_io::RobotState& s, const robot_io::RobotCommand& entry) {
       if (!PpCommandTransition::Valid(entry) || entry.q_des.size() != 31)
         throw std::invalid_argument("invalid HumanLike entry command");
@@ -181,26 +202,27 @@ class PpHumanLikePolicy::Impl {
         int j = kHumanLike25ToSdk[i];
         previous[i] = (s.q[j] - params.default_q[j]) / params.action_scale[j];
       }
-      const auto frame = HumanLike25Frame(s, params, velocity, previous, gait.features());
+      const auto frame = Observation(s);
       for (int h = 0; h < 16; ++h) std::copy(frame.begin(), frame.end(), history.begin() + h * 89);
       initialized = true;
     }
 
-    robot_io::RobotCommand Step(const robot_io::RobotState& s, const Eigen::Vector3d& input) {
+    robot_io::RobotCommand Step(const robot_io::RobotState& s, const Eigen::Vector3d& input, bool navigation) {
       if (!initialized || !input.allFinite()) throw std::runtime_error("HumanLike not reset or invalid velocity");
       if (s.q.size() != 31 || s.dq.size() != 31 || !s.q.allFinite() || !s.dq.allFinite() ||
           !s.imu_quat_wxyz.allFinite() || !s.imu_gyro.allFinite() || std::abs(s.imu_quat_wxyz.norm() - 1) > .02)
         throw std::runtime_error("invalid HumanLike robot state");
       // Runner uses the vendor configured maximum delta continuously. This is
       // intentionally simpler than the original conditional reversal guard.
+      const auto& command_alpha = navigation ? nav_alpha : alpha;
       for (int i = 0; i < 3; ++i) {
         double t = std::clamp(input[i], lo[i], hi[i]);
         guarded[i] += std::clamp(t - guarded[i], -delta[i], delta[i]);
-        velocity[i] += alpha[i] * (guarded[i] - velocity[i]);
+        velocity[i] += command_alpha[i] * (guarded[i] - velocity[i]);
       }
       if (tick % 10 == 0) {
         gait.Update(guarded, s.imu_quat_wxyz, HumanLikeAnkleInPelvis(s, true), HumanLikeAnkleInPelvis(s, false));
-        const auto frame = HumanLike25Frame(s, params, velocity, previous, gait.features());
+        const auto frame = Observation(s);
         std::move(history.begin() + 89, history.end(), history.begin());
         std::copy(frame.begin(), frame.end(), history.end() - 89);
         const auto& latent = encoder->Run(history.data());
@@ -219,17 +241,44 @@ class PpHumanLikePolicy::Impl {
       // the policy action vector before base_run copies it to previous_action.
       raw = processed;
       auto out = HumanLike25Command(s, params, raw, head);
+      ApplyStandOrWalkArms(s, out, .002);
       previous = raw;
       ++tick;
       if (!PpCommandTransition::Valid(out)) throw std::runtime_error("invalid HumanLike command");
       return out;
     }
 
+    void ApplyStandOrWalkArms(const robot_io::RobotState& state, robot_io::RobotCommand& cmd, double dt) {
+      if (!guide_enabled) return;
+      if (!automatic_stand) guidance.Apply(state, params, dt, cmd);
+      if (switch_pending && PpCommandTransition::Valid(last_arms)) {
+        const double distance = (cmd.q_des.segment<14>(5) - last_arms.q_des.segment<14>(5)).cwiseAbs().maxCoeff();
+        arm_transition.BeginImpedance(last_arms, cmd, std::max(1.25, 2.0 * distance));
+        transition_time = 0.;
+      }
+      switch_pending = false;
+      if (arm_transition.active()) {
+        auto blended = cmd;
+        arm_transition.Apply(transition_time, blended);
+        transition_time += dt;
+        for (auto member : {&robot_io::RobotCommand::q_des, &robot_io::RobotCommand::dq_des,
+                            &robot_io::RobotCommand::tau_ff, &robot_io::RobotCommand::kp, &robot_io::RobotCommand::kd})
+          (cmd.*member).segment<14>(5) = (blended.*member).segment<14>(5);
+      }
+      last_arms = cmd;
+    }
+
+    PpCommandTransition arm_transition;
+    robot_io::RobotCommand last_arms;
+    bool automatic_stand = false, switch_pending = false;
+    double transition_time = 0.;
+    ArmGuidance guidance;
+    bool guide_enabled = false;
     HumanLike25Parameters params;
     HumanLikeGait gait;
     Ort::Env env;
     std::unique_ptr<Network> encoder, actor;
-    Eigen::Vector3d velocity {0, 0, 0}, guarded {0, 0, 0}, alpha, lo, hi, delta;
+    Eigen::Vector3d velocity {0, 0, 0}, guarded {0, 0, 0}, alpha, nav_alpha, lo, hi, delta;
     std::array<double, 25> raw {}, previous {};
     std::array<float, 1424> history {};
     std::array<float, 1427> actor_input {};
@@ -246,9 +295,29 @@ PpHumanLikePolicy::~PpHumanLikePolicy() = default;
 
 void PpHumanLikePolicy::Reset(const robot_io::RobotState& s, const robot_io::RobotCommand& c) { impl_->Reset(s, c); }
 
-robot_io::RobotCommand PpHumanLikePolicy::Step(const robot_io::RobotState& s, const Eigen::Vector3d& v) {
-  return impl_->Step(s, v);
+robot_io::RobotCommand PpHumanLikePolicy::Step(const robot_io::RobotState& s, const Eigen::Vector3d& v, bool navigation) {
+  return impl_->Step(s, v, navigation);
 }
+
+void PpHumanLikePolicy::SetArmGuidance(bool enabled, bool automatic_stand) {
+  if (impl_->guide_enabled && enabled && impl_->automatic_stand != automatic_stand) {
+    impl_->switch_pending = true;
+    impl_->guidance.Reset();
+  }
+  if (!enabled && impl_->guide_enabled) {
+    impl_->guidance.Reset();
+    impl_->arm_transition.Reset();
+    impl_->switch_pending = false;
+  }
+  impl_->automatic_stand = automatic_stand;
+  impl_->guide_enabled = enabled;
+}
+
+void PpHumanLikePolicy::GuideStandArms(const robot_io::RobotState& state, robot_io::RobotCommand& cmd, double dt) {
+  impl_->ApplyStandOrWalkArms(state, cmd, dt);
+}
+
+double PpHumanLikePolicy::gait_phase() const { return impl_->gait.phase(); }
 
 bool PpHumanLikePolicy::settled() const {
   return impl_->initialized && impl_->gait.settled() && impl_->velocity.norm() < .02;

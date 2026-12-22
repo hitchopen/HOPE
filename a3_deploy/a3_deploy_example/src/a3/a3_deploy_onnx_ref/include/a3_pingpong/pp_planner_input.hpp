@@ -62,6 +62,7 @@
 //      [10]=position-fit sample count
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -674,6 +675,16 @@ class PpBallStateInput {
 };
 
 // -------------------------------- base pose ---------------------------------
+// Admission limit for source-stamped mocap, matching the upstream relay.
+// Accepted samples still expire only on the monotonic receipt clock.
+inline constexpr double kBasePoseMaxSourceAgeS = 0.100;
+inline constexpr double kBasePoseHoldAfterS = 0.020;
+// Deadline belongs to the newest admitted real pose after stale/reordered
+// packets are discarded. Dropped packets never refresh its receipt clock.
+// Field 2026-12-02: 0.5 s -> 0.75 s at operator request; a 0.5 s mocap gap had
+// dropped a standing receive into PD_STAND.
+inline constexpr double kBasePoseRescueAfterS = 0.750;
+
 struct PpBaseSample {
   Vec3 pos = Vec3::Zero();
   Vec4 quat = Vec4(1, 0, 0, 0);  // w,x,y,z
@@ -686,8 +697,8 @@ struct PpBaseSample {
   // velocity gate. It is always identical to receipt_wall_s.
   double stamp_wall_s = -1.0;
   double source_wall_s = -1.0;
-  // MDU local wall receipt minus the HDU relay stamp.  This is diagnostic
-  // clock/transport evidence only and is not a freshness input.
+  // MDU wall receipt minus the original source stamp. Used once for stale
+  // admission; retained-pose expiry uses only the monotonic receipt clock.
   double source_clock_delta_s = 0.0;
   std::uint64_t seq = 0;
   double tracking_quality = 0.0;
@@ -696,6 +707,45 @@ struct PpBaseSample {
   std::uint64_t world_frame_id = 0;
   int schema = 0;
   bool authoritative = false;
+  // Policy-only zero-order hold, never a new sensor observation. Wire sequence,
+  // source/receipt timestamps and watchdog age always belong to the real sample.
+  bool held_for_policy = false;
+};
+
+// Freeze the complete last applied pose, including its short gyro correction,
+// instead of continuing attitude propagation through a transport gap. A new real
+// receipt/coordinate frame cannot inherit the old cache, even after a seq reset.
+class PpBasePoseHold {
+ public:
+  PpBaseSample Apply(const PpBaseSample& source, const Vec4& fresh_quat) {
+    PpBaseSample used = source;
+    const bool same_receipt = have_pose_ && receipt_steady_s_ == source.receipt_steady_s &&
+        schema_ == source.schema && calibration_id_ == source.calibration_id &&
+        world_frame_id_ == source.world_frame_id;
+    if (source.held_for_policy && same_receipt) {
+      used.pos = pos_;
+      used.quat = quat_;
+    } else {
+      // No prior applied pose: use the real, age-bounded pose, never nominal
+      // geometry or a prediction. Do not gyro-extrapolate an already held pose.
+      used.quat = source.held_for_policy ? source.quat : fresh_quat;
+      pos_ = used.pos;
+      quat_ = used.quat;
+      receipt_steady_s_ = source.receipt_steady_s;
+      calibration_id_ = source.calibration_id;
+      world_frame_id_ = source.world_frame_id;
+      schema_ = source.schema;
+      have_pose_ = true;
+    }
+    return used;
+  }
+ private:
+  bool have_pose_ = false;
+  double receipt_steady_s_ = -1.;
+  std::uint64_t calibration_id_ = 0, world_frame_id_ = 0;
+  int schema_ = 0;
+  Vec3 pos_ = Vec3::Zero();
+  Vec4 quat_ = Vec4(1, 0, 0, 0);
 };
 
 inline constexpr std::uint64_t kBaseFlagTrackingValid = 1ULL << 0;
@@ -781,6 +831,16 @@ class PpBasePoseInput {
     out.world_frame_id = world_frame_id_;
     out.schema = schema_;
     out.authoritative = authoritative_;
+    out.held_for_policy = false;
+    return true;
+  }
+
+  bool LatestForPolicy(PpBaseSample& out, double max_age_s,
+                       bool require_authoritative = false) const {
+    if (!std::isfinite(max_age_s) || max_age_s < 0.) return false;
+    if (!Latest(out, std::min(max_age_s, kBasePoseRescueAfterS), require_authoritative))
+      return false;
+    out.held_for_policy = out.receipt_age_s > kBasePoseHoldAfterS;
     return true;
   }
 
@@ -893,14 +953,21 @@ class PpBasePoseInput {
     bool reordered = false;
     bool producer_restarted = false;
     bool source_clock_regressed = false;
+    const bool stale = source_clock_delta > kBasePoseMaxSourceAgeS;
     {
       std::lock_guard<std::mutex> lk(mu_);
       producer_restarted = have_schema2_seq_ && wire_seq < last_wire_seq_ &&
           receipt_steady_ >= 0.0 && now_steady - receipt_steady_ > 0.050;
       source_clock_regressed =
           have_source_wall_ && source_wall <= last_source_wall_;
-      if (!producer_restarted && have_schema2_seq_ &&
-          wire_seq <= last_wire_seq_) {
+      if (stale || source_clock_regressed) {
+        // A late/new-sequence packet is not a new measurement. In particular,
+        // it must not reseed an expired mailbox or masquerade as a relay restart.
+        // Keep the pose, sequence, quaternion history and receipt deadline intact.
+        any_ = true;
+        producer_restarted = false;
+      } else if (!producer_restarted && have_schema2_seq_ &&
+                 wire_seq <= last_wire_seq_) {
         // Do not invalidate a good pose because DDS delivered a duplicate or
         // an older sample.  Keeping the old monotonic receipt time means the
         // retained pose still expires normally if the stream really stops.
@@ -932,9 +999,19 @@ class PpBasePoseInput {
         any_ = true;
       }
     }
-    if (reordered) WarnIgnoredSequence_();
+    if (stale) {
+      WarnStaleSource_(source_clock_delta);
+      return;
+    }
+    if (source_clock_regressed) {
+      WarnSourceClockRegression_();
+      return;
+    }
+    if (reordered) {
+      WarnIgnoredSequence_();
+      return;
+    }
     if (producer_restarted) WarnProducerRestart_(wire_seq);
-    if (source_clock_regressed) WarnSourceClockRegression_();
     if (std::fabs(source_clock_delta) > 0.010)
       WarnClockSkew_(source_clock_delta);
   }
@@ -973,14 +1050,25 @@ class PpBasePoseInput {
                  static_cast<unsigned long long>(n));
   }
 
+  void WarnStaleSource_(double age_s) {
+    const std::uint64_t n =
+        stale_source_count_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || n % 250 == 0) {
+      std::fprintf(stderr,
+                   "[pp input audit] DROP base stale source age=%.6f s limit=%.3f s; "
+                   "retained pose and receipt deadline unchanged (count=%llu)\n",
+                   age_s, kBasePoseMaxSourceAgeS,
+                   static_cast<unsigned long long>(n));
+    }
+  }
+
   void WarnSourceClockRegression_() {
     const std::uint64_t n =
         source_clock_regression_count_.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1 || n % 250 == 0) {
       std::fprintf(stderr,
-                   "[pp clock audit] base source wall time did not increase; "
-                   "packet control remains on sequence + local CLOCK_MONOTONIC "
-                   "receipt age (count=%llu)\n",
+                   "[pp input audit] DROP base non-increasing source time; "
+                   "retained pose and receipt deadline unchanged (count=%llu)\n",
                    static_cast<unsigned long long>(n));
     }
   }
@@ -1038,6 +1126,7 @@ class PpBasePoseInput {
   std::atomic<std::uint64_t> ignored_count_{0};
   std::atomic<std::uint64_t> producer_restart_count_{0};
   std::atomic<std::uint64_t> source_clock_regression_count_{0};
+  std::atomic<std::uint64_t> stale_source_count_{0};
 };
 
 }  // namespace a3_pingpong

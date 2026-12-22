@@ -1,0 +1,3 @@
+# model_137000.pt is stored in Git LFS (root .gitattributes). Keep the deployed bytes of the policy files exact.
+*.onnx binary -filter
+*.yaml -text -filter

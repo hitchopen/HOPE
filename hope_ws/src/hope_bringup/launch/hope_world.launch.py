@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import yaml
@@ -12,6 +13,32 @@ def _load_world_config():
     config_path = Path(__file__).resolve().parent.parent / "config" / "hope_world_frame.yaml"
     with config_path.open("r", encoding="utf-8") as handle:
         return yaml.safe_load(handle)["hope_world"]
+
+
+# scripts/ in the source (or symlink-installed) tree, lib/hope_bringup when installed.
+for _scripts in (Path(__file__).resolve().parents[1] / "scripts",
+                 Path(__file__).resolve().parents[3] / "lib" / "hope_bringup"):
+    if (_scripts / "world_frame_selection.py").is_file():
+        sys.path.insert(0, str(_scripts))
+        break
+from world_frame_selection import selected_world_frame  # noqa: E402
+import world_frame_selection  # noqa: E402
+
+
+def selected_world_receipt(config):
+    """(calibrated, sha256) of the world the base-pose wire describes.
+
+    hope keeps the venue receipt of hope_world_frame.yaml. A centre-origin
+    selection is the operator's own confirmed statement about the stream and
+    is content-addressed separately, never under the hope venue receipt.
+    """
+    world_frame = selected_world_frame()
+    contract = config["contract"]
+    if world_frame == "hope":
+        return bool(contract.get("venue_calibrated", False)), str(contract.get("calibration_sha256", ""))
+    table = config["table_m"]
+    return True, world_frame_selection.world_frame_contract_sha256(
+        world_frame, table["length"], table["width"])
 
 
 def _static_tf(parent_frame, child_frame, xyz, rpy):
@@ -78,7 +105,7 @@ def generate_launch_description():
     frames = config["frames"]
     landmarks = config["landmarks_m"]
     offsets = config["mocap_to_base_link"]
-    contract = config["contract"]
+    world_calibrated, world_sha256 = selected_world_receipt(config)
     x_hit = config["planner"]["x_hit"]
     ucb_calibration_file = LaunchConfiguration("ucb_calibration_file")
     base_pose_output_topic = LaunchConfiguration("base_pose_output_topic")
@@ -122,12 +149,8 @@ def generate_launch_description():
                     require_marker_identity, value_type=bool
                 ),
                 "policy_z_offset": config["planner"]["policy_z_offset"],
-                "world_frame_calibrated": bool(
-                    contract.get("venue_calibrated", False)
-                ),
-                "world_frame_sha256": str(
-                    contract.get("calibration_sha256", "")
-                ),
+                "world_frame_calibrated": world_calibrated,
+                "world_frame_sha256": world_sha256,
                 "table_side": table_side,
                 "table_length_m": table_length_m,
                 "table_width_m": table_width_m,

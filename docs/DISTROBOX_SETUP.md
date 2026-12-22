@@ -1,5 +1,7 @@
 # Reproduce the verified HOPE workstation environments
 
+Field operators can use the [computer and robot checklist](operations/field_setup_checklist.md) for the matching checkout and Linux capture dependencies. The `grasping` environment is for Isaac training. Linux field capture uses the `hope` environment in §3.
+
 This is the canonical new-machine setup for the public HOPE repository. It is
 based on the workstation that currently runs the HOPE Isaac, ROS 2 and native
 build workflows successfully. Do not assemble an environment by independently
@@ -15,6 +17,7 @@ robot process.
 | Work | Environment | GPU |
 | --- | --- | --- |
 | Isaac scene smoke, policy train/play/evaluate/export | `grasping` Distrobox | required |
+| SuperMimic 1.0 (ft48_137000) training, evaluation and export, without Isaac; see its guide ([English](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#local-environment-used), [中文](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#本地使用的环境)) | `grasping` Distrobox with `/opt/drone_venv/bin/python`, included in the image | required for training |
 | ROS 2 Jazzy, C++ Planner, native Runner build, Gate 3 and Foxglove Laptop nodes | `hope` Distrobox | not required |
 | Plain MuJoCo reference runner and offline analysis/generation tools | host Python virtual environment | not required |
 
@@ -143,22 +146,21 @@ successfully while Isaac remains unable to use CUDA.
 
 ### 1.4 Clone HOPE
 
-Distrobox shares the host home directory, so clone under `$HOME`. The rest of
+For a field install, keep the checkout already selected in the [setup checklist](operations/field_setup_checklist.md) and use its path in the commands below. For a new clone, Distrobox shares directories under `$HOME`. The rest of
 the documentation uses `$HOME/workspace/HOPE` as the example location; another
 path under `$HOME` is valid if commands are adjusted consistently.
 
 ```bash
 mkdir -p "$HOME/workspace"
-git clone https://github.com/hitchopen/HOPE.git "$HOME/workspace/HOPE"
+git clone --branch codex/retain-ft48-ft89-20261201 --single-branch https://github.com/hitchopen/HOPE.git "$HOME/workspace/HOPE"
 cd "$HOME/workspace/HOPE"
 
 git lfs install
 git lfs pull
-test -s hope_training/whole_body_tracking/checkpoints/policy.onnx
+test -s a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/policy/exported/policy.onnx
 ```
 
-The current model_14600 baseline uses ordinary Git files for its ONNX/deploy
-export and contains no resumable `.pt` checkpoint. Train from scratch, then use
+The archived model_14600 baseline used ordinary Git files for its ONNX/deploy export. For a field clone, use the FT48 model check above. Train from scratch, then use
 a checkpoint from that run for Isaac playback. Git LFS remains available for
 other revisions or optional assets.
 

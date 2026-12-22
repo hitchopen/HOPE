@@ -1,0 +1,69 @@
+/* Live ball state, in the colours of the live 3D panel. Scoped: Foxglove injects extension CSS globally. */
+.hope-ball-state {
+  --fg: #e7edf5;
+  --muted: #8fa0b5;
+  --dim: #5f7288;
+  --card: #0f1722;
+  --line: #26364a;
+  --target: #6cb8ff;
+  --ball: #ffb648;
+  --actual: #ff7a75;
+  --ok: #38c98a;
+  --bad: #f2555a;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  container: hope-ball-state / size;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  background: #0b1017;
+  color: var(--fg);
+  font: 14px/1.4 "IBM Plex Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+.hope-ball-state * { box-sizing: border-box; }
+.hope-ball-state .hb-card {
+  --tone: #8fa0b5;
+  /* The type follows the height of the strip: flat strip, small type; tall strip, readable from afar. */
+  --u: clamp(12px, min(14.5cqh, 1.15cqw), 21px);
+  flex: 0.9 1 300px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1.3);
+  padding: 6px 16px 6px calc(var(--u) + 8px);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: linear-gradient(var(--tone), var(--tone)) 0 0 / 5px 100% no-repeat var(--card);
+  font-size: calc(var(--u) * 1.12);
+}
+.hope-ball-state .hb-ball { flex: 1.45 1 340px; }
+/* Robot: mode on the left, named numbers on the right. As wide as the longest mode name needs. */
+.hope-ball-state .hb-robot { flex: 0 0 min(100%, calc(var(--u) * 30.5)); justify-content: space-between; gap: var(--u); padding-right: calc(var(--u) * 1.3); }
+.hope-ball-state .hb-robot h3 { white-space: nowrap; }
+.hope-ball-state .hb-robot h3 em { margin-left: 0.7em; color: var(--ball); font-style: normal; }
+.hope-ball-state .hb-robot strong { white-space: nowrap; }
+.hope-ball-state .hb-pose { flex: none; display: flex; }
+.hope-ball-state .hb-pose > div { display: grid; grid-template-columns: max-content 5ch; column-gap: calc(var(--u) * 0.65); align-items: baseline; font: 500 calc(var(--u) * 1.45)/1.28 var(--mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.hope-ball-state .hb-pose > div + div { column-gap: calc(var(--u) * 0.3); margin-left: calc(var(--u) * 1.1); padding-left: calc(var(--u) * 1.1); border-left: 1px solid var(--line); }
+.hope-ball-state .hb-pose i { color: var(--muted); font: 400 calc(var(--u) * 1.05)/1 "IBM Plex Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; }
+.hope-ball-state .hb-pose.off { color: var(--dim); }
+.hope-ball-state .incoming, .hope-ball-state .part { --tone: var(--ball); }
+.hope-ball-state .outgoing { --tone: var(--target); }
+.hope-ball-state .lost { --tone: var(--bad); }
+.hope-ball-state .good { --tone: var(--ok); }
+.hope-ball-state h3 { flex: none; min-width: 4.6em; margin: 0; color: var(--muted); font-size: var(--u); font-weight: 500; }
+.hope-ball-state h3 span { display: block; color: var(--dim); font-size: 0.88em; font-weight: 400; }
+.hope-ball-state .hb-card > div { min-width: 0; }
+.hope-ball-state strong { display: block; font-size: calc(var(--u) * 1.95); line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
+.hope-ball-state .incoming strong { color: var(--ball); }
+.hope-ball-state .outgoing strong { color: var(--target); }
+.hope-ball-state .lost strong { color: #ff8a8d; }
+.hope-ball-state p { display: flex; flex-wrap: wrap; gap: 0 1.3em; margin: 0.1em 0 0; }
+.hope-ball-state p span:not(:first-child) { color: var(--muted); }
+.hope-ball-state .yes::before,
+.hope-ball-state .no::before { content: ""; display: inline-block; width: 0.5em; height: 0.5em; margin-right: 0.45em; border-radius: 50%; vertical-align: 0.1em; background: var(--ok); }
+.hope-ball-state .no::before { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }

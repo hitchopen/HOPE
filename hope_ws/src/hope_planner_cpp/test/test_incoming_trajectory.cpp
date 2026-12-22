@@ -30,6 +30,46 @@ IncomingTrajectoryConfig test_config() {
   return config;
 }
 
+TEST(IncomingTrajectory, FeatureTogglePreservesActiveFlight) {
+  auto config = test_config();
+  IncomingTrajectory trajectory(config);
+  for (int i = 0; i < 12; ++i) {
+    trajectory.observe(sample(10.0 + i / 360.0, 1.7 - 3.0 * i / 360.0));
+  }
+  ASSERT_EQ(trajectory.phase(), IncomingPhase::kCollectIncoming);
+  const auto epoch = trajectory.trajectory_epoch();
+  const auto samples = trajectory.retained_samples();
+  const auto mask = trajectory.feature_mask();
+  config.commit_gate_x = 2.2;
+  trajectory.queue_features(config, CommitPredictionConfig{});
+  EXPECT_EQ(trajectory.phase(), IncomingPhase::kCollectIncoming);
+  EXPECT_EQ(trajectory.trajectory_epoch(), epoch);
+  EXPECT_EQ(trajectory.retained_samples(), samples);
+  EXPECT_EQ(trajectory.feature_mask(), mask);
+  trajectory.reset_phase();
+  EXPECT_EQ(trajectory.feature_mask(), mask | 1U);
+  EXPECT_EQ(trajectory.trajectory_epoch(), epoch);
+}
+
+TEST(IncomingTrajectory, LaterSwitchesHaveTheirOwnMaskBitsAndDefaultOff) {
+  // 16 = own_spin (own_bounce_spin), 32 = bounce_prior (the estimators' post-bounce prior).
+  auto config = test_config();
+  CommitPredictionConfig prediction;
+  IncomingTrajectory trajectory(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 0U);
+  config.own_bounce_spin.enabled = true;
+  trajectory.queue_features(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 16U);
+  prediction.estimator.post_bounce_prior_enabled = true;
+  trajectory.queue_features(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 48U);
+  config.own_bounce_spin.enabled = false;
+  trajectory.queue_features(config, prediction);
+  EXPECT_EQ(trajectory.feature_mask() & 48U, 32U);
+  // The four original bits are not touched by the later two.
+  EXPECT_EQ(trajectory.feature_mask() & 15U, IncomingTrajectory(test_config()).feature_mask() & 15U);
+}
+
 TEST(IncomingTrajectory, QuickIncomingSnapshotContainsOnlyCurrentEpoch) {
   IncomingTrajectory trajectory(test_config());
   IncomingTrajectoryUpdate result;

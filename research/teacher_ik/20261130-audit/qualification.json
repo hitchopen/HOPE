@@ -1,0 +1,186 @@
+{
+  "original": {
+    "0": {
+      "n": 4096,
+      "total_qualified": 71217,
+      "dq_changed_vs_base": 0,
+      "dq_changed_identical_stored_vel_error": 0,
+      "reference_velocity_error_disagrees_gt_0p01": 0,
+      "vel_error_disagreement_max": 6.28001998848049e-07,
+      "exact_in_default_gate": 3567,
+      "actual_median_p95": [
+        [
+          0.00013300953287398443,
+          0.07661667466163635,
+          6.192180080688559e-05
+        ],
+        [
+          0.03304070606827736,
+          5.833407044410706,
+          0.2123369760811329
+        ]
+      ],
+      "stored_rows_in_default_gate": 62180
+    },
+    "1": {
+      "n": 4096,
+      "total_qualified": 151467,
+      "dq_changed_vs_base": 0,
+      "dq_changed_identical_stored_vel_error": 0,
+      "reference_velocity_error_disagrees_gt_0p01": 0,
+      "vel_error_disagreement_max": 9.054823522092192e-07,
+      "exact_in_default_gate": 3856,
+      "actual_median_p95": [
+        [
+          0.0002032678748946637,
+          0.09891171008348465,
+          2.840637023382442e-07
+        ],
+        [
+          0.03493649698793888,
+          4.623055338859558,
+          3.607848896081123e-06
+        ]
+      ],
+      "stored_rows_in_default_gate": 143203
+    }
+  },
+  "_steady1": {
+    "0": {
+      "n": 4096,
+      "total_qualified": 71217,
+      "dq_changed_vs_base": 0,
+      "dq_changed_identical_stored_vel_error": 0,
+      "reference_velocity_error_disagrees_gt_0p01": 0,
+      "vel_error_disagreement_max": 6.28001998848049e-07,
+      "exact_in_default_gate": 3567,
+      "actual_median_p95": [
+        [
+          0.00013300953287398443,
+          0.07661667466163635,
+          6.192180080688559e-05
+        ],
+        [
+          0.03304070606827736,
+          5.833407044410706,
+          0.2123369760811329
+        ]
+      ],
+      "stored_rows_in_default_gate": 62180
+    },
+    "1": {
+      "n": 4096,
+      "total_qualified": 151467,
+      "dq_changed_vs_base": 150686,
+      "dq_changed_identical_stored_vel_error": 150686,
+      "reference_velocity_error_disagrees_gt_0p01": 834,
+      "vel_error_disagreement_max": 0.14830461144447327,
+      "exact_in_default_gate": 3856,
+      "actual_median_p95": [
+        [
+          0.0002032678748946637,
+          0.09891171008348465,
+          0.0030006569577381015
+        ],
+        [
+          0.03493649698793888,
+          4.623055338859558,
+          0.08451709896326065
+        ]
+      ],
+      "stored_rows_in_default_gate": 143203
+    }
+  },
+  "_steady1_nearclip_fh": {
+    "0": {
+      "n": 4096,
+      "total_qualified": 72976,
+      "dq_changed_vs_base": 67434,
+      "dq_changed_identical_stored_vel_error": 345,
+      "reference_velocity_error_disagrees_gt_0p01": 0,
+      "vel_error_disagreement_max": 7.450580596923828e-07,
+      "exact_in_default_gate": 3953,
+      "actual_median_p95": [
+        [
+          0.0003201426734449342,
+          0.09487278014421463,
+          3.381800752322306e-06
+        ],
+        [
+          0.009890323039144278,
+          0.9028731733560562,
+          0.1097696851938963
+        ]
+      ],
+      "stored_rows_in_default_gate": 70573
+    },
+    "1": {
+      "n": 4096,
+      "total_qualified": 151467,
+      "dq_changed_vs_base": 150686,
+      "dq_changed_identical_stored_vel_error": 150686,
+      "reference_velocity_error_disagrees_gt_0p01": 834,
+      "vel_error_disagreement_max": 0.14830461144447327,
+      "exact_in_default_gate": 3856,
+      "actual_median_p95": [
+        [
+          0.0002032678748946637,
+          0.09891171008348465,
+          0.0030006569577381015
+        ],
+        [
+          0.03493649698793888,
+          4.623055338859558,
+          0.08451709896326065
+        ]
+      ],
+      "stored_rows_in_default_gate": 143203
+    }
+  },
+  "_steady1_nearclip_bh": {
+    "0": {
+      "n": 4096,
+      "total_qualified": 71217,
+      "dq_changed_vs_base": 0,
+      "dq_changed_identical_stored_vel_error": 0,
+      "reference_velocity_error_disagrees_gt_0p01": 0,
+      "vel_error_disagreement_max": 6.28001998848049e-07,
+      "exact_in_default_gate": 3567,
+      "actual_median_p95": [
+        [
+          0.00013300953287398443,
+          0.07661667466163635,
+          6.192180080688559e-05
+        ],
+        [
+          0.03304070606827736,
+          5.833407044410706,
+          0.2123369760811329
+        ]
+      ],
+      "stored_rows_in_default_gate": 62180
+    },
+    "1": {
+      "n": 4096,
+      "total_qualified": 153511,
+      "dq_changed_vs_base": 153460,
+      "dq_changed_identical_stored_vel_error": 9963,
+      "reference_velocity_error_disagrees_gt_0p01": 61,
+      "vel_error_disagreement_max": 0.13879771530628204,
+      "exact_in_default_gate": 4063,
+      "actual_median_p95": [
+        [
+          0.0001750067385728471,
+          0.08507929742336273,
+          0.004299712600186467
+        ],
+        [
+          0.015082585392519832,
+          1.2739496529102325,
+          0.11365087144076824
+        ]
+      ],
+      "stored_rows_in_default_gate": 152114
+    }
+  }
+}

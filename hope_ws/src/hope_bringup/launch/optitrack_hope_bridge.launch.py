@@ -9,9 +9,11 @@ Sibling of avatar_pro_hope_bridge.launch.py (ChingMu/VRPN backend); both emit
 the identical HOPE topic contract, so everything downstream is unchanged.
 The driver first applies motive_to_world from hope_world_frame.yaml to every
 published world pose and point (body-local ModelDef coordinates stay local).
+HOPE_LIFECYCLE_WORLD_FRAME=center_* (the Foxglove world-frame selection) replaces
+that venue transform with the centre-origin one from world_frame_selection.py.
 The default accepts the current named Motive body without a file hash or
 marker-layout pin and assumes its identity marker-to-pelvis transform.
-Use localization_source:=motive_asset for the optional pinned 17-marker check. Legacy
+Use localization_source:=motive_asset for the optional side-specific 12-marker check. Legacy
 V2/V3 capture services are opt-in with localization_source:=calibration and
 start_calibration:=true. It publishes the same schema-2 base-pose contract. In P2 table-side mode the relay rotates all
 world poses 180 degrees about the table centre before Planner/base consumers.
@@ -36,13 +38,13 @@ TODO before running on hardware (see docs/operations/run_mocap.md):
     'Ball' or 'ball', canonical downstream name 'Ball').
     The selected ``tracked_marker_frame`` overrides the marker aggregate's
     default UCB_P1 asset so P2 calibration receives UCB_P2 marker messages.
-  * after verifying/importing the pelvis-aligned 17-station sticker asset, name it for
-    the selected UCB frame, restart NatNet to refresh MODELDEF, and generate a
-    fresh calibration/ucb_robot_to_pelvis.json receipt before policy entry.
 """
 
 import ipaddress
+import os
+import sys
 from pathlib import Path
+from typing import List
 
 import yaml
 
@@ -50,10 +52,71 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitution import Substitution
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
-from launch_ros.substitutions import FindPackageShare
+from launch_ros.substitutions import ExecutableInPackage, FindPackageShare
+
+
+# scripts/ in the source (or symlink-installed) tree, lib/hope_bringup when installed.
+for _scripts in (Path(__file__).resolve().parents[1] / "scripts",
+                 Path(__file__).resolve().parents[3] / "lib" / "hope_bringup"):
+    if (_scripts / "world_frame_selection.py").is_file():
+        sys.path.insert(0, str(_scripts))
+        break
+from world_frame_selection import selected_world_frame  # noqa: E402
+import world_frame_selection  # noqa: E402
+
+
+# Motive names the robot's rigid body after the robot, not after a table end. The driver renames it
+# to the canonical body of the selected end, so P1 / P2 only chooses the coordinate transform.
+DEFAULT_ROBOT_BODY = "UCB_A3"
+LEGACY_NAME_ALIASES = ("ball=Ball", "P1=UCB_P1", "P2=UCB_P2")
+_RESERVED_BODY_NAMES = {"Ball", "ball", "PPT", "P1", "P2", "UCB_P1", "UCB_P2"}
+
+
+def driver_name_aliases(robot_body, tracked_frame):
+    """Driver ``SOURCE=CANONICAL`` aliases with ``robot_body`` streamed as ``tracked_frame``.
+
+    An asset that is still named exactly UCB_P1 / UCB_P2 keeps working: the driver prefers an exact
+    canonical name over an alias. An empty ``robot_body`` keeps only the legacy aliases.
+    """
+    robot_body, tracked_frame = str(robot_body).strip(), str(tracked_frame).strip()
+    if tracked_frame not in ("UCB_P1", "UCB_P2"):
+        raise ValueError("tracked_marker_frame must be UCB_P1 or UCB_P2")
+    if robot_body in ("", tracked_frame):
+        return list(LEGACY_NAME_ALIASES)
+    if robot_body in _RESERVED_BODY_NAMES or "=" in robot_body or any(c.isspace() for c in robot_body):
+        raise ValueError(f"robot_body_name {robot_body!r} is reserved or malformed")
+    return [entry for entry in LEGACY_NAME_ALIASES if entry.split("=")[1] != tracked_frame] + [
+        f"{robot_body}={tracked_frame}"]
+
+
+class RobotBodyAliases(Substitution):
+    """The driver alias list, as text for a typed string-array parameter."""
+
+    def __init__(self, robot_body, tracked_frame):
+        super().__init__()
+        self._robot_body = normalize_to_list_of_substitutions(robot_body)
+        self._tracked_frame = normalize_to_list_of_substitutions(tracked_frame)
+
+    def describe(self):
+        return "RobotBodyAliases()"
+
+    def perform(self, context):
+        return repr(driver_name_aliases(perform_substitutions(context, self._robot_body),
+                                        perform_substitutions(context, self._tracked_frame)))
+
+
+def selected_motive_transform(world):
+    """Driver yaw/translation for the selected world frame."""
+    selected = world_frame_selection.source_transform(
+        selected_world_frame(), world["table_m"]["length"], world["table_m"]["width"])
+    if selected is None:
+        return world.get("motive_to_world", {})
+    return {"yaw_degrees": selected[0], "translation_m": list(selected[1])}
 
 
 def validate_mocap_interface(context):
@@ -61,6 +124,13 @@ def validate_mocap_interface(context):
         return []
     if LaunchConfiguration("mocap_type").perform(context) != "optitrack":
         return []
+    hostname = LaunchConfiguration("hostname").perform(context)
+    try:
+        server = ipaddress.IPv4Address(hostname)
+        if server.is_unspecified or server.is_multicast or server.is_loopback or int(server) == 0xffffffff:
+            raise ValueError("expected a server unicast IPv4 address")
+    except ValueError as exc:
+        raise RuntimeError("Motive hostname must be explicitly supplied from the active configuration") from exc
     value = LaunchConfiguration("interface_ip").perform(context)
     if value:
         try:
@@ -75,13 +145,30 @@ def validate_mocap_interface(context):
 def generate_launch_description():
     # Written by the stopped-only Foxglove ball selector; late override wins.
     ball_profile = Path.home() / ".config/hope-foxglove/ball_physics.json"
-    ball_overrides = [str(ball_profile)] if ball_profile.exists() else []
+    mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.08}] if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model23700" else []
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model54000":
+        mobile_schedule = [{"adaptive_policy_lead_s": 0.65, "adaptive_scheduling_x_hit": 0.0}]
+    feature_remappings = []
+    # FT128 163000, FT158 221000 and FT166 196000 run FT48's packetizer and feature topics; only their saved feature masks are their own.
+    ft48_profiles = {"model137000": "ft48-controls", "model163000": "ft128-controls", "model221000": "ft158-controls", "model196000": "ft166-controls", "model199000": "ft172-controls", "model205000": "ft200-controls", "model213000": "ft211-controls"}
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") in ft48_profiles:
+        feature_remappings = [
+            ("/hope/planner/ft89_features" + suffix, "/hope/planner/ft48_features" + suffix)
+            for suffix in ("", "/pre_net", "/stream", "/serve_spin", "/flight_spin", "/own_spin", "/bounce_prior", "/bounce_serve")
+        ]
+        mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft48_137000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / ft48_profiles[os.environ["HOPE_PACKETIZER_PROFILE"]] / "mask")}]
+    if os.environ.get("HOPE_PACKETIZER_PROFILE") == "model159000":
+        mobile_schedule = [PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config", "ft89_159000", "model21800_flight_packetizer.yaml"]), {"ft89_feature_state_file": str(Path.home() / ".local" / "share" / "hope-foxglove" / "ft89-controls" / "mask")}]
+    ball_overrides = [str(ball_profile)] if ball_profile.exists() else [
+        PathJoinSubstitution([FindPackageShare("hope_planner_cpp"), "config",
+                              "ball_physics_ppq004_20261020.yaml"])
+    ]
     launch_dir = Path(__file__).resolve().parent
     mct_config_path = launch_dir.parent / "config" / "optitrack_mct.yaml"
     relay_config_path = launch_dir.parent / "config" / "optitrack_relay.yaml"
     with (launch_dir.parent / "config" / "hope_world_frame.yaml").open() as handle:
         world = yaml.safe_load(handle)["hope_world"]
-    motive_transform = world.get("motive_to_world", {})
+    motive_transform = selected_motive_transform(world)
 
     hostname = LaunchConfiguration("hostname")
     mocap_type = LaunchConfiguration("mocap_type")
@@ -122,6 +209,7 @@ def generate_launch_description():
             description="Local Motive NIC IPv4; empty or 0.0.0.0 selects the "
                         "source address of the route to the Motive server.",
         ),
+
         DeclareLaunchArgument(
             "hostname",
             description="REQUIRED (no default by operator policy — venue values are "
@@ -145,7 +233,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "localization_source", default_value="motive_live",
             description="motive_live: current named body, nominal pelvis frame, no file/layout pin; "
-                        "motive_asset: pinned 17-marker verification; calibration: measured JSON.",
+                        "motive_asset: selected P1/P2 12-marker verification; calibration: measured JSON.",
         ),
         DeclareLaunchArgument("start_flight_packetizer", default_value="true"),
         DeclareLaunchArgument(
@@ -157,6 +245,14 @@ def generate_launch_description():
             ),
         ),
         DeclareLaunchArgument("tracked_marker_frame", default_value="UCB_P1"),
+        DeclareLaunchArgument(
+            "robot_body_name",
+            default_value=DEFAULT_ROBOT_BODY,
+            description=(
+                "Motive rigid body of our robot. It is streamed downstream as "
+                "tracked_marker_frame, whichever table end is selected."
+            ),
+        ),
         DeclareLaunchArgument("tracked_pose_topic", default_value="/UCB_P1/pose"),
         DeclareLaunchArgument("table_length_m", default_value="2.74"),
         DeclareLaunchArgument("table_width_m", default_value="1.525"),
@@ -235,7 +331,6 @@ def generate_launch_description():
             ),
         ),
 
-        # Reject invalid configuration before any nodes or respawn loops start.
         OpaqueFunction(function=validate_mocap_interface),
 
         # Static HOPE world frame: table landmarks + mocap->base_link offsets.
@@ -261,17 +356,17 @@ def generate_launch_description():
         Node(
             package="hope_bringup",
             executable="p1_marker_cad_calibration_server",
-            name="ucb_robot_cad_calibration_server_stickers_v3",
+            name="ucb_robot_cad_calibration_server_v2",
             output="screen",
             condition=IfCondition(start_calibration),
             parameters=[
                 {
                     "calibration_file": ucb_calibration_file,
                     "asset_name": tracked_marker_frame,
-                    "marker_layout": "stickers_v3",
-                    "marker_names": ",".join(f"S{i:02d}" for i in range(1,25)),
-                    "allow_nominal_markers": False,
-                    "service_name": "/a3/calibration/recompute_p1",
+                    "marker_layout": "v2",
+                    "marker_names": "f1,f2,f3,f4,f5,b1,b2,b3,b4,b5",
+                    "allow_nominal_markers": True,
+                    "service_name": "/a3/calibration/recompute_ucb_robot_v2",
                     "table_side": table_side,
                     "table_length_m": ParameterValue(
                         table_length_m, value_type=float
@@ -282,7 +377,9 @@ def generate_launch_description():
                     "max_live_max_mm": ParameterValue(
                         ucb_max_live_max_mm, value_type=float
                     ),
-                    "max_registration_rms_mm": 3.0,
+                    "max_registration_rms_mm": ParameterValue(
+                        ucb_v2_max_registration_rms_mm, value_type=float
+                    ),
                 }
             ],
         ),
@@ -317,38 +414,6 @@ def generate_launch_description():
             ],
         ),
 
-        Node(
-            package="hope_bringup",
-            executable="p1_marker_cad_calibration_server",
-            name="ucb_robot_cad_calibration_server_v2",
-            output="screen",
-            condition=IfCondition(start_calibration),
-            parameters=[
-                {
-                    "calibration_file": ucb_calibration_file,
-                    "asset_name": tracked_marker_frame,
-                    "marker_layout": "v2",
-                    "marker_names": "f1,f2,f3,f4,f5,b1,b2,b3,b4,b5",
-                    "allow_nominal_markers": True,
-                    "service_name": "/a3/calibration/recompute_ucb_robot_v2",
-                    "table_side": table_side,
-                    "table_length_m": ParameterValue(
-                        table_length_m, value_type=float
-                    ),
-                    "table_width_m": ParameterValue(
-                        table_width_m, value_type=float
-                    ),
-                    "max_live_max_mm": ParameterValue(
-                        ucb_max_live_max_mm, value_type=float
-                    ),
-                    "max_registration_rms_mm": ParameterValue(
-                        ucb_v2_max_registration_rms_mm, value_type=float
-                    ),
-                }
-            ],
-        ),
-
-
         # Vendored NatNet driver: Motive -> /optitrack/poses (NamedPoseArrayV2),
         # /optitrack/tf, /optitrack/pointCloud. Motive-native rigid bodies
         # (UCB_P1/UCB_P2/PPT) and the ball (upstream 'Ball' or 'ball',
@@ -379,6 +444,11 @@ def generate_launch_description():
                     ),
                     "world_transform.translation_m": [float(v) for v in
                         motive_transform.get("translation_m", [0.0, 0.0, 0.0])],
+                    "rigid_body_name_aliases": ParameterValue(
+                        RobotBodyAliases(LaunchConfiguration("robot_body_name"),
+                                         tracked_marker_frame),
+                        value_type=List[str],
+                    ),
                     "topics.rigid_body_markers.enabled": ParameterValue(
                         publish_ucb_markers, value_type=bool
                     ),
@@ -413,6 +483,8 @@ def generate_launch_description():
                     "debug_csv_path": debug_csv_path,
                     "debug_session_id": debug_session_id,
                     "table_side": table_side,
+                    "poses_topic": "/poses/operator_raw",
+                    "ball_point_topic": "/ball/operator_raw_point",
                     "table_length_m": ParameterValue(
                         table_length_m, value_type=float
                     ),
@@ -428,6 +500,9 @@ def generate_launch_description():
         Node(
             package="hope_planner_cpp",
             executable="hope_ball_flight_packetizer",
+            prefix=[ExecutableInPackage("with_flight_packet_qos.sh", package="hope_bringup"),
+                    " ", flight_packet_topic, " --"],
+            remappings=feature_remappings,
             name="hope_ball_flight_packetizer",
             output="screen",
             condition=IfCondition(start_flight_packetizer),
@@ -437,10 +512,13 @@ def generate_launch_description():
                     "config",
                     "model21800_flight_packetizer.yaml",
                 ]),
-                *ball_overrides,
+                *ball_overrides, *mobile_schedule,
                 {
                     "session_id": debug_session_id,
                     "flight_packet_topic": flight_packet_topic,
+                    "input_pose_topic": "/poses/planner_full",
+                    "gated_pose_topic": "/poses",
+                  "play_state_status_bind": os.environ.get("HOPE_BALL_STATUS_BIND", "127.0.0.1"),
                     "debug_csv_path": flight_packet_debug_csv_path,
                 },
             ],

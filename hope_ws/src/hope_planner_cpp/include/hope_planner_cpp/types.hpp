@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace hope_planner_cpp {
 
@@ -16,16 +17,16 @@ constexpr std::size_t kMaxEstimatorSamples = 192;
 constexpr std::size_t kInputRingCapacity = 1024;
 
 struct BallPhysics {
-  // 2026-10-10 multi-batch physical fit; radius/gravity remain fixed priors.
-  double drag_k = 0.12861635416914574;
-  double magnus_k = 0.00379260504480258;
-  double restitution_h = 0.6125555614493483;
-  double restitution_v = 0.9313775047019153;
+  // 2026-10-16 restored ppq002 one-star ball fit; radius/gravity remain fixed priors.
+  double drag_k = 0.1276482540395671;
+  double magnus_k = 0.004099236435745766;
+  double restitution_h = 0.5716640639694555;
+  double restitution_v = 0.9554747160275279;
   // Nakashima/Ace Coulomb prior (not venue-fit).
   double nakashima_friction_mu = 0.25;
   // Fitted capped table-slip law, distinct from the Nakashima prior.
-  double table_tangential_gain = 0.38744443855065164;
-  double table_friction_cap_mu = 0.16706204822993975;
+  double table_tangential_gain = 0.42833593603054454;
+  double table_friction_cap_mu = 0.22361815544013583;
   Vec3 gravity{0.0, 0.0, -9.81};
   double radius = 0.02;
 };
@@ -43,13 +44,32 @@ struct PlannerConfig {
   double x_hit = 0.15;
   Vec3 target_land{2.055, -0.7625, 0.0};
   double delta_t_flight = 0.50;
-  double restitution_racket = 0.654;
-  double restitution_exp_g1 = 0.759;
-  double restitution_exp_g2 = -0.0441;
+  double restitution_racket = std::numeric_limits<double>::quiet_NaN();
+  double restitution_exp_g1 = std::numeric_limits<double>::quiet_NaN();
+  double restitution_exp_g2 = std::numeric_limits<double>::quiet_NaN();
   double integrate_dt_s = 0.001;
   double max_predict_time_s = 2.0;
   bool adaptive_predict_horizon = false;
   double max_predict_time_cap_s = 3.0;
+  // Stage-3 values must be supplied by return_physics.yaml. Missing physical
+  // coefficients never silently select a different racket/flight model.
+  double ball_inertia_coeff = std::numeric_limits<double>::quiet_NaN();
+  double paddle_tangential_gain = std::numeric_limits<double>::quiet_NaN();
+  double paddle_angle_gain = std::numeric_limits<double>::quiet_NaN();
+  double paddle_friction_cap_mu = std::numeric_limits<double>::quiet_NaN();
+  double return_restitution_min = std::numeric_limits<double>::quiet_NaN();
+  double return_restitution_max = std::numeric_limits<double>::quiet_NaN();
+  double return_dt_integrate = std::numeric_limits<double>::quiet_NaN();
+  double return_numeric_epsilon = std::numeric_limits<double>::quiet_NaN();
+  double return_fd_relative_step = std::numeric_limits<double>::quiet_NaN();
+  double return_position_tolerance_m = std::numeric_limits<double>::quiet_NaN();
+  double return_time_tolerance_s = std::numeric_limits<double>::quiet_NaN();
+  double return_max_step_mps = std::numeric_limits<double>::quiet_NaN();
+  double return_net_clearance_margin = std::numeric_limits<double>::quiet_NaN();
+  int return_newton_iterations = 0;
+  int return_line_search_iterations = 0;
+  int return_seed_iterations = 0;
+  std::vector<double> return_alternative_flight_times;
 };
 
 struct EstimatorConfig {
@@ -71,6 +91,11 @@ struct EstimatorConfig {
   int robust_iterations = 3;
   double integration_dt_s = 0.001;
   double bounce_center_z_max_m = 0.20;
+  // A height minimum above this band is a contact only when the ball clearly
+  // turns upwards there (it clipped the net). Otherwise it is tracker noise at
+  // the top of a low flight.
+  double bounce_contact_band_m = 0.10;
+  double bounce_min_speed_change_mps = 1.0;
   // Causal contact reversal evidence and physical re-arm interval. These
   // select the piecewise estimator model; they are not command gates.
   double bounce_min_reversal_m = 0.00005;
@@ -85,7 +110,31 @@ struct EstimatorConfig {
   // Zero retains the historical piecewise fit. Exposure time is unchanged.
   double post_bounce_min_span_s = 0.0;
   double post_bounce_exclusion_s = 0.008;
+  // Opt-in, single-flight mode only: while the new flight after a measured
+  // contact is still too short for its own fit, do not withhold the estimate.
+  // Fit the window through the contact with the nominal table impulse as a
+  // PRIOR on the velocity after it (not as a constraint): three more unknowns,
+  // the correction of that velocity, held to zero with the spread real bounces
+  // show about the model (ratios of the incoming horizontal / vertical speed).
+  // Few samples after the contact: the estimate is the prediction made before
+  // it; every new sample moves it towards the measured flight. Once the new
+  // flight has min_samples the fit of that flight alone takes over, as before.
+  bool post_bounce_prior_enabled = false;
+  double post_bounce_prior_sigma_h = 0.10;
+  double post_bounce_prior_sigma_v = 0.065;
+  // Weight of the samples against the prior, written as a position scatter of
+  // one sample. Replay of 811 recorded balls: 0.015-0.020 predicts best; 0.005
+  // (the scatter of the mocap samples themselves) follows the first samples
+  // after the contact too far and predicts worse than no estimate at all.
+  double post_bounce_prior_sample_sigma_m = 0.015;
+  std::size_t post_bounce_prior_min_pre_samples = 8;
+  // The fit starts when the new flight has this many samples AND is this long.
+  // Earlier fits move the prediction without making it better (same replay:
+  // under 0.04 s after the contact as many balls get worse as get better).
+  std::size_t post_bounce_prior_min_post_samples = 4;
+  double post_bounce_prior_min_post_span_s = 0.035;
 };
+#define HOPE_PLANNER_POST_BOUNCE_PRIOR 1
 
 struct SpinEstimatorConfig {
   double window_s = 0.10;
@@ -130,6 +179,14 @@ enum class SpinPhysicsMode {
   kNakashimaBounceAndMagnus,
   kVenueGripBounce,
   kVenueGripBounceAndMagnus,
+  // Magnus force with the given spin until the first table contact; that
+  // contact, and everything after it, exactly as kVenueGripBounceAndMagnus
+  // does for a ball without spin. For a spin fitted to the flight
+  // (flight_spin.hpp): the table coefficients were fitted on balls predicted
+  // without spin, and putting the fitted spin into the contact as well made
+  // the recorded human balls worse (miss 6.0 cm with the flight only, 6.9 cm
+  // with both, 9.5 cm with the contact only, 8.7 cm with neither).
+  kVenueGripBounceFlightSpin,
 };
 
 struct BallState {
@@ -156,6 +213,7 @@ struct BallState {
 struct StrikeTarget {
   Vec3 ball_position = Vec3::Zero();
   Vec3 ball_velocity = Vec3::Zero();
+  Vec3 ball_spin_rad_s = Vec3::Zero();
   double strike_source_time_s = 0.0;
   int predicted_bounces = 0;
   bool valid = false;
@@ -167,6 +225,9 @@ struct RacketCommand {
   Vec3 velocity = Vec3::Zero();
   Vec3 normal{1.0, 0.0, 0.0};
   Vec3 outgoing_ball_velocity = Vec3::Zero();
+  Vec3 outgoing_ball_spin_rad_s = Vec3::Zero();
+  Vec3 predicted_landing = Vec3::Zero();
+  double return_flight_time_s = 0.0;
   Vec3 target_land = Vec3::Zero();
   double strike_source_time_s = 0.0;
   int predicted_bounces = 0;

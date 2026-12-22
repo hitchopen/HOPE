@@ -1,0 +1,94 @@
+diff --git a/hmr4d/configs/demo.yaml b/hmr4d/configs/demo.yaml
+index a8f84d2..e57b018 100644
+--- a/hmr4d/configs/demo.yaml
++++ b/hmr4d/configs/demo.yaml
+@@ -29,6 +29,7 @@ video_path: "${output_dir}/0_input_video.mp4"
+ static_cam: False
+ verbose: False
+ use_dpvo: False
++skip_render: False
+ f_mm: null  # focal length of fullframe camera in mm
+ 
+ paths:
+diff --git a/hmr4d/utils/geo_transform.py b/hmr4d/utils/geo_transform.py
+index 028cc35..ca0a7f8 100644
+--- a/hmr4d/utils/geo_transform.py
++++ b/hmr4d/utils/geo_transform.py
+@@ -4,7 +4,6 @@ import torch
+ import torch.nn.functional as F
+ from pytorch3d.transforms import so3_exp_map, so3_log_map
+ from pytorch3d.transforms import matrix_to_quaternion, quaternion_to_axis_angle, matrix_to_rotation_6d
+-import pytorch3d.ops.knn as knn
+ from hmr4d.utils.pylogger import Log
+ from pytorch3d.transforms import euler_angles_to_matrix
+ import hmr4d.utils.matrix as matrix
+@@ -293,6 +292,8 @@ def get_nearby_points(points, query_verts, padding=0.0, p=1):
+         idx = (((points - min_xyz) > 0).all(dim=-1) * ((points - max_xyz) < 0).all(dim=-1)).nonzero().squeeze(-1)
+         nearby_points = points[idx]
+     elif p == 2:
++        import pytorch3d.ops.knn as knn
++
+         squared_dist, _, _ = knn.knn_points(points[None], query_verts[None], K=1, return_nn=False)
+         mask = squared_dist[0, :, 0] < padding**2  # (S,)
+         nearby_points = points[mask]
+diff --git a/tools/demo/demo.py b/tools/demo/demo.py
+index a10fb64..f0717ba 100644
+--- a/tools/demo/demo.py
++++ b/tools/demo/demo.py
+@@ -27,7 +27,6 @@ from hmr4d.utils.geo_transform import compute_cam_angvel
+ from hmr4d.model.gvhmr.gvhmr_pl_demo import DemoPL
+ from hmr4d.utils.net_utils import detach_to_cpu, to_cuda
+ from hmr4d.utils.smplx_utils import make_smplx
+-from hmr4d.utils.vis.renderer import Renderer, get_global_cameras_static, get_ground_params_from_points
+ from tqdm import tqdm
+ from hmr4d.utils.geo_transform import apply_T_on_points, compute_T_ayfz2ay
+ from einops import einsum, rearrange
+@@ -43,6 +42,11 @@ def parse_args_to_cfg():
+     parser.add_argument("--output_root", type=str, default=None, help="by default to outputs/demo")
+     parser.add_argument("-s", "--static_cam", action="store_true", help="If true, skip DPVO")
+     parser.add_argument("--use_dpvo", action="store_true", help="If true, use DPVO. By default not using DPVO.")
++    parser.add_argument(
++        "--skip_render",
++        action="store_true",
++        help="If true, skip rendering videos and only save preprocessing outputs plus hmr4d_results.pt.",
++    )
+     parser.add_argument(
+         "--f_mm",
+         type=int,
+@@ -67,6 +71,7 @@ def parse_args_to_cfg():
+             f"static_cam={args.static_cam}",
+             f"verbose={args.verbose}",
+             f"use_dpvo={args.use_dpvo}",
++            f"skip_render={args.skip_render}",
+         ]
+         if args.f_mm is not None:
+             overrides.append(f"f_mm={args.f_mm}")
+@@ -201,6 +206,8 @@ def load_data_dict(cfg):
+ 
+ 
+ def render_incam(cfg):
++    from hmr4d.utils.vis.renderer import Renderer
++
+     incam_video_path = Path(cfg.paths.incam_video)
+     if incam_video_path.exists():
+         Log.info(f"[Render Incam] Video already exists at {incam_video_path}")
+@@ -243,6 +250,8 @@ def render_incam(cfg):
+ 
+ 
+ def render_global(cfg):
++    from hmr4d.utils.vis.renderer import Renderer, get_global_cameras_static, get_ground_params_from_points
++
+     global_video_path = Path(cfg.paths.global_video)
+     if global_video_path.exists():
+         Log.info(f"[Render Global] Video already exists at {global_video_path}")
+@@ -327,6 +336,10 @@ if __name__ == "__main__":
+         torch.save(pred, paths.hmr4d_results)
+ 
+     # ===== Render ===== #
++    if cfg.skip_render:
++        Log.info("[Render] Skipped by --skip_render. hmr4d_results.pt is ready for downstream use.")
++        raise SystemExit(0)
++
+     render_incam(cfg)
+     render_global(cfg)
+     if not Path(paths.incam_global_horiz_video).exists():

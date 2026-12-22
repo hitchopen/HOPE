@@ -95,7 +95,7 @@ a higher `task_revision` refines the target/time-to-strike **before** contact on
 - one 50 Hz control tick advances several physics substeps (20 at the model's
   1 kHz timestep), recomputing the PD each substep.
 
-The default model_21800 runtime uses the PD arrays exported with the actor; custom
+The default FT48-137000 runtime uses the PD arrays exported with the actor; custom
 configs may use example group gains. Both are simulation-only in this harness and
 do not configure a vendor robot backend.
 

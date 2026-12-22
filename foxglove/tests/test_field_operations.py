@@ -33,6 +33,8 @@ class FieldAssetsTest(unittest.TestCase):
 
     def exchange(self, host, config, request):
         self.calls.append((host, request["op"]))
+        if request["op"] == "read_policy_model":
+            return {"catalog_installed": False, "model": None}
         if request["op"] == "verify_ball_model":
             return {"configured_model": "ppq004", "runtime": "VERIFIED"}
         if host == "laptop":
@@ -171,7 +173,7 @@ class FieldAssetsTest(unittest.TestCase):
         digest = hashlib.sha256(b"qualified CSV").hexdigest()
         path = self.root / (digest + ".csv")
         script = ('set -euo pipefail\ndie() { echo "$2" >&2; exit 1; }\n'
-                  'probe() {\n' + block + '\nprintf "%s\\n" "${field_runner_args[@]}";\n}\n'
+                  'probe() {\nlocal -a serve_runner_args=(--serve)\n' + block + '\nprintf "%s\\n" "${field_runner_args[@]}";\n}\n'
                   'FIELD_MODE="$1"; SERVE_CSV_SHA="$2"; MDU_DEPLOY=/fixed/package; probe')
         for mode in ("KERNEL", "OPTITRACK"):
             for state in ("valid", "tampered", "missing", "default"):
@@ -234,31 +236,52 @@ class RecorderTest(unittest.TestCase):
 
 
 class LifecycleModeTest(unittest.TestCase):
-    def backend(self, calls):
+    def backend(self, calls, root):
         # Execute the real backend in isolation from ROS, with an argv recorder.
         source = ROOT / "foxglove/a3/hope_lifecycle_supervisor.py"
         tree = ast.parse(source.read_text())
         classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
                    and node.name in {"LifecycleBackend", "LifecycleFailure"}]
-        namespace = dict(subprocess=subprocess, LifecycleConfig=LifecycleConfig,
+        namespace = dict(subprocess=subprocess, Path=lambda path: root / path.lstrip("/"),
+            LifecycleConfig=LifecycleConfig,
             HelperEvent=HelperEvent, validate_session_id=validate_session_id,
             parse_helper_event=parse_helper_event, LIFECYCLE_HELPER="/fixed/helper",
             LAPTOP_LIFECYCLE_HELPER="/fixed/laptop-helper",
-            LAPTOP_USER="operator", ROBOT_USER="agi", SSH_OPTIONS=("-T",), json=json)
+            LAPTOP_USER="operator", ROBOT_USER="agi", SSH_OPTIONS=("-T",), json=json,
+            MAC_USER="dongc1", MAC_LIFECYCLE_HELPER="/home/dongc1/.local/libexec/hope-lifecycle")
         exec(compile(ast.Module(body=classes, type_ignores=[]), str(source), "exec"), namespace)
         def run(argv, **kwargs):
             calls.append(argv)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         return namespace["LifecycleBackend"](run=run)
 
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        machine_id = self.root / "etc/machine-id"
+        machine_id.parent.mkdir()
+        machine_id.write_text("00000000000000000000000000000001\n")
+
+    def test_packetizer_profile_tracks_selected_model(self):
+        backend = self.backend([], self.root)
+        selected = self.root / "var/lib/hope-lifecycle/policy-models/selected.json"
+        selected.parent.mkdir(parents=True)
+        self.assertEqual(backend._packetizer_profile_env(), "HOPE_PACKETIZER_PROFILE=default")
+        for model in ("model23700", "model54000", "model137000", "model159000", "model163000", "model196000", "model199000", "model205000", "model213000", "model221000", "model14200best"):
+            with self.subTest(model=model):
+                selected.write_text(json.dumps({"model": model}))
+                profile = "default" if model == "model14200best" else model
+                self.assertEqual(backend._packetizer_profile_env(), "HOPE_PACKETIZER_PROFILE=" + profile)
+
     def test_pure_start_and_stop_need_no_laptop_base_planner_or_mocap(self):
         config = LifecycleConfig(laptop_wifi_ip="10.0.0.2", hdu_wifi_ip="10.0.0.3",
             mdu_internal_ip="10.42.10.12", motive_ip="", table_side="P1", revision=1)
         calls = []
-        backend = self.backend(calls)
+        backend = self.backend(calls, self.root)
         session = "model21800_20260912T010203Z"
         backend.start(config, session, lambda event: None, "KERNEL", "a" * 64)
-        self.assertEqual(len(calls), 7)
+        self.assertEqual(len(calls), 8)  # explicit mutating background phase
         for argv in calls:
             self.assertNotIn("operator@10.0.0.2", argv)
             self.assertNotIn("start-base", argv)
@@ -269,8 +292,8 @@ class LifecycleModeTest(unittest.TestCase):
                         next(i for i, argv in enumerate(actions) if "start-transport-gateway" in argv))
         calls.clear()
         backend.kill_all_and_collect(config, session, lambda event: None, "KERNEL")
-        self.assertEqual(len(calls), 2)
-        self.assertFalse(any("collect" in argv for argv in calls))
+        self.assertEqual([argv[argv.index("/fixed/helper") + 1] for argv in calls],
+                         ["stop-mdu", "stop-hdu", "verify-vendor-mdu"])
         calls.clear()
         backend.exchange_assets = lambda *_: {"configured_model": "ppq004", "runtime": "VERIFIED"}
         backend.start(config, session, lambda event: None)

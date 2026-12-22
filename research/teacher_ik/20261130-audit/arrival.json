@@ -1,0 +1,204 @@
+{
+  "fh": {
+    "_steady1": {
+      "-40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 3.856001513208644,
+        "median_v_error_mps_at_first_touch": 1.3927280150097203
+      },
+      "-20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 2.7064658353617945,
+        "median_v_error_mps_at_first_touch": 0.900699460904796
+      },
+      "0": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 80,
+        "median_face_deg_at_first_touch": 0.7699076708871697,
+        "median_v_error_mps_at_first_touch": 0.26690298032432935
+      },
+      "20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 117,
+        "median_face_deg_at_first_touch": 1.732606655955728,
+        "median_v_error_mps_at_first_touch": 0.11937292974776893
+      },
+      "40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 80,
+        "median_face_deg_at_first_touch": 4.318236852075183,
+        "median_v_error_mps_at_first_touch": 0.27318820382318876
+      },
+      "all_three_-20_0_20": 0
+    },
+    "_steady1_nearclip_fh": {
+      "-40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 3.541583897076616,
+        "median_v_error_mps_at_first_touch": 1.08936747586289
+      },
+      "-20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 2.0604802145837984,
+        "median_v_error_mps_at_first_touch": 0.7069442187337853
+      },
+      "0": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 97,
+        "median_face_deg_at_first_touch": 0.6592842338172845,
+        "median_v_error_mps_at_first_touch": 0.1965452967074881
+      },
+      "20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 121,
+        "median_face_deg_at_first_touch": 1.1094933489216445,
+        "median_v_error_mps_at_first_touch": 0.14488529272307407
+      },
+      "40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 48,
+        "median_face_deg_at_first_touch": 2.636493240541326,
+        "median_v_error_mps_at_first_touch": 0.33675962604721543
+      },
+      "all_three_-20_0_20": 0
+    },
+    "_steady1_straight": {
+      "-40": {
+        "mesh_overlap": 127,
+        "intended_face_with_velocity_and_angle": 73,
+        "median_face_deg_at_first_touch": 5.3664650186404925,
+        "median_v_error_mps_at_first_touch": 0.24454958086210518
+      },
+      "-20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 103,
+        "median_face_deg_at_first_touch": 3.3430250814380296,
+        "median_v_error_mps_at_first_touch": 0.14758391845375407
+      },
+      "0": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 123,
+        "median_face_deg_at_first_touch": 0.8477543061400619,
+        "median_v_error_mps_at_first_touch": 0.03677527406410633
+      },
+      "20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 121,
+        "median_face_deg_at_first_touch": 1.7336497643147242,
+        "median_v_error_mps_at_first_touch": 0.06710750350046468
+      },
+      "40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 103,
+        "median_face_deg_at_first_touch": 4.291808088757364,
+        "median_v_error_mps_at_first_touch": 0.16695562289973456
+      },
+      "all_three_-20_0_20": 102
+    }
+  },
+  "bh": {
+    "_steady1": {
+      "-40": {
+        "mesh_overlap": 127,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 1.4989437095707598,
+        "median_v_error_mps_at_first_touch": 1.2134168135645733
+      },
+      "-20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 0.9058379096412754,
+        "median_v_error_mps_at_first_touch": 0.8198698569873804
+      },
+      "0": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 43,
+        "median_face_deg_at_first_touch": 0.44567161942772515,
+        "median_v_error_mps_at_first_touch": 0.3558077617672758
+      },
+      "20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 126,
+        "median_face_deg_at_first_touch": 0.45723727680874127,
+        "median_v_error_mps_at_first_touch": 0.09538732825163745
+      },
+      "40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 64,
+        "median_face_deg_at_first_touch": 1.4776751062971254,
+        "median_v_error_mps_at_first_touch": 0.30092306145582004
+      },
+      "all_three_-20_0_20": 0
+    },
+    "_steady1_nearclip_bh": {
+      "-40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 1.5546441438082437,
+        "median_v_error_mps_at_first_touch": 1.0483107771811402
+      },
+      "-20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 0,
+        "median_face_deg_at_first_touch": 0.9569919725146097,
+        "median_v_error_mps_at_first_touch": 0.7208327487349793
+      },
+      "0": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 56,
+        "median_face_deg_at_first_touch": 0.4773280269143013,
+        "median_v_error_mps_at_first_touch": 0.31931913557363306
+      },
+      "20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 128,
+        "median_face_deg_at_first_touch": 0.31932565318651784,
+        "median_v_error_mps_at_first_touch": 0.08931244032815586
+      },
+      "40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 71,
+        "median_face_deg_at_first_touch": 1.2496889726552394,
+        "median_v_error_mps_at_first_touch": 0.2899524044480735
+      },
+      "all_three_-20_0_20": 0
+    },
+    "_steady1_straight": {
+      "-40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 128,
+        "median_face_deg_at_first_touch": 2.152624686871787,
+        "median_v_error_mps_at_first_touch": 0.04555398777996515
+      },
+      "-20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 128,
+        "median_face_deg_at_first_touch": 1.277712915545901,
+        "median_v_error_mps_at_first_touch": 0.020166190964471968
+      },
+      "0": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 128,
+        "median_face_deg_at_first_touch": 0.5146883782838312,
+        "median_v_error_mps_at_first_touch": 0.005308192670811345
+      },
+      "20": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 128,
+        "median_face_deg_at_first_touch": 0.45213222182175844,
+        "median_v_error_mps_at_first_touch": 0.004769730496972709
+      },
+      "40": {
+        "mesh_overlap": 128,
+        "intended_face_with_velocity_and_angle": 128,
+        "median_face_deg_at_first_touch": 1.4856489674125095,
+        "median_v_error_mps_at_first_touch": 0.018651836327374972
+      },
+      "all_three_-20_0_20": 128
+    }
+  }
+}

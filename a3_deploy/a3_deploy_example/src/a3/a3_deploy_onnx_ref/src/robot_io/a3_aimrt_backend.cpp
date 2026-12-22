@@ -468,6 +468,31 @@ bool A3AimrtBackend::RegisterPubSub_() {
       };
     }
 
+    {
+      auto pub = ch.GetPublisher("/hope/runner/mocap_safety_flat");
+      if (!aimrt::channel::RegisterPublishType<std_msgs::msg::Float64MultiArray>(pub))
+        throw std::runtime_error("register mocap safety publish failed");
+      auto proxy = std::make_shared<aimrt::channel::PublisherProxy<std_msgs::msg::Float64MultiArray>>(pub);
+      mocap_safety_publish_fn_ = [proxy](const std::vector<double>& values) {
+        std_msgs::msg::Float64MultiArray message; message.data = values; proxy->Publish(message);
+      };
+    }
+
+    if (operator_heartbeat_cb_) {
+      auto pub = ch.GetPublisher("/hope/runner/operator_challenge_flat");
+      if (!aimrt::channel::RegisterPublishType<std_msgs::msg::Float64MultiArray>(pub))
+        throw std::runtime_error("register operator challenge publish failed");
+      auto proxy = std::make_shared<aimrt::channel::PublisherProxy<std_msgs::msg::Float64MultiArray>>(pub);
+      operator_challenge_publish_fn_ = [proxy](const std::vector<double>& values) {
+        std_msgs::msg::Float64MultiArray message; message.data = values; proxy->Publish(message);
+      };
+      auto sub = ch.GetSubscriber("/hope/runner/operator_echo_flat");
+      if (!aimrt::channel::Subscribe<std_msgs::msg::Float64MultiArray>(sub,
+          [this](const std::shared_ptr<const std_msgs::msg::Float64MultiArray>& msg) {
+            if (msg && operator_heartbeat_cb_) operator_heartbeat_cb_(msg->data);
+          })) throw std::runtime_error("subscribe operator echo failed");
+    }
+
     if (locomotion_input_cb_) {
       auto pub = ch.GetPublisher("/hope/runner/teleop_state_flat");
       if (!aimrt::channel::RegisterPublishType<std_msgs::msg::Float64MultiArray>(pub))
@@ -481,6 +506,20 @@ bool A3AimrtBackend::RegisterPubSub_() {
           [this](const std::shared_ptr<const std_msgs::msg::Float64MultiArray>& msg) {
             if (msg && locomotion_input_cb_) locomotion_input_cb_(msg->data);
           })) throw std::runtime_error("subscribe teleop input failed");
+      auto dock_pub = ch.GetPublisher("/hope/runner/dock_state_flat");
+      if (!aimrt::channel::RegisterPublishType<std_msgs::msg::Float64MultiArray>(dock_pub))
+        throw std::runtime_error("register dock state publish failed");
+      auto dock_proxy = std::make_shared<aimrt::channel::PublisherProxy<std_msgs::msg::Float64MultiArray>>(dock_pub);
+      dock_state_publish_fn_ = [dock_proxy](const std::vector<double>& values) {
+        std_msgs::msg::Float64MultiArray message; message.data = values; dock_proxy->Publish(message);
+      };
+      if (dock_config_cb_) {
+        auto dock_sub = ch.GetSubscriber("/hope/runner/dock_config_flat");
+        if (!aimrt::channel::Subscribe<std_msgs::msg::Float64MultiArray>(dock_sub,
+            [this](const std::shared_ptr<const std_msgs::msg::Float64MultiArray>& msg) {
+              if (msg && dock_config_cb_) dock_config_cb_(msg->data);
+            })) throw std::runtime_error("subscribe dock config failed");
+      }
     }
 
     // ---- Subscribers ----
@@ -816,13 +855,36 @@ bool A3AimrtBackend::PublishRunnerState(const std::vector<double>& values) {
   return true;
 }
 
+void A3AimrtBackend::SetDockConfigCallback(FlatArrayCallback cb) {
+  dock_config_cb_ = std::move(cb);
+}
 void A3AimrtBackend::SetLocomotionInputCallback(FlatArrayCallback cb) {
   locomotion_input_cb_ = std::move(cb);
+}
+void A3AimrtBackend::SetOperatorHeartbeatCallback(FlatArrayCallback cb) {
+  operator_heartbeat_cb_ = std::move(cb);
+}
+bool A3AimrtBackend::PublishOperatorChallenge(const std::vector<double>& values) {
+  std::lock_guard<std::mutex> lock(runner_state_publish_mutex_);
+  if (!started_.load(std::memory_order_acquire) || !operator_challenge_publish_fn_) return false;
+  operator_challenge_publish_fn_(values);
+  return true;
+}
+bool A3AimrtBackend::PublishMocapSafety(const std::vector<double>& values) {
+  std::lock_guard<std::mutex> lock(runner_state_publish_mutex_);
+  if (!started_.load(std::memory_order_acquire) || !mocap_safety_publish_fn_) return false;
+  mocap_safety_publish_fn_(values);
+  return true;
 }
 bool A3AimrtBackend::PublishLocomotionState(const std::vector<double>& values) {
   std::lock_guard<std::mutex> lock(runner_state_publish_mutex_);
   if (!started_.load(std::memory_order_acquire) || !locomotion_state_publish_fn_) return false;
   locomotion_state_publish_fn_(values); return true;
+}
+bool A3AimrtBackend::PublishDockState(const std::vector<double>& values) {
+  std::lock_guard<std::mutex> lock(runner_state_publish_mutex_);
+  if (!started_.load(std::memory_order_acquire) || !dock_state_publish_fn_) return false;
+  dock_state_publish_fn_(values); return true;
 }
 
 void A3AimrtBackend::OnSyncState_(const RobotState& state) {

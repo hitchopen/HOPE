@@ -32,7 +32,8 @@ def test_source_roundtrip_and_separate_endpoints(source):
 def test_legacy_upgrade_preserves_settings_without_guessing_vrpn(version, motive_ip):
     document = config_to_document(configured(motive_ip=motive_ip))
     document["schema_version"] = version
-    for name in ("operator_profile", "mocap_source", "vrpn_ip", "vrpn_port", "vrpn_units"):
+    document.pop("operator_profile")  # historical field lineage, not main schema 3/4
+    for name in ("mocap_source", "vrpn_ip", "vrpn_port", "vrpn_units"):
         document.pop(name)
     migrated = config_from_document(document)
     assert migrated.mocap_source == "none"
@@ -72,7 +73,16 @@ emit() { :; }
     code = "set -eu\n" + parser + starter + stubs + '\nparse_common "$@"; start_laptop'
     result = subprocess.run(["bash", "-c", code, "test", *common], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-5:] == common[-5:]
+    # Callers that predate the world-frame selection start the hope world.
+    assert result.stdout.splitlines()[-7:] == common[-5:] + ["false", "hope"]
+    selected = subprocess.run(["bash", "-c", code, "test", *common, "true", "center_xpos"],
+                              capture_output=True, text=True)
+    assert selected.returncode == 0, selected.stderr
+    assert selected.stdout.splitlines()[-7:] == common[-5:] + ["true", "center_xpos"]
+    for invalid in ("center", "HOPE", "center_zpos"):
+        rejected = subprocess.run(["bash", "-c", code, "test", *common, "false", invalid],
+                                  capture_output=True, text=True)
+        assert rejected.returncode != 0, invalid
     result = subprocess.run(["bash", "-c", code, "test", *common], capture_output=True,
                             text=True, env={**os.environ, "EXISTING_STACK": "0"})
     assert result.returncode != 0 and "UNMANAGED_BRIDGE_PRESENT" in result.stdout
@@ -98,9 +108,10 @@ def test_real_runtime_selects_only_vrpn_without_natnet_assets(tmp_path, units, s
         script.chmod(0o755)
     wrap = ws / "install/hope_bringup/lib/hope_bringup/with_fastdds_unicast.sh"
     wrap.parent.mkdir(parents=True)
-    # Current main supplies both the HDU and loopback peer; tolerate the
-    # wrapper's variable peer list instead of assuming exactly five options.
-    wrap.write_text('#!/bin/bash\nwhile [[ "$1" != -- ]]; do shift; done\nshift\nexec "$@"\n')
+    # Runtime may add multiple --peer entries (including localhost). Model the
+    # real wrapper's `-- command` boundary, not an obsolete fixed argument count.
+    wrap.write_text('#!/bin/bash\nwhile [[ "$#" -gt 0 && "$1" != -- ]]; do shift; done\n'
+                    '[[ "$#" -gt 0 ]] || exit 2\nshift\nexec "$@"\n')
     wrap.chmod(0o755)
     env_file = tmp_path / "runtime.env"
     env_file.write_text(f'''HOPE_LIFECYCLE_ROOT='{root}'
@@ -123,33 +134,6 @@ HOPE_LIFECYCLE_TABLE_SIDE=P2
     args = capture.read_text().splitlines()
     assert args[:3] == ["launch", "hope_bringup", "avatar_pro_hope_bridge.launch.py"]
     for arg in ("server:=192.168.100.99", "port:=3884", f"position_scale:={scale}",
-                "pants_profile:=v4", "table_side:=P2", "pelvis_asset_confirmed:=false",
+                "pants_profile:=v4", "table_side:=P2",
                 "world_frame_confirmed:=false", "follow_lifecycle_config:=true"):
         assert arg in args
-
-@pytest.mark.parametrize('version', [3, 4])
-def test_main_schema_migration_preserves_mac_natnet_and_gripper(version):
-    document = dict(schema_version=version, revision=7, laptop_wifi_ip='10.42.20.1',
-                    hdu_wifi_ip='10.42.20.10', mdu_internal_ip='10.42.10.12',
-                    motive_ip='169.254.10.221', table_side='P2', operator_profile='mac')
-    if version == 4:
-        document['gripper_profile'] = 'new_20261015'
-    config = config_from_document(document)
-    assert config.operator_profile == 'mac' and config.table_side == 'P2'
-    assert config.motive_ip == '169.254.10.221' and config.mocap_source == 'none'
-    assert config.gripper_profile == ('legacy' if version == 3 else 'new_20261015')
-    assert config.pants_profile == 'v2'
-
-
-def test_field_schema_five_and_old_mac_request_keep_new_choices():
-    from hope_lifecycle_core import OPERATOR_CONFIG_FIELDS
-    config = configured(operator_profile='mac', mocap_source='vrpn', vrpn_ip='192.168.100.99')
-    doc = config_to_document(config)
-    doc['schema_version'] = 5
-    del doc['operator_profile']
-    migrated = config_from_document(doc)
-    assert migrated.operator_profile == 'linux' and migrated.pants_profile == 'v4'
-    assert migrated.mocap_source == 'vrpn'
-    old = [(name, config.values()[name]) for name in OPERATOR_CONFIG_FIELDS]
-    changed = apply_config_updates(config, old)
-    assert changed.values() == config.values()

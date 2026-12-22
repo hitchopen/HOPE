@@ -61,7 +61,9 @@ class NativeTransportTests(unittest.TestCase):
                      'remote_control_topic', 'local_teleop_input_topic',
                      'remote_teleop_input_topic', 'remote_teleop_state_topic',
                      'local_teleop_state_topic', 'remote_session_home_topic',
-                     'local_session_home_topic')
+                     'local_session_home_topic', 'remote_mocap_safety_topic', 'local_mocap_safety_topic',
+                     'remote_operator_challenge_topic', 'local_operator_challenge_topic',
+                     'local_operator_echo_topic', 'remote_operator_echo_topic')
             parameters = {**{key: '/cpu_native_test/' + key for key in names}, **parameters}
         output = open(Path(self.log_dir.name) / (name + '-isolated-test.log'), 'w')
         self.logs.append(output)
@@ -89,18 +91,18 @@ class NativeTransportTests(unittest.TestCase):
         self.assertTrue(all(p.get_subscription_count() for p in pubs))
         self.spin(.3)
 
-    def test_five_runner_routes_preserve_wire_and_never_replay(self):
+    def test_eight_runner_routes_preserve_wire_and_never_replay(self):
         from std_msgs.msg import Float64MultiArray, MultiArrayDimension
         parameters = {}
         input_names = ['remote_state_topic', 'local_control_topic',
-                       'local_teleop_input_topic', 'remote_teleop_state_topic',
-                       'remote_session_home_topic']
+                       'local_teleop_input_topic', 'remote_teleop_state_topic', 'remote_session_home_topic', 'remote_mocap_safety_topic',
+                       'remote_operator_challenge_topic', 'local_operator_echo_topic']
         output_names = ['local_state_topic', 'remote_control_topic',
-                        'remote_teleop_input_topic', 'local_teleop_state_topic',
-                        'local_session_home_topic']
-        received = [[] for _ in range(5)]
+                        'remote_teleop_input_topic', 'local_teleop_state_topic', 'local_session_home_topic', 'local_mocap_safety_topic',
+                        'local_operator_challenge_topic', 'remote_operator_echo_topic']
+        received = [[] for _ in input_names]
         pubs, subs = [], []
-        for route in range(5):
+        for route in range(len(input_names)):
             source, target = f'/cpu_native_test/in{route}', f'/cpu_native_test/out{route}'
             parameters[input_names[route]] = source
             parameters[output_names[route]] = target
@@ -109,7 +111,7 @@ class NativeTransportTests(unittest.TestCase):
                 lambda msg, i=route: received[i].append(wire_fields(msg)), 10))
         proc = self.start('hope-transport-gateway', parameters)
         self.discover(pubs, proc)
-        self.assertEqual(received, [[] for _ in range(5)], 'startup must not generate a command')
+        self.assertEqual(received, [[] for _ in input_names], 'startup must not generate a command')
         expected = []
         for route, pub in enumerate(pubs):
             # Includes an old source timestamp, disabled input, signed zero,
@@ -203,6 +205,51 @@ rclpy.shutdown()
             self.assertEqual(len(received), sequence - 40)
             self.spin(.3)
             self.assertEqual(len(received), sequence - 40, 'source loss cannot trigger replay')
+
+    def test_base_drops_delayed_valid_pose_without_hiding_invalid_or_restamping(self):
+        from std_msgs.msg import Float64MultiArray, MultiArrayDimension
+        received = []
+        pub = self.node.create_publisher(Float64MultiArray, '/cpu_native_test/base_in', 10)
+        sub = self.node.create_subscription(Float64MultiArray, '/cpu_native_test/base_out',
+            lambda msg: received.append(wire_fields(msg)), 10)
+        proc = self.start('hope-base-pose-transport-relay', {
+            'input_topic': '/cpu_native_test/base_in', 'output_topic': '/cpu_native_test/base_out'})
+        self.discover([pub], proc)
+
+        def pose(age=0):
+            stamp = time.time_ns() - int(age * 1e9)
+            sec, nsec = divmod(stamp, 10**9)
+            msg = Float64MultiArray(data=[2., 1., 42., float(sec), float(nsec),
+                -0., -.5, 1., 1., 0., 0., 0., 1., 63., 123., 456.])
+            msg.layout.dim = [MultiArrayDimension(label='original', size=16, stride=16)]
+            return msg
+
+        fresh = pose()
+        pub.publish(fresh)
+        self.spin(.3)
+        self.assertEqual(received, [wire_fields(fresh)])
+        # Re-delivery must not convert a queued historical pose into fresh data.
+        pub.publish(fresh)
+        self.spin(.2)
+        pub.publish(pose(.6))
+        self.spin(.2)
+        self.assertEqual(received, [wire_fields(fresh)])
+        expected = [wire_fields(fresh)]
+        invalid = pose(.6)
+        invalid.data[1] = 0.
+        malformed = pose(.6)
+        malformed.data[8] = 0.  # Invalid quaternion must still reach the consumer.
+        for make_message in (lambda: invalid, lambda: malformed,
+                             lambda: pose(-1), pose):
+            msg = make_message()
+            expected.append(wire_fields(msg))
+            pub.publish(msg)
+            self.spin(.2)
+            self.assertEqual(received, expected)
+        self.spin(1.1)
+        self.assertEqual(received, expected, 'dropped poses must never be replayed')
+        log = Path(self.log_dir.name) / 'hope-base-pose-transport-relay-isolated-test.log'
+        self.assertIn('stale_dropped=2', log.read_text())
 
     def test_one_operations_consumer_is_healthy_without_base(self):
         from std_msgs.msg import Float64MultiArray
@@ -363,6 +410,10 @@ rclpy.shutdown()
             '/hope/clock/message_text': '/cpu_native_test/text'})
         self.discover([pub], proc)
         self.assertEqual(received, [])
+        deadline = time.monotonic() + 2.0
+        while not freshness and time.monotonic() < deadline:
+            self.spin(.05)
+        self.assertTrue(freshness, 'wait for the independent clock-status publisher')
         self.assertFalse(freshness[-1], 'no IMU on startup must remain unready')
         start = time.monotonic()
         sent = 0

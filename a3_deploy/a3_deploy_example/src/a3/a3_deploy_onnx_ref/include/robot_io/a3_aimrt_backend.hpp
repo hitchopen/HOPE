@@ -118,8 +118,13 @@ class A3AimrtBackend : public RobotIOBackend {
   void SetRunnerStateTopic(std::string topic);
   bool PublishSessionHome(const std::vector<double>& values);
   bool PublishRunnerState(const std::vector<double>& values);
+  bool PublishMocapSafety(const std::vector<double>& values);
+  void SetOperatorHeartbeatCallback(FlatArrayCallback cb);
+  bool PublishOperatorChallenge(const std::vector<double>& values);
   void SetLocomotionInputCallback(FlatArrayCallback cb);
   bool PublishLocomotionState(const std::vector<double>& values);
+  bool PublishDockState(const std::vector<double>& values);
+  void SetDockConfigCallback(FlatArrayCallback cb);
 
   // ---------- Test hooks (no AimRT required) ----------
   void InjectWaistSample_ForTest(const a3_sync::WaistSample& s);
@@ -184,11 +189,16 @@ class A3AimrtBackend : public RobotIOBackend {
   FlatArrayCallback runner_control_cb_{};
   FlatArrayCallback locomotion_input_cb_{};
   std::function<void(const std::vector<double>&)> locomotion_state_publish_fn_{};
+  std::function<void(const std::vector<double>&)> dock_state_publish_fn_{};
+  FlatArrayCallback dock_config_cb_{};
   std::string runner_control_topic_{"/hope/runner/control_request_flat"};
   std::function<void(const std::vector<double>&)> session_home_publish_fn_{};
   std::string runner_state_topic_{"/hope/runner/state_flat"};
   std::mutex runner_state_publish_mutex_;
   std::function<void(const std::vector<double>&)> runner_state_publish_fn_{};
+  std::function<void(const std::vector<double>&)> mocap_safety_publish_fn_{};
+  FlatArrayCallback operator_heartbeat_cb_{};
+  std::function<void(const std::vector<double>&)> operator_challenge_publish_fn_{};
 
 #ifdef ENABLE_A3_AIMRT_BACKEND
   aimrt::runtime::core::AimRTCore          aimrt_core_;

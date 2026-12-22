@@ -1,6 +1,8 @@
 #include "a3_pingpong/pp_serve_controller.hpp"
 #include "robot_io/a3_layout_extra.hpp"
 #include "a3_pingpong/pp_mode_cadence.hpp"
+#include "a3_pingpong/pp_runner_control.hpp"
+#include "a3_pingpong/pp_serve_recovery.hpp"
 
 #include <gtest/gtest.h>
 
@@ -35,7 +37,7 @@ std::filesystem::path A3Root() {
 }
 
 std::filesystem::path TimelinePath() {
-  return A3Root() / "assets/a3_runtime/serve/motions" /
+  return A3Root() / "assets/a3_runtime/serve/archive" /
          "a3p_op3_serve025_photo_right30_advance20_v12.csv";
 }
 
@@ -356,6 +358,35 @@ TEST(PpServeController, EntryPreservesMovingCommandAndReplacesSeedOnReentry) {
   }
 }
 
+TEST(PpServeController, PolicyToPrepareDoesNotAmplifyGravitySupportOffsets) {
+  auto timeline = LoadTimeline();
+  const auto stand = timeline.complete().q_sdk;
+  const auto kp = PositiveGains(1500), kd = PositiveGains(8);
+  PpServeController controller(std::move(timeline), stand, kp, kd, nullptr);
+  auto state = StateAt(stand);
+  state.dq = PositiveGains(.04);
+  robot_io::RobotCommand source, command;
+  source.q_des = stand.array() + .20;
+  source.dq_des = PositiveGains(.1);
+  source.kp = PositiveGains(80);
+  source.kd = PositiveGains(3);
+  source.tau_ff = PositiveGains(2);
+  controller.SetEntryCommand(source);
+  controller.Start();
+  const double source_torque = 80 * .20 + 3 * (.1 - .04) + 2;
+  const double stand_torque = -8 * .04;
+  for (unsigned tick = 0; tick <= 100; ++tick) {
+    ASSERT_TRUE(controller.ComputeCommand(tick, state, command));
+    const auto torque = (command.kp.array() * (command.q_des-state.q).array() +
+        command.kd.array() * (command.dq_des-state.dq).array() + command.tau_ff.array()).eval();
+    EXPECT_LE(torque.maxCoeff(), source_torque + 1e-9);
+    EXPECT_GE(torque.minCoeff(), stand_torque - 1e-9);
+    if (tick == 50)
+      EXPECT_NEAR(torque[19], .5 * (source_torque + stand_torque), 1e-9);
+  }
+  EXPECT_EQ(controller.state(), ServeControllerState::kTransitionToLoad);
+}
+
 TEST(PpServeController, PreservesForwardHitRightArmVelocityExactly) {
   auto timeline = LoadTimeline();
   const auto expected = timeline;
@@ -535,6 +566,64 @@ TEST(PpServeController, InvalidActualStateStillFailsClosed) {
   EXPECT_FALSE(controller.ComputeCommand(0, state, command));
   EXPECT_EQ(controller.state(), ServeControllerState::kFault);
   EXPECT_FALSE(controller.fault_reason().empty());
+}
+
+TEST(PpServeController, FaultRecoversToStandOnlyAfterCurrentSampleIsValid) {
+  for (bool incomplete : {false, true}) {
+    auto timeline = LoadTimeline();
+    const Eigen::VectorXd stand = timeline.complete().q_sdk;
+    PpServeController controller(std::move(timeline), stand, PositiveGains(80.0),
+                                 PositiveGains(2.0), nullptr);
+    a3_pingpong::PpRunnerControl control(a3_pingpong::RunnerMode::kServe, 1, "");
+    auto state = StateAt(stand);
+    robot_io::RobotCommand command;
+    controller.Start();
+    ASSERT_TRUE(controller.ComputeCommand(0, state, command));
+    const auto before_fault = command;
+    if (incomplete) state.sync_complete = false;
+    else state.q[0] = std::numeric_limits<double>::quiet_NaN();
+    const bool invalid_command = controller.ComputeCommand(1, state, command);
+    ASSERT_FALSE(invalid_command);
+    ASSERT_EQ(controller.state(), ServeControllerState::kFault);
+    EXPECT_FALSE(control.RecoverTerminalServeToStand(
+        static_cast<int>(controller.state()), invalid_command));
+    EXPECT_EQ(control.mode(), a3_pingpong::RunnerMode::kServe);
+
+    state = StateAt(stand);
+    const bool valid_command = controller.ComputeCommand(2, state, command);
+    ASSERT_TRUE(valid_command);
+    EXPECT_EQ(controller.state(), ServeControllerState::kFault);
+    ExpectPdCommand(command, before_fault.q_des, before_fault.dq_des,
+                    before_fault.kp, before_fault.kd);
+    EXPECT_TRUE(control.RecoverTerminalServeToStand(
+        static_cast<int>(controller.state()), valid_command));
+    EXPECT_EQ(control.mode(), a3_pingpong::RunnerMode::kPdStand);
+  }
+}
+
+TEST(PpServeController, AbortRecoveryPreservesHeldCommandAndDoesNotLoopLogs) {
+  auto timeline = LoadTimeline();
+  const Eigen::VectorXd stand = timeline.complete().q_sdk;
+  PpServeController controller(std::move(timeline), stand, PositiveGains(80.0),
+                               PositiveGains(2.0), nullptr);
+  a3_pingpong::PpRunnerControl control(a3_pingpong::RunnerMode::kServe, 1, "");
+  a3_pingpong::ServeTerminalRecoveryEvents events;
+  const auto state = StateAt(stand);
+  robot_io::RobotCommand command;
+  controller.Start();
+  ASSERT_TRUE(controller.ComputeCommand(0, state, command));
+  const auto before_abort = command;
+  controller.RequestAbort();
+  ASSERT_TRUE(controller.ComputeCommand(1, state, command));
+  ASSERT_EQ(controller.state(), ServeControllerState::kAborted);
+  ExpectPdCommand(command, before_abort.q_des, before_abort.dq_des,
+                  before_abort.kp, before_abort.kd);
+  const int terminal = static_cast<int>(controller.state());
+  const bool recovered = control.RecoverTerminalServeToStand(terminal, true);
+  ASSERT_TRUE(recovered);
+  EXPECT_TRUE(events.Observe(terminal, recovered));
+  for (int tick = 0; tick < 1000; ++tick) EXPECT_FALSE(events.Observe(terminal, recovered));
+  EXPECT_EQ(control.mode(), a3_pingpong::RunnerMode::kPdStand);
 }
 
 TEST(PpServeController, AbortHoldsLastRunnerOwnedCommand) {

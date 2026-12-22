@@ -13,7 +13,7 @@ import tempfile
 from typing import IO, Mapping, Sequence
 
 
-CONFIG_SCHEMA_VERSION = 6
+CONFIG_SCHEMA_VERSION = 9
 NETWORK_CONFIG_FIELDS = (
     "laptop_wifi_ip",
     "hdu_wifi_ip",
@@ -27,9 +27,19 @@ OPERATOR_CONFIG_FIELDS = (*LEGACY_CONFIG_FIELDS, "operator_profile")
 MAIN_CONFIG_FIELDS = (*OPERATOR_CONFIG_FIELDS, "gripper_profile")
 FIELD_CONFIG_FIELDS = (*NETWORK_CONFIG_FIELDS, "table_side", "gripper_profile", "pants_profile",
                        "mocap_source", "vrpn_port", "vrpn_units")
-CONFIG_FIELDS = (*FIELD_CONFIG_FIELDS, "operator_profile")
+V6_CONFIG_FIELDS = (*FIELD_CONFIG_FIELDS, "operator_profile")
+MOCAP_CONFIRMATION_FIELDS = ("vrpn_world_frame_confirmed",)
+MOCAP_BINDING_FIELDS = ("hdu_wifi_ip", "mocap_source", "motive_ip", "vrpn_ip", "vrpn_port",
+                       "vrpn_units", "pants_profile", "table_side", "world_frame")
+V8_CONFIG_FIELDS = (*V6_CONFIG_FIELDS, *MOCAP_CONFIRMATION_FIELDS)
+# Layout of the venue mocap world: "hope" (near-left table-corner origin) or a
+# table-centre origin with our robot on the named side of it. Keep in step with
+# hope_ws/src/hope_bringup/scripts/world_frame_selection.py and the Console.
+WORLD_FRAMES = ("hope", "center_xneg", "center_xpos", "center_yneg", "center_ypos")
+CONFIG_FIELDS = (*V8_CONFIG_FIELDS, "world_frame")
 REQUEST_FIELD_SETS = tuple(map(frozenset, (LEGACY_CONFIG_FIELDS, OPERATOR_CONFIG_FIELDS,
-                                        MAIN_CONFIG_FIELDS, FIELD_CONFIG_FIELDS, CONFIG_FIELDS)))
+                                        MAIN_CONFIG_FIELDS, FIELD_CONFIG_FIELDS, V6_CONFIG_FIELDS,
+                                        V8_CONFIG_FIELDS, CONFIG_FIELDS)))
 PRIVATE_NETWORKS = tuple(
     ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
@@ -60,6 +70,8 @@ class LifecycleConfig:
     operator_profile: str = "linux"
     gripper_profile: str = "legacy"
     pants_profile: str = "v2"
+    vrpn_world_frame_confirmed: str = "false"
+    world_frame: str = "hope"
     revision: int = 0
 
     def values(self) -> dict[str, str]:
@@ -131,6 +143,10 @@ def validate_table_side(value: object) -> str:
 
 
 def validate_config_value(name: str, value: object) -> str:
+    if name in MOCAP_CONFIRMATION_FIELDS:
+        if value not in ("true", "false") or not isinstance(value, str):
+            raise ValueError(f"{name} must be the string true or false")
+        return value
     if name == "operator_profile":
         if not isinstance(value, str) or value not in {"linux", "mac"}:
             raise ValueError("operator_profile must be exactly linux or mac")
@@ -156,6 +172,10 @@ def validate_config_value(name: str, value: object) -> str:
         if not isinstance(value, str) or value not in choices:
             raise ValueError(f"{name} must be one of {', '.join(sorted(choices))}")
         return value
+    if name == "world_frame":
+        if not isinstance(value, str) or value not in WORLD_FRAMES:
+            raise ValueError("world_frame must be one of " + ", ".join(WORLD_FRAMES))
+        return value
     if name == "vrpn_port":
         if (not isinstance(value, str) or re.fullmatch(r"[1-9][0-9]{0,4}", value) is None
                 or not 1 <= int(value) <= 65535):
@@ -177,7 +197,7 @@ def apply_config_updates(
     if len(updates) not in {len(fields) for fields in REQUEST_FIELD_SETS}:
         raise ValueError(
             "configuration request must contain three required IPv4 fields, "
-            "mocap source/settings, table_side, gripper_profile, and pants_profile"
+            "mocap source/settings, table_side, gripper_profile, pants_profile, and world_frame"
         )
     names = [name for name, _value in updates]
     if len(set(names)) != len(names):
@@ -198,6 +218,14 @@ def apply_config_updates(
     for name, value in current.values().items():
         validated.setdefault(name, value)
     validate_mocap_setup(validated)
+    # A saved attestation belongs to a specific robot/source/profile/side.
+    # First save a changed setup, then attest the saved setup explicitly.
+    if any(validated[name] != getattr(current, name) for name in MOCAP_BINDING_FIELDS):
+        for name in MOCAP_CONFIRMATION_FIELDS:
+            validated[name] = "false"
+    if validated["mocap_source"] != "vrpn":
+        for name in MOCAP_CONFIRMATION_FIELDS:
+            validated[name] = "false"
     return LifecycleConfig(**validated, revision=current.revision + 1)
 
 
@@ -207,7 +235,7 @@ def config_to_document(config: LifecycleConfig) -> dict[str, object]:
 
 def config_from_document(document: Mapping[str, object]) -> LifecycleConfig:
     schema_version = document.get("schema_version")
-    if schema_version not in {1, 2, 3, 4, 5, CONFIG_SCHEMA_VERSION}:
+    if schema_version not in {1, 2, 3, 4, 5, 6, 7, 8, CONFIG_SCHEMA_VERSION}:
         raise ValueError("unsupported lifecycle configuration schema")
     revision = document.get("revision")
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
@@ -229,7 +257,7 @@ def config_from_document(document: Mapping[str, object]) -> LifecycleConfig:
     main_lineage = "operator_profile" in document
     values["operator_profile"] = (
         validate_config_value("operator_profile", document.get("operator_profile"))
-        if schema_version == 6 or (main_lineage and schema_version >= 3) else "linux")
+        if schema_version >= 6 or (main_lineage and schema_version >= 3) else "linux")
     values["gripper_profile"] = (
         "legacy" if schema_version < 3 or (main_lineage and schema_version == 3)
         else validate_config_value("gripper_profile", document.get("gripper_profile")))
@@ -244,6 +272,11 @@ def config_from_document(document: Mapping[str, object]) -> LifecycleConfig:
     }.items():
         values[name] = (default if schema_version < 5
                         else validate_config_value(name, document.get(name)))
+    for name in MOCAP_CONFIRMATION_FIELDS:
+        values[name] = ("false" if schema_version < 7 else validate_config_value(name, document.get(name)))
+    # Every setup saved before the selection existed ran the hope corner-origin world.
+    values["world_frame"] = ("hope" if schema_version < 9
+                             else validate_config_value("world_frame", document.get("world_frame")))
     validate_mocap_setup(values)
     return LifecycleConfig(**values, revision=revision)
 

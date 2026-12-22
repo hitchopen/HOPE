@@ -8,11 +8,26 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace hope_planner_cpp {
 
 constexpr std::uint16_t kBallFlightPacketSchemaVersion = 1;
+
+// A packetizer that fits through the bounce (EstimatorConfig::post_bounce_prior_enabled)
+// ends segment_boundary_reason with this. The Planner must fit the same way or it
+// answers "post_bounce_segment_not_ready" to exactly those packets, so it follows the
+// packet: the option is switched in one place, the packetizer (feature bit 32), and
+// the two never disagree. A Planner without the option only logs the reason. The
+// packet layout and schema are unchanged.
+constexpr std::string_view kPostBouncePriorMarker = "+post_bounce_prior";
+inline bool post_bounce_prior_requested(std::string_view segment_boundary_reason) noexcept {
+  return segment_boundary_reason.size() >= kPostBouncePriorMarker.size() &&
+         segment_boundary_reason.compare(
+             segment_boundary_reason.size() - kPostBouncePriorMarker.size(),
+             kPostBouncePriorMarker.size(), kPostBouncePriorMarker) == 0;
+}
 constexpr const char* kBallFlightPacketHashAlgorithm = "fnv1a64-v1";
 
 std::string flight_packet_identity_key(

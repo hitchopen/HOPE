@@ -8,6 +8,10 @@ under `a3_deploy/a3_deploy_example/src/a3/a3_deploy_onnx_ref/`.
 The authoritative contract (with the full indexed table) is
 [POLICY_INTERFACE.md — Joint order](../POLICY_INTERFACE.md#joint-order).
 
+**Exception:** ft48_137000 uses the joint order stored in its bundle, not the list below. Its first joint is
+`left_hip_pitch_joint`, and its passive head joints are 11 and 16. `joint_ids_map` in its `deploy.yaml` maps them to
+the SDK order. The Runner applies this mapping, so do not remap the columns by hand.
+
 The observation `joint_pos` / `joint_vel` / `last_action` slices, the ONNX
 `raw_action[31]` output, and the joint-position targets written to the robot all
 use this exact index order:

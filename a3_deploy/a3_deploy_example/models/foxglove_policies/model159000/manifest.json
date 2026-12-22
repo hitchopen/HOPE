@@ -1,0 +1,29 @@
+{
+  "format_version": 1,
+  "packages": [
+    {
+      "model": "model159000",
+      "variant": "ft89_159000",
+      "receive_only": true,
+      "required_ball_model": "ppq004",
+      "assets": {
+        "policy": {
+          "path": "ft89_159000/policy/exported/policy.onnx",
+          "sha256": "f81243fecfb7a3c7356a89dce2e8df53b4bfa7b52e1a984c7d2d1cb2c76e4d8f"
+        },
+        "deploy": {
+          "path": "ft89_159000/policy/params/deploy.yaml",
+          "sha256": "bc5c5a9e7ee3ea95b16bf441d67dfe05f378cce0099170cc5db6d623c8c35d29"
+        },
+        "planner": {
+          "path": "ft89_159000/planner/model159000.json",
+          "sha256": "df81187b1e45cec94ee6264b3ad77d13e208a170fa9c37955fa644f304209d8e"
+        },
+        "launcher": {
+          "path": "ft89_159000/run_a3_pingpong.sh",
+          "sha256": "7ca2149c4bfbd5a21ea2cb1873a0d45b9b419687898dbbe285772760c9248633"
+        }
+      }
+    }
+  ]
+}

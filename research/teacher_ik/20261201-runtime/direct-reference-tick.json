@@ -1,0 +1,8 @@
+{
+  "n": 1000,
+  "task": "single direct teacher reference on CPU with known row and notice",
+  "p50_ms": 1.3732015,
+  "p95_ms": 2.11503005,
+  "max_ms": 3.181571,
+  "over_20ms": 0
+}

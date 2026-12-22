@@ -14,6 +14,18 @@ This document covers the `optitrack` backend. The VRPN path is independent and
 documented in [interfaces/ros_topics.md](interfaces/ros_topics.md) and
 [mocap/README.md](../mocap/README.md).
 
+For ball samples with valid position but missing/invalid orientation, both
+`optitrack_mct_relay` and the ChingMu `avatar_pro_vrpn_relay` publish quaternion
+`(qx,qy,qz,qw) = (0,0,0,0)` on `/poses` and `/poses/planner_full`. This sentinel
+means **orientation unobserved**, not measured zero spin. Finite ball quaternions
+with norm in `[0.5,1.5]` are normalized; other ball quaternions use the sentinel.
+P2 rotates valid orientations by 180 degrees about Z and leaves the sentinel
+zero. Position and acquisition timestamps remain available, but invalid ball
+orientations are not broadcast as TF. The C++ packetizer sets
+`orientation_valid=false`, allowing the existing spin estimator to break the
+quaternion delta across loss/reacquisition without knowing the mocap source.
+The OptiTrack `/ball/pose` topic continues to publish valid orientations only.
+
 ## How the OptiTrack path works
 
 ```text
@@ -202,7 +214,13 @@ The measured procedure below requires explicit `localization_source:=calibration
 and `start_calibration:=true`; it is separate from the default console workflow.
 
 
-The current sticker profile is the **17-station v3 sticker shell**:
+The current [P1/P2 asset pair](../agibot/mocap_sticker_shell_v3/motive_asset/README.md)
+uses two distinct **12-marker subsets** on the 17-station shell, matching
+ChingMu. Optional `motive_asset` pins the correct player's subset. The legacy
+measured `stickers_v3` workflow below **requires all 17 stations and does not
+support these subsets**; do not reuse its receipts for the new installations.
+
+That legacy measured sticker profile is the **17-station v3 sticker shell**:
 **S04-S08 and S11-S22**. Front seven are unchanged; rear upper and middle
 rows each have five stations. It is not the previous 12-station, 24-station or ten-ball shell. Use the
 [v3 setup and calibration procedure](../agibot/README.md#v3-sticker-p1-to-pelvis-calibration)

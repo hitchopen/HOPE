@@ -1,5 +1,7 @@
 # Running on the Agibot A3
 
+For field computer setup, board-by-board installation and session acceptance, use the [field checklist](operations/field_setup_checklist.md).
+
 For the current public Runner package, Xbox controls and Kernel Mode, see
 [Runtime operation](operations/runtime_xbox.md) and its
 [validation limits](operations/runtime_public_validation.md).
@@ -28,7 +30,7 @@ qualification.
 
 | Item | Why | Where it goes |
 |------|-----|---------------|
-| A policy bundle | `model_21800` is already published under `a3_deploy/a3_deploy_example/models/model_21800/policy/`; train/export another only if needed | the Python harness selects model_21800 by default; the C++ runner accepts its directory through `--policy-dir` — see [MODEL_21800](MODEL_21800.md) |
+| A policy bundle | FT48-137000 and FT89-159000 ship in `a3_deploy/a3_deploy_example/models/foxglove_policies/`. | The default is FT48. Use the matching ONNX, deploy YAML and receive-only marker. |
 | The A3 URDF/meshes (`A3T2.5-URDF-std-pingpang`) | shipped under `agibot/URDF/` (Agibot-provided vendor material, **no OSS license** — see `A3_ASSETS.md`); or supply your own copy under `a3_deploy/URDF/` (see its `README.md`) | used as-is by the asset-prep step |
 | The AgiBot vendor deploy payload | required for the **real robot** path only (~1.7 GB, vendor-gated, not in git) | `vendor_assets/agibot/a3_deploy_example_full/` (obtain it from Agibot; it is never committed) |
 | Agibot vendor environment on the MDU | required only for the high-level arm serve application | see the [self-contained application](../apps/a3_mujoco_serve/README.md) |
@@ -103,12 +105,18 @@ agibot/code_deployment/a3_deploy_example/dist/a3_deploy_rockchip/run_a3_pingpong
 ```
 
 The wrapper selects the ping-pong runtime/AimRT configs and the packaged
-model_21800 bundle; it starts PASSIVE and does not enter motion on behalf of the
+FT48-137000 bundle; it starts PASSIVE and does not enter motion on behalf of the
 operator. Everything between an exported `policy.onnx` and a robot returning a
 ball — machine layout, clock sync, mocap bring-up, planner host, e-stop
 discipline, and the order of checks — is your operators' responsibility:
 rehearse the identical chain in simulation first and advance to hardware only
 on a clean pass.
+
+**For FT48, place the robot 0.58 m behind the table edge and tune the Planner.** FT48's published results are from
+simulation. On the real robot, the Planner must be tuned for each robot and venue, under supervision. See
+[Tune the Planner on the real robot](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#21-tune-the-planner-on-the-real-robot)
+or [真机上调整 Planner 参数](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md#21-真机上调整-planner-参数).
+The guide also lists known torque and joint-limit issues; read them before testing.
 
 Vendor hard joint limits, motor protection, communication timeouts, and physical e-stop remain
 entirely your robot backend's responsibility. HOPE does not probe, score, certify, or
@@ -129,6 +137,6 @@ q_des = default_q + raw_action * action_scale   # then a deterministic joint cla
 
 with the backend PD loop tracking `q_des`. The joint order and contract name travel **with the
 export** (embedded ONNX metadata + `policy_manifest.json`), and the loaders fail closed on a
-mismatch; for model_21800 both runners read the exported
-`models/model_21800/policy/params/deploy.yaml`. See
+mismatch; for FT48-137000 both runners read the exported
+`models/foxglove_policies/model137000/ft48_137000/policy/params/deploy.yaml`. See
 [POLICY_INTERFACE.md](POLICY_INTERFACE.md) for the full action contract.

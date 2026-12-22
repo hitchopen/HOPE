@@ -134,7 +134,6 @@ class CommandProxyModule(RosComponent):
         if self._runner_request_id == 0:
             self._runner_request_id = 1
         self._callback_group = ReentrantCallbackGroup()
-        self._declare_parameter("calibration_service_stickers_v3", "/a3/calibration/recompute_p1")
         self._calibration_clients = {
             profile: self.create_client(
                 Trigger,
@@ -142,7 +141,6 @@ class CommandProxyModule(RosComponent):
                 callback_group=self._callback_group,
             )
             for profile, parameter_name in (
-                ("STICKERS_V3", "calibration_service_stickers_v3"),
                 ("V2", "calibration_service_v2"),
                 ("V3", "calibration_service_v3"),
             )
@@ -169,11 +167,12 @@ class CommandProxyModule(RosComponent):
                                      10, callback_group=self._callback_group)
         else:
             self.create_timer(0.5, self._poll_field_status)
-        self._runner_request_publisher = self.create_publisher(
-            Float64MultiArray,
-            "/hope/runner/control_request_hdu_flat",
-            10,
-        )
+        if getattr(self._node, "_native_operations_transport", False):
+            self._node.configure_native_runner(self._runner_action_timeout_s, self._runner_request_id)
+            self._runner_request_publisher = None
+        else:
+            self._runner_request_publisher = self.create_publisher(
+                Float64MultiArray, "/hope/runner/control_request_hdu_flat", 10)
         if shared_state is None:
             self._runner_state_subscription = self.create_subscription(
                 Float64MultiArray,
@@ -196,7 +195,7 @@ class CommandProxyModule(RosComponent):
                 self._worker_callback(self._calibration_callback(profile), self._command_workers),
                 callback_group=self._callback_group,
             )
-            for profile in ("STICKERS_V3", "V2", "V3")
+            for profile in ("V2", "V3")
         }
         self._refresh_service = self.create_service(
             Trigger,
@@ -219,6 +218,10 @@ class CommandProxyModule(RosComponent):
                 ("enter_pd_stand", "ENTER_PD_STAND"),
                 ("enter_motion", "ENTER_MOTION"),
                 ("enter_teleop", "ENTER_TELEOP"),
+                ("enter_walk_stand", "ENTER_WALK_STAND"),
+                ("enter_rigid_pd_stand", "ENTER_RIGID_PD_STAND"),
+                ("restore_stand_arms", "RESTORE_STAND_ARMS"),
+                ("enter_dock", "ENTER_DOCK"),
                 ("emergency_passive", "EMERGENCY_PASSIVE"),
                 ("prepare_serve", "PREPARE_SERVE"),
                 ("confirm_ball_loaded", "CONFIRM_BALL_LOADED"),
@@ -228,7 +231,7 @@ class CommandProxyModule(RosComponent):
             )
         }
         self.get_logger().info(
-            "Runner command proxy started: ten fixed local-Runner actions plus "
+            f"Runner command proxy started: {len(self._runner_services)} fixed local-Runner actions plus "
             "separate V2/V3 world-to-pelvis calibration and Planner refresh_x_hit"
         )
 
@@ -295,6 +298,8 @@ class CommandProxyModule(RosComponent):
                 action_name,
                 response,
                 urgent=action_name == "EMERGENCY_PASSIVE",
+                native_epoch=getattr(_request, "_native_runner_epoch", None),
+                native_received=getattr(_request, "_native_runner_received", None),
             )
 
         return callback
@@ -305,6 +310,8 @@ class CommandProxyModule(RosComponent):
         response: Trigger.Response,
         *,
         urgent: bool = False,
+        native_epoch=None,
+        native_received=None,
     ) -> Trigger.Response:
         lock_acquired = False
         if not urgent and not self._action_lock.acquire(blocking=False):
@@ -314,9 +321,20 @@ class CommandProxyModule(RosComponent):
         if not urgent:
             lock_acquired = True
         try:
+            if getattr(getattr(self, "_node", None), "_native_operations_transport", False):
+                # Preserve the audited ordinary action/calibration lock; native
+                # code owns the fixed wire, IDs and ACK timing. Emergency is
+                # served directly in C++ and does not depend on this IPC lane.
+                result = self._node.native_runner_action(action_name, self._runner_action_timeout_s,
+                                                        native_epoch, native_received)
+                response.success, response.message = result["success"], result["message"]
+                return response
             request_id = self._next_runner_request_id()
             message = Float64MultiArray()
             message.data = encode_runner_request(request_id, action_name)
+            # ELink/clock/telemetry observations are diagnostic only. Preserve
+            # the existing native state-machine and vendor safety decisions;
+            # an unaudited observer must not become a new action prerequisite.
             self._runner_request_publisher.publish(message)
 
             deadline = time.monotonic() + self._runner_action_timeout_s

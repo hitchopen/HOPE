@@ -1,6 +1,14 @@
 #include "hope_planner_cpp/planner_node.hpp"
+#include "hope_planner_cpp/return_spin/solution.hpp"
+#include "hope_planner_cpp/flight_packet_qos.hpp"
+#include "hope_planner_cpp/return_physics_parameters.hpp"
+#include "hope_planner_cpp/swing_side_support.hpp"
 #include "hope_planner_cpp/future_contact_parameters.hpp"
+#include "hope_planner_cpp/wire_identity_state.hpp"
+#include "hope_planner_cpp/ball_y_filter_state.hpp"
 #include "hope_planner_cpp/hit_speed_scale_state.hpp"
+#include "hope_planner_cpp/flight_time_state.hpp"
+#include "hope_planner_cpp/ball_y_filter_markers.hpp"
 
 #include <Eigen/Geometry>
 
@@ -81,6 +89,19 @@ std::int64_t PlannerNode::wall_now_ns() noexcept {
 
 PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
     : rclcpp::Node("hope_planner", options) {
+  const auto identity_path = declare_parameter<std::string>("wire_identity_state_file", "");
+  test_prediction_error_ = declare_parameter<std::vector<double>>(
+      "test_prediction_error", std::vector<double>{0.0, 0.0, 0.0});
+  if (test_prediction_error_.size() != 3) test_prediction_error_.assign(3, 0.0);
+  test_prediction_error_stream_ = declare_parameter<bool>("test_prediction_error_stream", false);
+  if (!identity_path.empty()) {
+    const auto range = reserve_wire_identity_range(identity_path,
+        static_cast<std::uint64_t>(wall_now_ns() / 1000));
+    schema2_packer_ = Schema2Packer(range.begin, range.end);
+    RCLCPP_INFO(get_logger(), "Planner wire identity reserved: begin=%llu end=%llu",
+        static_cast<unsigned long long>(range.begin),
+        static_cast<unsigned long long>(range.end));
+  }
   declare_parameter<std::string>("ball_rigid_body_name", "pingpong_ball");
   ball_pose_index_ = static_cast<int>(declare_parameter<int>("ball_pose_index", 0));
   input_qos_depth_ = std::clamp(
@@ -115,12 +136,24 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   swing_side_split_y_ = declare_parameter<double>("swing_side_split_y", -0.25);
   swing_side_hysteresis_y_ =
       std::max(0.0, declare_parameter<double>("swing_side_hysteresis_y", 0.04));
-  swing_side_reference_mode_ = declare_parameter<std::string>(
-      "swing_side_reference_mode", "live_base_v1");
-  if (swing_side_reference_mode_ != "live_base_v1" &&
-      swing_side_reference_mode_ != "session_home_v1") {
+  swing_side_fh_y_range_ = declare_parameter<std::vector<double>>("swing_side_fh_y_range", std::vector<double>{});
+  swing_side_bh_y_range_ = declare_parameter<std::vector<double>>("swing_side_bh_y_range", std::vector<double>{});
+  if (!valid_swing_side_support_ranges(swing_side_fh_y_range_, swing_side_bh_y_range_)) {
+    throw std::invalid_argument("swing side support requires two finite ordered [min,max] bands or both empty");
+  }
+  swing_side_reference_mode_ = declare_parameter<std::string>("swing_side_reference_mode", "live_base_v1");
+  if (swing_side_reference_mode_ != "live_base_v1" && swing_side_reference_mode_ != "session_home_v1" &&
+      swing_side_reference_mode_ != "runner_home_v1") {
+    throw std::invalid_argument("unsupported swing_side_reference_mode");
+  }
+  x_hit_home_support_range_ = declare_parameter<std::vector<double>>(
+      "x_hit_home_support_range", std::vector<double>{});
+  if (!x_hit_home_support_range_.empty() &&
+      (swing_side_reference_mode_ != "runner_home_v1" || x_hit_follow_robot_ ||
+       x_hit_bh_delta_ != 0.0 ||
+       !std::isfinite(supported_home_x_hit(0., 0., x_hit_home_support_range_)))) {
     throw std::invalid_argument(
-        "swing_side_reference_mode must be live_base_v1 or session_home_v1");
+        "Home X support requires finite shared bounds, runner_home_v1, a fixed plane and zero BH delta");
   }
   if (x_hit_freeze_session_home_ &&
       swing_side_reference_mode_ != "session_home_v1") {
@@ -147,12 +180,12 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       declare_parameter<double>("table_tangential_gain", BallPhysics{}.table_tangential_gain);
   physics_.table_friction_cap_mu =
       declare_parameter<double>("table_friction_cap_mu", BallPhysics{}.table_friction_cap_mu);
-  planner_config_.restitution_racket =
-      declare_parameter<double>("restitution_racket", 0.654);
-  planner_config_.restitution_exp_g1 =
-      declare_parameter<double>("restitution_exp_g1", 0.759);
-  planner_config_.restitution_exp_g2 =
-      declare_parameter<double>("restitution_exp_g2", -0.0441);
+  read_return_physics(physics_, planner_config_,
+      [this](const char* key) {
+        return declare_parameter<double>(key, std::numeric_limits<double>::quiet_NaN());
+      },
+      [this](const char* key) { return declare_parameter<int>(key, 0); },
+      [this](const char* key) { return declare_parameter<std::vector<double>>(key, std::vector<double>{}); });
   planner_config_.x_hit = x_hit_fh_.load();
   planner_config_.target_land = Vec3(
       declare_parameter<double>("target_land_x", 2.055),
@@ -219,8 +252,10 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   estimator_config_.window_s =
       declare_parameter<double>("batch_estimator_window_s", 0.18);
   incoming_trajectory_config_.estimator_window_s = estimator_config_.window_s;
-  estimator_config_.max_sample_gap_s = declare_parameter<double>("batch_max_sample_gap_s", 0.0);
-  estimator_config_.single_flight_only = declare_parameter<bool>("batch_single_flight_only", false);
+  estimator_config_.max_sample_gap_s =
+      declare_parameter<double>("batch_max_sample_gap_s", 0.0);
+  estimator_config_.single_flight_only =
+      declare_parameter<bool>("batch_single_flight_only", false);
   incoming_trajectory_config_.estimator_max_sample_gap_s = estimator_config_.max_sample_gap_s;
   estimator_config_.min_span_s =
       declare_parameter<double>("batch_estimator_min_span_s", 0.08);
@@ -228,6 +263,20 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       declare_parameter<double>("batch_post_bounce_min_span_s", 0.0);
   estimator_config_.post_bounce_exclusion_s =
       declare_parameter<double>("batch_post_bounce_exclusion_s", 0.008);
+  estimator_config_.post_bounce_prior_enabled =
+      declare_parameter<bool>("batch_post_bounce_prior_enabled", false);
+  estimator_config_.post_bounce_prior_sigma_h =
+      declare_parameter<double>("batch_post_bounce_prior_sigma_h", 0.10);
+  estimator_config_.post_bounce_prior_sigma_v =
+      declare_parameter<double>("batch_post_bounce_prior_sigma_v", 0.065);
+  estimator_config_.post_bounce_prior_sample_sigma_m =
+      declare_parameter<double>("batch_post_bounce_prior_sample_sigma_m", 0.015);
+  estimator_config_.post_bounce_prior_min_pre_samples = static_cast<std::size_t>(std::max(
+      3, static_cast<int>(declare_parameter<int>("batch_post_bounce_prior_min_pre_samples", 8))));
+  estimator_config_.post_bounce_prior_min_post_samples = static_cast<std::size_t>(std::max(
+      1, static_cast<int>(declare_parameter<int>("batch_post_bounce_prior_min_post_samples", 4))));
+  estimator_config_.post_bounce_prior_min_post_span_s =
+      declare_parameter<double>("batch_post_bounce_prior_min_post_span_s", 0.035);
   estimator_config_.min_samples = static_cast<std::size_t>(std::max(
       6, static_cast<int>(declare_parameter<int>("batch_estimator_min_samples", 12))));
   estimator_config_.huber_delta_m =
@@ -274,6 +323,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   spin_shadow_mode_name_ = spin_mode.second;
   declare_parameter<std::string>("ball_orientation_topic", "/ball/pose");
   spin_estimator_config_ = declare_spin_estimator_config(*this);
+  return_spin_v1_enabled_ = declare_parameter<bool>("return_spin_v1_enabled", false);
   future_contact_config_ = declare_future_contact_config(*this);
   estimator_config_.spin_enabled = future_contact_config_.magnus_enabled;
   estimator_config_.spin_min_coherence = future_contact_config_.min_coherence;
@@ -288,13 +338,62 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   }
 
   policy_z_offset_ = declare_parameter<double>("policy_z_offset", 0.76);
+  rcl_interfaces::msg::ParameterDescriptor filter_defaults;
+  filter_defaults.read_only = true;
+  filter_defaults.description =
+      "Startup configuration; runtime enable uses /hope/planner/set_ball_y_filter";
+  ball_y_filter_.enabled = declare_parameter<bool>(
+      "ball_y_filter_enabled", false, filter_defaults);
+  ball_y_filter_.min_y = declare_parameter<double>(
+      "ball_y_filter_min_m", std::numeric_limits<double>::quiet_NaN(), filter_defaults);
+  ball_y_filter_.max_y = declare_parameter<double>(
+      "ball_y_filter_max_m", std::numeric_limits<double>::quiet_NaN(), filter_defaults);
+  if (ball_y_filter_.enabled && !ball_y_filter_.valid_bounds()) {
+    throw std::invalid_argument(
+        "ball_y_filter requires finite min_m < max_m in the Planner table frame");
+  }
+  ball_y_filter_state_file_ = declare_parameter<std::string>("ball_y_filter_state_file", "", filter_defaults);
+  ball_y_filter_ = load_ball_y_filter(ball_y_filter_state_file_, ball_y_filter_);
+  ball_y_filter_service_ = create_service<rcl_interfaces::srv::SetParametersAtomically>(
+      "/hope/planner/set_ball_y_filter",
+      [this](const std::shared_ptr<rcl_interfaces::srv::SetParametersAtomically::Request> request,
+             std::shared_ptr<rcl_interfaces::srv::SetParametersAtomically::Response> response) {
+        std::lock_guard<std::mutex> lock(ball_y_filter_publish_mutex_);
+        try {
+          BallYFilter candidate;
+          unsigned seen = 0;
+          for (const auto& parameter : request->parameters) {
+            unsigned bit = 0;
+            if (parameter.name == "enabled" && parameter.value.type == 1) {
+              candidate.enabled = parameter.value.bool_value; bit = 1;
+            } else if (parameter.name == "min_m" && parameter.value.type == 3) {
+              candidate.min_y = parameter.value.double_value; bit = 2;
+            } else if (parameter.name == "max_m" && parameter.value.type == 3) {
+              candidate.max_y = parameter.value.double_value; bit = 4;
+            }
+            if (bit == 0 || (seen & bit) != 0)
+              throw std::invalid_argument("Only unique enabled(bool), min_m(double), max_m(double) are accepted");
+            seen |= bit;
+          }
+          if (seen != 7 || !candidate.valid_bounds())
+            throw std::invalid_argument("Supply enabled and finite min_m < max_m");
+          // Persist before committing. Failed writes leave the live lane unchanged.
+          save_ball_y_filter(ball_y_filter_state_file_, candidate);
+          ball_y_filter_ = candidate;
+          response->result.successful = true;
+          response->result.reason = "Applied to subsequent commands; active swings are unchanged";
+        } catch (const std::exception& error) {
+          response->result.successful = false;
+          response->result.reason = error.what();
+        }
+      });
   max_target_turn_deg_ = declare_parameter<double>("max_target_turn_deg", 40.0);
   if (!std::isfinite(max_target_turn_deg_) || max_target_turn_deg_ <= 0.0 ||
       max_target_turn_deg_ > 180.0) {
     throw std::invalid_argument("max_target_turn_deg must be finite and in (0, 180]");
   }
-  target_turn_max_pose_age_s_ = declare_parameter<double>("target_turn_max_pose_age_s", 0.2);
   target_turn_reject_stale_pose_ = declare_parameter<bool>("target_turn_reject_stale_pose", true);
+  target_turn_max_pose_age_s_ = declare_parameter<double>("target_turn_max_pose_age_s", 0.2);
   if (!std::isfinite(target_turn_max_pose_age_s_) || target_turn_max_pose_age_s_ <= 0.0) {
     throw std::invalid_argument("target_turn_max_pose_age_s must be finite and positive");
   }
@@ -305,6 +404,10 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       declare_parameter<int>("racket_flat_schema", 2));
   if (racket_flat_schema_ != 2 && racket_flat_schema_ != 3 && racket_flat_schema_ != 4) {
     throw std::invalid_argument("racket_flat_schema must be 2, 3, or 4");
+  }
+  if (racket_flat_schema_ == 4 &&
+      (swing_side_reference_mode_ == "runner_home_v1" || !x_hit_home_support_range_.empty())) {
+    throw std::invalid_argument("runner_home_v1 support uses the schema-2/3 Home protocol; schema4 requires its native session Home");
   }
   const auto home_topic = declare_parameter<std::string>("session_home_input_topic", "");
   session_home_max_age_s_ = declare_parameter<double>("session_home_max_age_s", 0.5);
@@ -488,7 +591,7 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
         }
         // Serialize acceptance with publication: after this acknowledgement,
         // a new output cannot publish a scale sampled before the request.
-        std::lock_guard<std::mutex> lock(hit_speed_scale_publish_mutex_);
+        std::lock_guard<std::mutex> lock(ball_y_filter_publish_mutex_);
         try {
           save_hit_speed_scale(hit_speed_scale_state_file_, request->parameters[0].value.double_value);
         } catch (const std::exception& error) {
@@ -499,6 +602,41 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
         hit_speed_scale_.store(request->parameters[0].value.double_value);
         response->result.successful = true;
         response->result.reason = "Applied to subsequent new targets; already published commands are unchanged";
+      });
+
+  rcl_interfaces::msg::ParameterDescriptor flight_descriptor;
+  flight_descriptor.read_only = true;
+  flight_descriptor.description = "Saved live return-flight-time override; use /hope/planner/set_flight_time";
+  flight_time_state_file_ = declare_parameter<std::string>("flight_time_state_file", "", flight_descriptor);
+  const double saved_flight_time = question_fixture_enabled_ ? NAN :
+      load_flight_time(flight_time_state_file_, NAN);
+  if (std::isfinite(saved_flight_time) && saved_flight_time > planner_config_.max_predict_time_s)
+    throw std::invalid_argument("Saved flight time exceeds max_predict_time_s");
+  flight_time_override_s_.store(saved_flight_time);
+  flight_time_service_ = create_service<rcl_interfaces::srv::SetParametersAtomically>(
+      "/hope/planner/set_flight_time",
+      [this](const std::shared_ptr<rcl_interfaces::srv::SetParametersAtomically::Request> request,
+             std::shared_ptr<rcl_interfaces::srv::SetParametersAtomically::Response> response) {
+        if (question_fixture_enabled_ || request->parameters.size() != 1 ||
+            request->parameters[0].name != "flight_time_s" || request->parameters[0].value.type != 3 ||
+            !std::isfinite(request->parameters[0].value.double_value) ||
+            request->parameters[0].value.double_value <= 0.0 ||
+            request->parameters[0].value.double_value > planner_config_.max_predict_time_s) {
+          response->result.successful = false;
+          response->result.reason = "Supply one flight_time_s(double) in (0, max_predict_time_s]; exact fixtures are locked";
+          return;
+        }
+        std::lock_guard<std::mutex> lock(flight_time_publish_mutex_);
+        try {
+          save_flight_time(flight_time_state_file_, request->parameters[0].value.double_value);
+        } catch (const std::exception& error) {
+          response->result.successful = false;
+          response->result.reason = error.what();
+          return;
+        }
+        flight_time_override_s_.store(request->parameters[0].value.double_value);
+        response->result.successful = true;
+        response->result.reason = "Applied to subsequent new forehand/backhand targets; committed flights unchanged";
       });
 
   const std::string base_flat_topic =
@@ -565,7 +703,12 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       "base_yaw_deg,target_bearing_deg,target_turn_deg,post_net_future_bounce_restitution_v,base_source_age_ms,"
       "future_contact_spin_enabled,future_contact_spin_used,future_contact_spin_tangential_gain,"
       "future_contact_spin_omega_scale,future_contact_spin_min_coherence,"
-      "future_contact_magnus_enabled,physics_drag_k,physics_magnus_k,physics_table_gain,physics_table_mu,physics_spin_reason,session_home_epoch,plane_mode,plane_reference_x,plane_world_x,plane_selection_reason,hit_speed_scale");
+      "future_contact_magnus_enabled,physics_drag_k,physics_magnus_k,physics_table_gain,physics_table_mu,physics_spin_reason,"
+      "ball_y_filter_enabled,ball_y_filter_min_m,ball_y_filter_max_m,ball_y_filter_reason,"
+      "base_source_age_at_receipt_ms,base_receive_gap_ms,base_source_gap_ms,"
+      "base_received_total,base_invalid_total,base_max_receive_gap_ms,pose_age_limit_ms,"
+      "target_turn_evaluations_total,base_receipt_stale_rejections_total,base_source_stale_rejections_total,"
+      "target_turn_reject_stale_pose,base_pose_age_exceeded_commands_total,session_home_epoch,plane_mode,plane_reference_x,plane_world_x,plane_selection_reason,hit_speed_scale,flight_time_requested_s,return_flight_time_s,return_spin_v1_mode,target_omega_x_rad_s,target_omega_y_rad_s,target_omega_z_rad_s,return_spin_observe_ms");
   std::string flight_packet_audit_path = declare_parameter<std::string>(
       "flight_packet_audit_csv_path", "");
   if (flight_packet_audit_path.empty() && !debug_path.empty()) {
@@ -626,11 +769,9 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
   rclcpp::SubscriptionOptions ball_options;
   ball_options.callback_group = ball_callback_group_;
   if (flight_packet_input_enabled_) {
-    const auto packet_qos = rclcpp::QoS(rclcpp::KeepLast(1))
-                                .best_effort().durability_volatile();
     flight_packet_subscription_ =
         create_subscription<hope_msgs::msg::BallFlightPacket>(
-            flight_packet_topic_, packet_qos,
+            flight_packet_topic_, flight_packet_qos(),
             std::bind(
                 &PlannerNode::flight_packet_callback, this,
                 std::placeholders::_1),
@@ -655,6 +796,26 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
 
   const std::string robot_pose_topic =
       declare_parameter<std::string>("robot_pose_topic", "");
+  if (swing_side_reference_mode_ == "runner_home_v1") {
+    rclcpp::SubscriptionOptions options;
+    options.callback_group = base_callback_group_;
+    runner_home_subscription_ = create_subscription<std_msgs::msg::Float64MultiArray>(
+        "/hope/runner/home_anchor_flat", command_qos,
+        [this](const std_msgs::msg::Float64MultiArray::SharedPtr message) {
+          const double y = runner_home_y_from_flat(message->data);
+          const double x = std::isfinite(y) ? message->data[2]
+              : std::numeric_limits<double>::quiet_NaN();
+          const double previous_x = runner_home_x_.exchange(x);
+          const double previous = runner_home_y_.exchange(y);
+          if (std::isfinite(y) && (!std::isfinite(previous) || y != previous))
+            RCLCPP_INFO(get_logger(), "Runner immutable Home y=%.9f", y);
+          if (std::isfinite(x) && (!std::isfinite(previous_x) || x != previous_x) &&
+              !x_hit_home_support_range_.empty())
+            RCLCPP_INFO(get_logger(),
+                "Runner immutable Home x=%.9f; requested interception x=%.9f, supported x=%.9f",
+                x, x_hit_fh_.load(), active_x_hit());
+        }, options);
+  }
   if (!robot_pose_topic.empty()) {
     rclcpp::SubscriptionOptions base_options;
     base_options.callback_group = base_callback_group_;
@@ -674,6 +835,8 @@ PlannerNode::PlannerNode(const rclcpp::NodeOptions& options)
       });
   hit_plane_publisher_ = create_publisher<std_msgs::msg::Float64MultiArray>(
       "/hope/planner/hit_plane", rclcpp::QoS(1).reliable().transient_local());
+  ball_y_filter_markers_publisher_ = create_publisher<visualization_msgs::msg::MarkerArray>(
+      "/hope/planner/y_filter_markers", rclcpp::QoS(1).reliable().transient_local());
   diagnostics_timer_ = create_wall_timer(1s, [this] { publish_diagnostics(); });
   if (!x_hit_request_file_.empty()) {
     calibration_timer_ = create_wall_timer(100ms, [this] { poll_calibration_request(); });
@@ -905,6 +1068,13 @@ void PlannerNode::flight_packet_callback(
       return;
     }
 
+    if (!flight_packet_transport_fresh(message->freeze_wall_unix_ns,
+            message->samples.back().exposure_unix_stamp_ns, receipt_wall_ns)) {
+      flight_packets_invalid_.fetch_add(1, std::memory_order_relaxed);
+      write_receive_audit("stale_transport", false, flight_packet_queue_depth());
+      return;
+    }
+
     TrajectorySnapshot snapshot;
     snapshot.sample_count = message->samples.size();
     snapshot.trajectory_epoch = message->trajectory_epoch;
@@ -922,6 +1092,17 @@ void PlannerNode::flight_packet_callback(
         ns_to_seconds(message->net_cross_exposure_unix_ns);
     snapshot.one_shot.commit_source_time_s =
         ns_to_seconds(message->commit_exposure_unix_ns);
+    if (message->first_bounce_spin_valid) {
+      snapshot.carried_spin.valid = true;
+      snapshot.carried_spin.omega_rad_s = Vec3(
+          message->first_bounce_spin_rad_s.x, message->first_bounce_spin_rad_s.y,
+          message->first_bounce_spin_rad_s.z);
+      if (message->first_bounce_exposure_unix_ns > 0)
+        snapshot.carried_spin.bounce_source_time_s =
+            ns_to_seconds(message->first_bounce_exposure_unix_ns);
+      snapshot.carried_spin.flight_only = message->first_bounce_exposure_unix_ns == -1;  // flight_spin.hpp
+      snapshot.carried_spin.own_bounce = message->first_bounce_exposure_unix_ns == -2;   // own_bounce_spin.hpp
+    }
     snapshot.packet.present = true;
     snapshot.packet.session_id = message->session_id;
     snapshot.packet.producer_instance_id = message->producer_instance_id;
@@ -1001,6 +1182,9 @@ void PlannerNode::flight_packet_callback(
             identity_key.c_str(), message->payload_hash.c_str());
         return;
       }
+      if (flight_packet_queue_.size() == kFlightPacketHistoryDepth) {
+        flight_packet_queue_.pop_front();
+      }
       flight_packet_queue_.push_back(std::move(snapshot));
       accepted_queue_depth = flight_packet_queue_.size();
     }
@@ -1034,10 +1218,19 @@ void PlannerNode::flight_packet_callback(
 bool PlannerNode::try_take_flight_packet(
     TrajectorySnapshot& snapshot) noexcept {
   std::lock_guard<std::mutex> lock(flight_packet_mutex_);
-  if (flight_packet_queue_.empty()) return false;
-  snapshot = std::move(flight_packet_queue_.front());
-  flight_packet_queue_.pop_front();
-  return true;
+  while (!flight_packet_queue_.empty()) {
+    snapshot = std::move(flight_packet_queue_.front());
+    flight_packet_queue_.pop_front();
+    const auto* last = snapshot.latest_sample();
+    if (last && flight_packet_transport_fresh(
+            snapshot.packet.freeze_wall_unix_ns, last->source_time_ns,
+            wall_now_ns())) return true;
+    flight_packets_invalid_.fetch_add(1, std::memory_order_relaxed);
+    RCLCPP_WARN(get_logger(), "stale_transport before solve: epoch=%llu flight=%llu",
+        static_cast<unsigned long long>(snapshot.trajectory_epoch),
+        static_cast<unsigned long long>(snapshot.snapshot_sequence));
+  }
+  return false;
 }
 
 bool PlannerNode::has_pending_flight_packet() const noexcept {
@@ -1054,9 +1247,21 @@ void PlannerNode::set_base_snapshot(const BaseSnapshot& snapshot) noexcept {
   std::lock_guard<std::mutex> lock(base_mutex_);
   // A valid base packet at process startup is not a HOME receipt.  Gate3 publishes an origin
   // sample before reset/placement; latching here classified both physical lanes as FH.  HOME is
-  // frozen at the first valid solve for legacy wire schemas. Schema 4 uses
-  // the Runner policy-entry receipt for both plane and side choice.
-  base_ = snapshot;
+  // frozen at the first valid solve for legacy wire schemas. Schema 4 instead uses
+  // the Runner's explicit policy-entry HOME receipt for both plane and side choice.
+  BaseSnapshot next = snapshot;
+  next.receipt_wall_ns = wall_now_ns();
+  next.received = base_.received + 1;
+  next.invalid = base_.invalid + (!snapshot.valid || !snapshot.orientation_valid ? 1 : 0);
+  if (base_.receipt_steady_ns > 0) {
+    next.receive_gap_ms = (snapshot.receipt_steady_ns - base_.receipt_steady_ns) * 1.0e-6;
+  }
+  if (snapshot.source_stamp_ns > 0 && base_.source_stamp_ns > 0) {
+    next.source_gap_ms = (snapshot.source_stamp_ns - base_.source_stamp_ns) * 1.0e-6;
+  }
+  next.max_receive_gap_ms = std::max(base_.max_receive_gap_ms,
+      std::isfinite(next.receive_gap_ms) ? next.receive_gap_ms : 0.0);
+  base_ = next;
 }
 
 PlannerNode::BaseSnapshot PlannerNode::base_snapshot() const noexcept {
@@ -1188,13 +1393,16 @@ double PlannerNode::active_x_hit() const noexcept {
       return std::clamp(snapshot.position.x() + x_hit_offset_, x_hit_min_, x_hit_max_);
     }
   }
-  return x_hit_fh_.load(std::memory_order_acquire);
+  return supported_home_x_hit(x_hit_fh_.load(std::memory_order_acquire),
+                              runner_home_x_.load(), x_hit_home_support_range_);
 }
 
 double PlannerNode::select_swing_sign(
     double intercept_y, double base_x, double base_y) noexcept {
   double reference_y = base_y;
-  if (swing_side_reference_mode_ == "session_home_v1" && racket_flat_schema_ == 4) {
+  if (swing_side_reference_mode_ == "runner_home_v1") {
+    reference_y = runner_home_y_.load();
+  } else if (swing_side_reference_mode_ == "session_home_v1" && racket_flat_schema_ == 4) {
     reference_y = solve_home_valid_ ? solve_home_.y : std::numeric_limits<double>::quiet_NaN();
   } else if (swing_side_reference_mode_ == "session_home_v1") {
     std::lock_guard<std::mutex> lock(base_mutex_);
@@ -1202,9 +1410,10 @@ double PlannerNode::select_swing_sign(
         session_home_reference_.resolve_xy_on_solve(base_x, base_y).second;
   }
   last_swing_side_reference_y_.store(reference_y, std::memory_order_relaxed);
-  const double selected = select_swing_sign_with_hysteresis(
+  const double selected = select_swing_sign_with_support(
       intercept_y, reference_y, swing_side_split_y_,
-      swing_side_hysteresis_y_, last_swing_sign_);
+      swing_side_hysteresis_y_, last_swing_sign_,
+      swing_side_fh_y_range_, swing_side_bh_y_range_);
   if (selected == -1.0 || selected == 1.0) {
     last_swing_sign_ = selected;
   }
@@ -1226,6 +1435,8 @@ void PlannerNode::solver_loop() noexcept {
         std::numeric_limits<double>::quiet_NaN();
     std::string pending_segment_boundary_reason = "none";
     FlightPacketMetadata pending_flight_packet;
+    rotation_track::ContinuousSpin packet_observation;
+    CarriedSpin pending_carried_spin;  // of the packet being solved
     while (!stop_requested_.load(std::memory_order_acquire)) {
       {
         std::unique_lock<std::mutex> lock(wake_mutex_);
@@ -1253,10 +1464,26 @@ void PlannerNode::solver_loop() noexcept {
         if (snapshot_available &&
             snapshot.sample_count > 0 && snapshot.latest_sample()) {
           estimator_->reset();
+          // Fit through the bounce when the yaml says so, or when the packetizer that
+          // sent this packet did (flight_packet.hpp): switched there, followed here.
+          estimator_->set_post_bounce_prior_enabled(
+              estimator_config_.post_bounce_prior_enabled ||
+              post_bounce_prior_requested(snapshot.segment_boundary_reason));
           spin_estimator_->reset();
           for (std::size_t i = 0; i < snapshot.sample_count; ++i) {
             estimator_->push(snapshot.samples[i]);
             spin_estimator_->push(snapshot.samples[i]);
+          }
+          // The packet is the flight after the bounce on our half, with the spin
+          // that bounce left the ball with (own_bounce_spin.hpp).
+          if (snapshot.carried_spin.valid && snapshot.carried_spin.own_bounce)
+            estimator_->set_free_flight_spin(snapshot.carried_spin.omega_rad_s);
+          solve_spin_observe_ms_ = 0.;
+          if (return_spin_v1_enabled_ && flight_packet_input_enabled_ &&
+              future_contact_config_.spin_enabled && !question_fixture_enabled_) {
+            const auto begin = steady_now_ns();
+            packet_observation = return_spin::observe(snapshot.samples.data(), snapshot.sample_count);
+            solve_spin_observe_ms_ = (steady_now_ns() - begin) * 1e-6;
           }
           latest_sample = *snapshot.latest_sample();
           consumed_now = snapshot.sample_count;
@@ -1274,6 +1501,7 @@ void PlannerNode::solver_loop() noexcept {
               snapshot.previous_segment_last_source_time_s;
           pending_segment_boundary_reason = snapshot.segment_boundary_reason;
           pending_flight_packet = snapshot.packet;
+          pending_carried_spin = snapshot.carried_spin;
         }
       } else {
         BallSample sample;
@@ -1361,9 +1589,36 @@ void PlannerNode::solver_loop() noexcept {
           : predictor_.get();
       if (state.valid && (racket_flat_schema_ != 4 || solve_home_valid_)) {
         strike = post_net_one_shot_enabled_
-            ? future_contact_predictor_->predict(state, active_x_hit(), spin_shadow.spin)
+            ? future_contact_predictor_->predict(state, active_x_hit(), spin_shadow.spin,
+                                                 pending_carried_spin)
             : control_predictor->predict_with_spin(state, active_x_hit(), Vec3::Zero(),
                                                   SpinPhysicsMode::kVenueGripBounce);
+        if (strike.valid && (test_prediction_error_[0] > 0.0 || test_prediction_error_[1] > 0.0 ||
+                             test_prediction_error_[2] > 0.0)) {
+          // TEST ONLY: see planner_node.hpp. The same draw for every revision of an epoch; with a
+          // stream the error shrinks towards the strike as the real one does.
+          const double horizon = std::clamp(
+              strike.strike_source_time_s - latest_sample.source_time_s, 0.0, 0.6);
+          const double factor = test_prediction_error_stream_
+              ? 0.1 + 0.9 * std::min(horizon, 0.45) / 0.35
+              : 0.3 + 0.7 * horizon / 0.40;
+          const auto unit = [](std::uint64_t x) {
+            x += 0x9e3779b97f4a7c15ULL;
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            x ^= x >> 31;
+            return (static_cast<double>(x >> 11) + 0.5) / 9007199254740992.0;
+          };
+          const auto gauss = [&](int axis) {
+            const std::uint64_t key = pending_snapshot_epoch * 6364136223846793005ULL +
+                static_cast<std::uint64_t>(axis + 7) * 0x2545f4914f6cdd1dULL;
+            return std::sqrt(-2.0 * std::log(unit(key))) *
+                std::cos(6.283185307179586 * unit(key ^ 0x5851f42d4c957f2dULL));
+          };
+          strike.strike_source_time_s += factor * test_prediction_error_[0] * gauss(0);
+          strike.ball_position.y() += factor * test_prediction_error_[1] * gauss(1);
+          strike.ball_position.z() += factor * test_prediction_error_[2] * gauss(2);
+        }
         if (strike.valid) {
           const BaseSnapshot base = base_snapshot();
           swing_sign = select_swing_sign(
@@ -1371,13 +1626,18 @@ void PlannerNode::solver_loop() noexcept {
               base.valid ? base.position.x()
                          : std::numeric_limits<double>::quiet_NaN(),
               base.valid ? base.position.y()
-                         : (swing_side_reference_mode_ == "session_home_v1"
+                         : (swing_side_reference_mode_ != "live_base_v1" || !swing_side_fh_y_range_.empty()
                                 ? std::numeric_limits<double>::quiet_NaN()
                                 : 0.0));
+          if (!std::isfinite(swing_sign)) {
+            strike.valid = false;
+            strike.reason = "swing_side_target_unsupported";
+          }
           if (swing_sign < 0.0 && x_hit_bh_delta_ != 0.0) {
             strike = post_net_one_shot_enabled_
                 ? future_contact_predictor_->predict(
-                    state, active_x_hit() + x_hit_bh_delta_, spin_shadow.spin)
+                    state, active_x_hit() + x_hit_bh_delta_, spin_shadow.spin,
+                    pending_carried_spin)
                 : control_predictor->predict_with_spin(
                     state, active_x_hit() + x_hit_bh_delta_, Vec3::Zero(),
                     SpinPhysicsMode::kVenueGripBounce);
@@ -1406,6 +1666,7 @@ void PlannerNode::solver_loop() noexcept {
       }
       audit.stage2_ms = (steady_now_ns() - stage2_start) * 1.0e-6;
 
+      std::lock_guard<std::mutex> flight_time_lock(flight_time_publish_mutex_);
       Vec3 target_land = planner_config_.target_land;
       double flight_time = planner_config_.delta_t_flight;
       if (swing_sign > 0.0) {
@@ -1416,9 +1677,26 @@ void PlannerNode::solver_loop() noexcept {
         if (std::isfinite(delta_t_flight_bh_)) flight_time = delta_t_flight_bh_;
       }
 
+      const double flight_time_override = flight_time_override_s_.load();
+      if (std::isfinite(flight_time_override)) flight_time = flight_time_override;
+      solve_flight_time_s_ = flight_time;
       const auto stage3_start = steady_now_ns();
-      RacketCommand command =
-          target_planner_->plan(strike, target_land, flight_time);
+      StrikeTarget return_target = strike;
+      solve_return_spin_mode_ = 0;
+      if (return_spin_v1_enabled_ && flight_packet_input_enabled_ &&
+          future_contact_config_.spin_enabled && !question_fixture_enabled_ && strike.valid) {
+        const auto input = return_spin::inputs(strike, state, *future_contact_predictor_,
+            pending_carried_spin, packet_observation, latest_sample.source_time_s);
+        return_target = return_spin::effective_target(strike, input);
+        if (input.in_domain) solve_return_spin_mode_ = input.has_observation ? 2 : 1;
+      }
+      RacketCommand command = target_planner_->plan(return_target, target_land, flight_time);
+      if (!command.valid && solve_return_spin_mode_ != 0) {
+        command = target_planner_->plan(strike, target_land, flight_time);
+        return_target = strike;
+        solve_return_spin_mode_ = 3;
+      }
+      solve_effective_spin_ = return_target.ball_spin_rad_s;
       if (question_fixture_enabled_) {
         auto& fixture_audit = audit.question_fixture;
         fixture_audit.active = true;
@@ -1515,6 +1793,7 @@ void PlannerNode::solver_loop() noexcept {
           std::numeric_limits<double>::quiet_NaN();
       pending_segment_boundary_reason = "none";
       pending_flight_packet = FlightPacketMetadata{};
+      pending_carried_spin = CarriedSpin{};
     }
   } catch (const std::exception& exception) {
     RCLCPP_ERROR(get_logger(), "planner solver thread stopped: %s", exception.what());
@@ -1534,7 +1813,7 @@ void PlannerNode::publish_solve(
     const PostNetOneShotEvent& one_shot_event,
     std::int64_t solve_finished_steady_ns) noexcept {
   try {
-    std::lock_guard<std::mutex> filter_lock(hit_speed_scale_publish_mutex_);
+    std::lock_guard<std::mutex> filter_lock(ball_y_filter_publish_mutex_);
     const double hit_speed_scale = hit_speed_scale_.load();
     RacketCommand command = unscaled_command;
     command.velocity *= hit_speed_scale;
@@ -1542,6 +1821,7 @@ void PlannerNode::publish_solve(
       command.valid = false;
       command.reason = "hit_speed_scale_overflow";
     }
+    BallYFilter ball_y_filter = ball_y_filter_;
     // With /poses.header.stamp in the camera-exposure Unix epoch, Stage 2's
     // strike_source_time_s is already the true absolute crossing deadline.
     // Subtract the HDU wall time once at publication. This accounts for the
@@ -1576,42 +1856,72 @@ void PlannerNode::publish_solve(
               base_.calibration_id, base_.world_id);
     }
     const bool timing_valid = wire_valid;
+    const char* ball_y_rejection = wire_valid
+        ? ball_y_filter.rejection(latest_sample.position.y(), command.position.y())
+        : nullptr;
+    if (ball_y_rejection != nullptr) {
+      wire_valid = false;
+      ++ball_y_filter_rejections_;
+      RCLCPP_WARN(get_logger(),
+          "Planner command rejected: %s observed_y=%.6f contact_y=%.6f bounds=[%.6f,%.6f] m",
+          ball_y_rejection, latest_sample.position.y(), command.position.y(),
+          ball_y_filter_.min_y, ball_y_filter_.max_y);
+    }
     // Use one consistent pose for admission and audit. Reject the entire new
     // command; never clamp/rotate the target or alter an in-progress swing.
     const BaseSnapshot base = base_snapshot();
     TargetTurnDecision target_turn;
     const bool target_turn_evaluated = wire_valid;
     if (target_turn_evaluated) {
+      ++target_turn_evaluations_;
       target_turn = check_target_turn(
           command.position, base.position, base.orientation,
           base.valid && base.orientation_valid, max_target_turn_deg_);
       const double pose_age_s = (steady_now_ns() - base.receipt_steady_ns) * 1.0e-9;
-      if (target_turn_reject_stale_pose_ && target_turn.allowed && (base.receipt_steady_ns <= 0 ||
-          pose_age_s < 0.0 || pose_age_s > target_turn_max_pose_age_s_)) {
-        target_turn.allowed = false;
-        target_turn.reason = "target_turn_base_stale";
-      }
-      // A packet can be newly received after spending hundreds of ms in
-      // Wi-Fi queues. Receipt age alone cannot establish current heading.
       const double source_pose_age_s = base.source_stamp_ns > 0
           ? (producer_wall_ns - base.source_stamp_ns) * 1.0e-9 : 0.0;
-      if (target_turn_reject_stale_pose_ && target_turn.allowed && source_pose_age_s > target_turn_max_pose_age_s_) {
-        target_turn.allowed = false;
-        target_turn.reason = "target_turn_base_source_stale";
-      }
-      if (!target_turn_reject_stale_pose_ && target_turn.allowed &&
-          (base.receipt_steady_ns <= 0 || pose_age_s < 0.0 ||
-           pose_age_s > target_turn_max_pose_age_s_ || source_pose_age_s > target_turn_max_pose_age_s_)) {
-        RCLCPP_WARN(get_logger(),
-            "Planner body timing audit: reject_stale_pose=0 receipt_age_ms=%.3f "
-            "source_age_ms=%.3f limit_ms=%.3f; pose age does not veto this command",
-            pose_age_s * 1.0e3, source_pose_age_s * 1.0e3, target_turn_max_pose_age_s_ * 1.0e3);
+      const bool receipt_stale = base.receipt_steady_ns <= 0 || pose_age_s < 0.0 ||
+          pose_age_s > target_turn_max_pose_age_s_;
+      const bool source_stale = source_pose_age_s > target_turn_max_pose_age_s_;
+      if (target_turn.allowed && (receipt_stale || source_stale)) {
+        ++base_pose_age_exceeded_commands_;
+        if (target_turn_reject_stale_pose_) {
+          target_turn.allowed = false;
+          if (receipt_stale) {
+            target_turn.reason = "target_turn_base_stale";
+            ++base_receipt_stale_rejections_;
+          } else {
+            target_turn.reason = "target_turn_base_source_stale";
+            ++base_source_stale_rejections_;
+          }
+        } else {
+          // Operator-selected audit mode: retain measured age, not a fabricated fresh stamp.
+          RCLCPP_WARN(get_logger(),
+              "Planner body timing audit: age_exceeded=1 reject_stale_pose=0 "
+              "receipt_age_ms=%.3f source_age_ms=%.3f source_age_at_receipt_ms=%.3f "
+              "receive_gap_ms=%.3f source_gap_ms=%.3f pose_age_limit_ms=%.3f",
+              pose_age_s * 1.0e3, source_pose_age_s * 1.0e3,
+              base.source_stamp_ns > 0 ? (base.receipt_wall_ns - base.source_stamp_ns) * 1.0e-6 : NAN,
+              base.receive_gap_ms, base.source_gap_ms, target_turn_max_pose_age_s_ * 1.0e3);
+        }
       }
       if (!target_turn.allowed) {
         wire_valid = false;
         RCLCPP_WARN(get_logger(),
-            "Planner command rejected: %s turn=%.3f deg limit=%.3f deg",
-            target_turn.reason, target_turn.turn_deg, max_target_turn_deg_);
+            "Planner command rejected: %s turn=%.3f deg limit=%.3f deg "
+            "base_receipt_age_ms=%.3f base_source_age_ms=%.3f "
+            "base_source_age_at_receipt_ms=%.3f base_receive_gap_ms=%.3f "
+            "base_source_gap_ms=%.3f pose_age_limit_ms=%.3f "
+            "base_valid=%d base_orientation_valid=%d base_received=%llu "
+            "base_source_ns=%lld base_receipt_wall_ns=%lld check_wall_ns=%lld",
+            target_turn.reason, target_turn.turn_deg, max_target_turn_deg_,
+            base.receipt_steady_ns > 0 ? pose_age_s * 1.0e3 : NAN,
+            base.source_stamp_ns > 0 ? source_pose_age_s * 1.0e3 : NAN,
+            base.source_stamp_ns > 0 ? (base.receipt_wall_ns - base.source_stamp_ns) * 1.0e-6 : NAN,
+            base.receive_gap_ms, base.source_gap_ms, target_turn_max_pose_age_s_ * 1.0e3,
+            base.valid, base.orientation_valid, static_cast<unsigned long long>(base.received),
+            static_cast<long long>(base.source_stamp_ns),
+            static_cast<long long>(base.receipt_wall_ns), static_cast<long long>(producer_wall_ns));
       }
     }
     ReachPermission candidate_permission;
@@ -1654,8 +1964,13 @@ void PlannerNode::publish_solve(
         wire_valid = false;
       }
     }
+    // A streaming packetizer sends several packets per trajectory epoch: they are revisions of
+    // one physical flight. With one packet per epoch (the default) every packet is a new flight.
+    const bool new_physical_flight = racket_flat_schema_ == 4 && post_net_one_shot_enabled_ &&
+        (audit.trajectory_epoch == 0 || audit.trajectory_epoch != last_wire_epoch_);
     const auto identity = schema2_packer_.next_identity(
-        wire_valid, solve_finished_steady_ns, racket_flat_schema_ == 4 && post_net_one_shot_enabled_);
+        wire_valid, solve_finished_steady_ns, new_physical_flight);
+    if (wire_valid) last_wire_epoch_ = audit.trajectory_epoch;
     if (wire_valid && racket_flat_schema_ == 3) {
       if (identity.flight_id != reach_permission_flight_id_) {
         reach_permission_latched_ = candidate_permission;
@@ -1708,6 +2023,8 @@ void PlannerNode::publish_solve(
     }
     if (packet_valid) {
       last_command_hit_speed_scale_.store(hit_speed_scale);
+      last_command_flight_time_requested_s_.store(solve_flight_time_s_);
+      last_command_flight_time_s_.store(command.return_flight_time_s > 0.0 ? command.return_flight_time_s : NAN);
       if (racket_flat_schema_ == 4) {
         auto published_plane = solve_plane_;
         published_plane.flight = identity.flight_id;
@@ -1797,8 +2114,9 @@ void PlannerNode::publish_solve(
           << latest_sample.receipt_steady_ns << ','
           << solve_finished_steady_ns << ',' << (packet_valid ? 1 : 0) << ','
           << (command.valid && !timing_valid ? timing_reject_reason :
-              (target_turn_evaluated && !target_turn.allowed
-                  ? target_turn.reason : (unscaled_command.valid && !command.valid ? command.reason : audit.reason))) << ','
+              (ball_y_rejection != nullptr ? ball_y_rejection :
+               (target_turn_evaluated && !target_turn.allowed
+                  ? target_turn.reason : (unscaled_command.valid && !command.valid ? command.reason : audit.reason)))) << ','
           << latest_sample.position.x() << ',' << latest_sample.position.y() << ','
           << latest_sample.position.z() << ',' << state.sample_count << ','
           << state.sample_span_s << ','
@@ -1928,10 +2246,25 @@ void PlannerNode::publish_solve(
           << future_contact_config_.omega_scale << ',' << future_contact_config_.min_coherence << ','
           << future_contact_config_.magnus_enabled << ',' << physics_.drag_k << ','
           << physics_.magnus_k << ',' << physics_.table_tangential_gain << ','
-          << physics_.table_friction_cap_mu << ',' << state.physics_spin.reason << ',' << (racket_flat_schema_ == 4 ? solve_home_.epoch : 0)
+          << physics_.table_friction_cap_mu << ',' << state.physics_spin.reason << ','
+          << (ball_y_filter.enabled ? 1 : 0) << ',' << ball_y_filter_.min_y << ','
+          << ball_y_filter_.max_y << ','
+          << (ball_y_rejection != nullptr ? ball_y_rejection :
+              (timing_valid ? (ball_y_filter.enabled ? "ball_y_filter_allowed" :
+               "ball_y_filter_disabled") : "not_evaluated")) << ','
+          << (base.source_stamp_ns > 0 ? (base.receipt_wall_ns - base.source_stamp_ns) * 1.0e-6 : NAN) << ','
+          << base.receive_gap_ms << ',' << base.source_gap_ms << ','
+          << base.received << ',' << base.invalid << ',' << base.max_receive_gap_ms << ','
+          << target_turn_max_pose_age_s_ * 1.0e3 << ',' << target_turn_evaluations_.load() << ','
+          << base_receipt_stale_rejections_.load() << ',' << base_source_stale_rejections_.load() << ','
+          << target_turn_reject_stale_pose_ << ',' << base_pose_age_exceeded_commands_.load()
+          << ',' << (racket_flat_schema_ == 4 ? solve_home_.epoch : 0)
           << ',' << plane_mode_name(solve_plane_.mode) << ',' << solve_plane_.reference_x
           << ',' << solve_plane_.plane_x << ',' << solve_plane_.reason
-          << ',' << hit_speed_scale;
+          << ',' << hit_speed_scale << ',' << solve_flight_time_s_ << ',' << command.return_flight_time_s
+          << ',' << solve_return_spin_mode_ << ',' << solve_effective_spin_.x()
+          << ',' << solve_effective_spin_.y() << ',' << solve_effective_spin_.z()
+          << ',' << solve_spin_observe_ms_;
       audit_logger_->enqueue(row.str());
     }
   } catch (...) {
@@ -1941,6 +2274,14 @@ void PlannerNode::publish_solve(
 
 void PlannerNode::publish_diagnostics() noexcept {
   try {
+    BallYFilter ball_y_filter;
+    {
+      std::lock_guard<std::mutex> lock(ball_y_filter_publish_mutex_);
+      ball_y_filter = ball_y_filter_;
+    }
+    ball_y_filter_markers_publisher_->publish(ball_y_filter_markers(
+        ball_y_filter, get_clock()->now(), table_.length,
+        table_.y_max - table_.width, table_.y_max));
     // Scheduling reference only; final contact selection and the 40 degree
     // guard remain in the solver. Send both-side front bound after calibration.
     std_msgs::msg::Float64MultiArray hit_plane;
@@ -1963,7 +2304,10 @@ void PlannerNode::publish_diagnostics() noexcept {
         if (base_.valid) hit_plane.data[2] = std::max(hit_plane.data[2], base_.position.x() + home.value.plane_x);
       }
     }
-    if (racket_flat_schema_ != 4 || home_fresh) hit_plane_publisher_->publish(hit_plane);
+    if (swing_side_reference_mode_ == "runner_home_v1" &&
+        !x_hit_home_support_range_.empty()) hit_plane.data[2] = active_x_hit();
+    if ((racket_flat_schema_ != 4 || home_fresh) && std::isfinite(hit_plane.data[2]))
+      hit_plane_publisher_->publish(hit_plane);
     const auto now = steady_now_ns();
     const double elapsed = std::max(
         1.0e-6, (now - health_previous_steady_ns_) * 1.0e-9);
@@ -1975,6 +2319,33 @@ void PlannerNode::publish_diagnostics() noexcept {
     health_previous_received_ = received;
     health_previous_solves_ = solves;
     health_previous_steady_ns_ = now;
+
+    const BaseSnapshot body = base_snapshot();
+    const double body_receipt_age_ms = body.receipt_steady_ns > 0
+        ? (steady_now_ns() - body.receipt_steady_ns) * 1.0e-6 : NAN;
+    const double body_source_age_ms = body.source_stamp_ns > 0
+        ? (wall_now_ns() - body.source_stamp_ns) * 1.0e-6 : NAN;
+    const double body_source_at_receipt_ms = body.source_stamp_ns > 0
+        ? (body.receipt_wall_ns - body.source_stamp_ns) * 1.0e-6 : NAN;
+    const double body_rate = (body.received - health_previous_base_received_) / elapsed;
+    health_previous_base_received_ = body.received;
+    // Always-on health log, including when recording is OFF or no balls arrive.
+    RCLCPP_INFO(get_logger(),
+        "planner body health received=%llu invalid=%llu receive_hz=%.2f "
+        "base_valid=%d orientation_valid=%d receipt_age_ms=%.3f source_age_ms=%.3f "
+        "source_age_at_receipt_ms=%.3f receive_gap_ms=%.3f source_gap_ms=%.3f "
+        "max_receive_gap_ms=%.3f pose_age_limit_ms=%.3f turn_evaluations=%llu "
+        "receipt_stale_rejections=%llu source_stale_rejections=%llu "
+        "reject_stale_pose=%d age_exceeded_commands=%llu",
+        static_cast<unsigned long long>(body.received), static_cast<unsigned long long>(body.invalid),
+        body_rate, body.valid, body.orientation_valid, body_receipt_age_ms, body_source_age_ms,
+        body_source_at_receipt_ms, body.receive_gap_ms, body.source_gap_ms,
+        body.max_receive_gap_ms, target_turn_max_pose_age_s_ * 1.0e3,
+        static_cast<unsigned long long>(target_turn_evaluations_.load()),
+        static_cast<unsigned long long>(base_receipt_stale_rejections_.load()),
+        static_cast<unsigned long long>(base_source_stale_rejections_.load()),
+        target_turn_reject_stale_pose_,
+        static_cast<unsigned long long>(base_pose_age_exceeded_commands_.load()));
 
     diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = get_clock()->now();
@@ -1990,6 +2361,20 @@ void PlannerNode::publish_diagnostics() noexcept {
     status.values.push_back(diagnostic_value("hit_speed_scale_configurable", question_fixture_enabled_ ? "false" : "true"));
     status.values.push_back(diagnostic_value("hit_speed_scale_persistent", !question_fixture_enabled_ && !hit_speed_scale_state_file_.empty() ? "true" : "false"));
     status.values.push_back(diagnostic_value("hit_speed_scale_last_command", scale_string(last_command_hit_speed_scale_.load())));
+    const double flight_override = flight_time_override_s_.load();
+    const double flight_default = std::isfinite(flight_override) ? flight_override : planner_config_.delta_t_flight;
+    const double flight_fh = std::isfinite(flight_override) ? flight_override :
+        (std::isfinite(delta_t_flight_fh_) ? delta_t_flight_fh_ : flight_default);
+    const double flight_bh = std::isfinite(flight_override) ? flight_override :
+        (std::isfinite(delta_t_flight_bh_) ? delta_t_flight_bh_ : flight_default);
+    status.values.push_back(diagnostic_value("flight_time_s", scale_string(flight_default)));
+    status.values.push_back(diagnostic_value("flight_time_fh_s", scale_string(flight_fh)));
+    status.values.push_back(diagnostic_value("flight_time_bh_s", scale_string(flight_bh)));
+    status.values.push_back(diagnostic_value("flight_time_max_s", scale_string(planner_config_.max_predict_time_s)));
+    status.values.push_back(diagnostic_value("flight_time_configurable", question_fixture_enabled_ ? "false" : "true"));
+    status.values.push_back(diagnostic_value("flight_time_persistent", !question_fixture_enabled_ && !flight_time_state_file_.empty() ? "true" : "false"));
+    status.values.push_back(diagnostic_value("flight_time_last_requested_s", scale_string(last_command_flight_time_requested_s_.load())));
+    status.values.push_back(diagnostic_value("flight_time_last_command_s", scale_string(last_command_flight_time_s_.load())));
     const auto selected_plane = runtime_plane_.last_selection();
     const auto command_plane = runtime_plane_.last_command();
     const bool current_plane = home_fresh && command_plane.valid && command_plane.epoch == home.value.epoch;
@@ -2033,6 +2418,16 @@ void PlannerNode::publish_diagnostics() noexcept {
         "input_qos_depth", std::to_string(input_qos_depth_)));
     status.values.push_back(diagnostic_value(
         "input_mode", flight_packet_input_enabled_ ? "flight_packet" : "poses"));
+    status.values.push_back(diagnostic_value(
+        "ball_y_filter_enabled", ball_y_filter.enabled ? "true" : "false"));
+    status.values.push_back(diagnostic_value("ball_y_filter_runtime_config", "true"));
+    status.values.push_back(diagnostic_value("ball_y_filter_persistent", ball_y_filter_state_file_.empty() ? "false" : "true"));
+    status.values.push_back(diagnostic_value(
+        "ball_y_filter_min_m", number_string(ball_y_filter.min_y, 17)));
+    status.values.push_back(diagnostic_value(
+        "ball_y_filter_max_m", number_string(ball_y_filter.max_y, 17)));
+    status.values.push_back(diagnostic_value(
+        "ball_y_filter_rejections", std::to_string(ball_y_filter_rejections_.load())));
     status.values.push_back(diagnostic_value(
         "swing_side_reference_mode", swing_side_reference_mode_));
     status.values.push_back(diagnostic_value(
@@ -2108,6 +2503,23 @@ void PlannerNode::publish_diagnostics() noexcept {
             : future_contact_config_.spin_enabled
             ? "post_net_one_shot_spin_conditioned_with_zero_spin_fallback"
             : "post_net_one_shot_effective_bounce_zero_spin"));
+    status.values.push_back(diagnostic_value("base_receipt_age_ms", number_string(body_receipt_age_ms, 3)));
+    status.values.push_back(diagnostic_value("base_source_age_ms", number_string(body_source_age_ms, 3)));
+    status.values.push_back(diagnostic_value("base_source_age_at_receipt_ms", number_string(body_source_at_receipt_ms, 3)));
+    status.values.push_back(diagnostic_value("base_receive_gap_ms", number_string(body.receive_gap_ms, 3)));
+    status.values.push_back(diagnostic_value("base_source_gap_ms", number_string(body.source_gap_ms, 3)));
+    status.values.push_back(diagnostic_value("base_max_receive_gap_ms", number_string(body.max_receive_gap_ms, 3)));
+    status.values.push_back(diagnostic_value("base_receive_hz", number_string(body_rate, 3)));
+    status.values.push_back(diagnostic_value("base_received_total", number_string(body.received, 3)));
+    status.values.push_back(diagnostic_value("base_invalid_total", number_string(body.invalid, 3)));
+    status.values.push_back(diagnostic_value("base_valid", number_string(body.valid, 3)));
+    status.values.push_back(diagnostic_value("base_orientation_valid", number_string(body.orientation_valid, 3)));
+    status.values.push_back(diagnostic_value("pose_age_limit_ms", number_string(target_turn_max_pose_age_s_ * 1.0e3, 3)));
+    status.values.push_back(diagnostic_value("target_turn_evaluations_total", number_string(target_turn_evaluations_.load(), 3)));
+    status.values.push_back(diagnostic_value("base_receipt_stale_rejections_total", number_string(base_receipt_stale_rejections_.load(), 3)));
+    status.values.push_back(diagnostic_value("base_source_stale_rejections_total", number_string(base_source_stale_rejections_.load(), 3)));
+    status.values.push_back(diagnostic_value("target_turn_reject_stale_pose", target_turn_reject_stale_pose_ ? "1" : "0"));
+    status.values.push_back(diagnostic_value("base_pose_age_exceeded_commands_total", std::to_string(base_pose_age_exceeded_commands_.load())));
     array.status.push_back(std::move(status));
     diagnostics_publisher_->publish(array);
 

@@ -1,14 +1,18 @@
 # Deployment and native Gate 3 command sequence
 
 Runtime workflow ported from the October 11–13 updates and adapted to the
-public `main` layout and package builder. The installation guide is
+public `main` layout and package builder. New-robot baseline acceptance is described below. The Laptop installation guide is
 [DISTROBOX_SETUP.md](../DISTROBOX_SETUP.md). Commands below build/package or
 inspect locally; simulation and hardware operations are identified separately.
+For the field profiles, both commissioning paths and the daily checks, use the [field setup checklist](field_setup_checklist.md).
 The native deployment project in this checkout is `a3_deploy/a3_deploy_example/`.
 
 ## 0. 怎样才算成功
 
 本文前半部分保留构建和部署命令，后半部分是现场操作顺序。
+**新机器人、换板或重刷 BSP 必须先完成[首次安装与部署验收](new_robot_commissioning.md)。**
+“部署”包含网络/SSH、依赖、HDU NTP、Laptop NTP、MDU PTP、服务及按模式需要的
+动捕电脑时间验收；不能默认新机已继承旧机基线。Time Calibration 不负责首次安装。
 球参数的标定项目、当前系数与消费者见 [球物理校准](ball_physics_calibration.md)；
 USB 手柄安装和按键见 [Runner / Xbox](runtime_xbox.md)。
 本次文档更新只核对本地代码，没有连接机器人、启停服务或执行仿真。
@@ -17,7 +21,8 @@ USB 手柄安装和按键见 [Runner / Xbox](runtime_xbox.md)。
 | --- | --- | --- |
 | 电脑端构建/模型加载 | 指定 ONNX 与 deploy.yaml 完整且同一次导出；x86 包构建成功；实际 Runner `--inspect-policy` 成功；需要的 ROS 消息/Planner 和 MuJoCo 已安装 | 电脑端包可加载；还没有闭环通过结论 |
 | 电脑端 Gate3 | 相同模型、指定场景的完整运行成功退出；`run.json.certification_pass=true`；物理球、机器人、Planner、完整收尾/归档证据满足场景要求 | 这一版本/场景的仿真通过 |
-| 机器人部署/启动 | 目标机上的 ARM 程序、策略与配置 SHA 符合本次版本；实际 PID 指向该版本；生命周期最终 `RUNNING`，Runner 新鲜反馈 `PASSIVE`，tick 与关节/IMU 接收在更新 | 实机部署启动成功；未证明能接球 |
+| 新机器人系统基线 | 本机身份、网络/SSH、依赖、HDU NTP、Laptop NTP、MDU PTP、有效服务配置与重启后持久性逐项有当前证据；按模式核对动捕电脑时间 | 首次系统安装验收通过；不代表应用或运动通过 |
+| 机器人应用部署/启动 | 目标机上的 ARM 程序、策略与配置 SHA 符合本次版本；实际 PID 指向该版本；生命周期最终 `RUNNING`，Runner 新鲜反馈 `PASSIVE`，tick 与关节/IMU 接收在更新 | 应用部署启动成功；系统基线缺项仍须报告，未证明能接球 |
 | 实机输入就绪 | 动捕、世界/pelvis 坐标、时钟、球包、HDU→MDU 传输及手柄按需通过；Record ON 后三机同段确认 | 可以开始相应的有人值守测试 |
 | 实机击球验收 | 预先约定的快/慢球、连续多球协议；实际接触、合法回球、回位及摔倒/故障逐球记录，达到事先写明的目标 | 只对本次策略/场地/测试覆盖范围确认效果 |
 
@@ -35,8 +40,8 @@ test -s "$HOPE_POLICY_DIR/params/deploy.yaml"
 test -s "$HOPE_POLICY_DIR/exported/policy.onnx"
 ```
 
-Both files come from the same export. For the bundled public policy, use
-`a3_deploy/a3_deploy_example/models/model_21800/policy`. Export instructions for
+Both files come from the same export. For the bundled FT48 policy, use
+`a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/ft48_137000/policy`. FT89 uses the sibling `model159000/ft89_159000/policy` under `foxglove_policies/`. Export instructions for
 other policies remain in [the public quickstart](../../QUICKSTART_A3_ISAAC.md). A training checkpoint alone is not a
 deployable package. Keep the exported metadata and motion identity; a new
 policy does not require editing C++ or changing the observation recipe by hand.
@@ -90,9 +95,9 @@ distrobox enter hope -- env HOPE_ROOT="$HOPE_ROOT" bash -lc '
   set -eo pipefail
   source /opt/ros/jazzy/setup.bash
   cd "$HOPE_ROOT/hope_ws"
-  rosdep install --from-paths src --ignore-src --rosdistro jazzy -r -y
+  rosdep install --from-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src --ignore-src --rosdistro jazzy -r -y
   colcon build --symlink-install \
-    --base-paths src ../NatNet2ROS2/src \
+    --base-paths src ../NatNet2ROS2/src ../VRPN2ROS2/src \
     --packages-up-to hope_msgs hope_bringup hope_planner_cpp motion_capture_tracking \
     --cmake-args -DBUILD_TESTING=OFF \
       -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3
@@ -161,6 +166,17 @@ The following command starts the physical-ball simulation:
 ```bash
 ./run_gate3.sh --policy-dir "$HOPE_POLICY_DIR" --scenario fixed-home --headless
 ```
+
+**Do not use this default scene to evaluate ft48_137000.** It puts the robot at -0.50 m, but ft48 was trained for
+-0.58 m. Use the ft48 scenes, which set `station_x: -0.58`:
+
+```bash
+./run_gate3.sh --policy-dir "$HOPE_POLICY_DIR" --headless \
+  --scenario hope_training/supermimic_hope/tools/gate3/scenarios/steps_station058.yaml
+```
+
+For the other ft48 scenes, how to read the results and how to tune the Planner on the robot, see the SuperMimic 1.0
+guide ([English](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md), [中文](../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md)).
 
 The default is 26 balls. To run 100 balls with the viewer:
 
@@ -266,33 +282,14 @@ manual recording steps are not the default current workflow.
 | 位置 | 必须包含 | 验证依据 |
 | --- | --- | --- |
 | Laptop | `hope` ROS 环境、动捕/坐标桥、球包器、相应消息定义、Foxglove Console 与布局、可选 Xbox 输入服务 | 实际安装目录/程序 SHA、动捕与球包 ROS 数据、手柄预览 |
-| HDU | ARM C++ Planner、匹配消息/配置、独立 native base relay、五路 Runner transport gateway、一个 hope_operations（lifecycle/field/recording/command/observer）节点、8766 控制桥 | 实际进程与参数、Planner 审计、Runner 状态回传 |
+| HDU | ARM C++ Planner、匹配消息/配置、base 与 Runner transport relay、lifecycle/field/recording 服务、8766 控制桥 | 实际进程与参数、Planner 审计、Runner 状态回传 |
 | MDU | 完整 Rockchip Runner 包、策略及元数据、运行配置/库、HAL/夹爪配套、需要时的 `teleop_humanlike` 和原始记录组件 | 本机加载检查、启动日志、实际 Runner tick/状态、策略/二进制 SHA |
-
-当前节点结构以 `main` 的 `1534c2c2` 为基线，保留 PR #71 的失败 START 恢复、
-PR #76 的 HOME/击球速度/连接控制和 PR #74 的 handoff 容差。完整 OPTITRACK
-session 从 12 个减到 10 个 HOPE ROS 节点（9 HDU + 1 MDU）；可选 mocap config
-transport 加到 11 个。详见[节点结构与 STOPPED 迁移](node_architecture.md)。
-
-HDU 常驻 operations 仍使用 `hope-lifecycle-supervisor.service`，保留现场 drop-in；
-旧 observer/proxy unit 是不创建 ROS 进程的兼容 shim，正常不启用。升级必须在
-STOPPED 状态先停用旧 unit，再同时部署 Python 模块/依赖、native base relay、gateway、
-IMU binary 和 matching helper。新 base relay 是 native binary，不启动 Python 3；
-它在 Planner/HAL 前独立启动，Runner 缺失/失败或 gateway 崩溃不切断 base。
-KERNEL 跳过 base relay 和 Planner。五路 gateway 必须在 Runner 后启动，HOME 也由
-Runner 产生。保留原来的 Fast DDS interface/peer 选择；base 数据缺失不阻止启动。
-旧 shim 的 stop 不会停止 operations；停用/重启应操作 canonical service，不能独立关闭 observer。
-`ROS_STATIC_PEERS` 为空时 canonical service 会警告并回退到 address-agnostic profile，
-只用于配置/诊断；配置现场 `network.env` 后在 STOPPED 状态重启，helper 在 START 前仍要求 peers。
-不要用示例网络文件覆盖现场配置。源码合并和隔离
-测试不等于现场部署，也不证明 CPU/延迟更低，仍需实际负载 profiling。
 
 只上传 ONNX、只安装 `.foxe` 或只替换 Laptop Planner，都不算三机部署完成。
 HDU Planner 与 MDU Runner 是两个独立产物；x86 ELF 不能复制去冒充 ARM 程序。
 
 选择新 MDU slot 前保存旧目标与 SHA，机器人可靠支撑并进入 PASSIVE，再由既有 lifecycle 停止会话。
-在 **MDU helper 实际读取的** `~/.config/hope-foxglove/lifecycle.env` 中维护 `HOPE_MDU_DEPLOY`，
-或按已安装的固定部署链接选择新 slot；只改 Laptop 同名文件不等于 MDU 已切换。
+使用 catalog 的 MDU 从 `/agibot/hope-policy-models/selected.json` 解析已校验的部署槽位；HDU 的选中项须匹配。仅无 catalog 的旧部署使用 helper 的 `HOPE_MDU_DEPLOY` 回退路径。按[新机验收](new_robot_commissioning.md)核对实际选择、路径与 SHA。
 同时按本次版本更新 HDU Planner 和 Laptop 球包器；不要覆盖正在运行的二进制。
 启动后核对 `/proc/<PID>/exe`、进程参数、策略 SHA 和运行时参数，再记录采用结果。
 回退也经过相同的受支撑/PASSIVE→停止→旧 slot→PASSIVE 流程，保留失败会话数据。
@@ -306,7 +303,7 @@ HDU Planner 与 MDU Runner 是两个独立产物；x86 ELF 不能复制去冒充
 | 控制归属 | 当前 Runner、HAL、厂商控制服务、残留仿真 | 身体命令只有一个 owner。使用 lifecycle 管理，不再叠加另一套手动 Runner/厂商控制器 |
 | 网络 | Laptop↔HDU，HDU↔MDU，HDU→Laptop 的免交互 SSH；Motive 到 Laptop 的独立网口/路由 | 每条实际使用的链路可用。Motive link-local 地址不能填进 HDU Wi-Fi 栏 |
 | Foxglove | `ws://<HDU-IP>:8766`；Console、Runner/lifecycle 新鲜状态与服务 | 8766 控制连接成功且状态更新时间在推进；8765 是只读端，页面静态显示不是连接证据 |
-| 时钟 | Laptop/HDU/MDU 的同步状态、源时间/接收时间、源年龄是否异常 | 没有负龄/大跳变或持续陈旧；不把 ROS 接收时间替换成相机曝光时间来掩盖延迟 |
+| 时钟 | HDU 选中 NTP 上游、Leap Normal、绝对 correction ≤10 ms；Laptop 选中当前 HDU；MDU PTP 所有权/SLAVE/gmPresent 与同步偏差；按模式检查动捕电脑时间 | 保存每机当前输出和持续更新的原始时间证据，见[时间验收](new_robot_commissioning.md#3-ntpptp-必须验收到哪一层)；没有负龄/大跳变或持续陈旧，不能替换源时间掩盖延迟 |
 | 坐标 | 近端左桌角原点、桌面 z=0、+X 向对方、+Z 向上、P1/P2、机器人胸前方向 | 转换后的球/机器人同时符合规范，机器人正对球桌时 heading 正确；进入 READY 前确认 |
 | 动捕 | `Ball`（兼容 `ball`）及选定 `UCB_P1/UCB_P2`，rigid body 有效与时间推进 | 不只是能 ping Motive；需要实际 NatNet ModelDef 与连续帧 |
 | 标定 | Motive Asset 状态、有效 pelvis/world receipt、独立 `x_hit` | `ASSET MATCHED` 只证明模型定义；还要确认安装/世界坐标与实际击球平面 |
@@ -436,3 +433,73 @@ not carry a new build, Gate 3 or hardware verdict. The 2026-10-13 extension
 additionally checked ball-physics consumers, lifecycle/recording behavior and
 Xbox source mappings; its examples remain operator instructions, not actions
 performed by the documentation update.
+
+## Model17400 PR87 runtime alignment
+
+The runtime extension accepts the original model17400 two-file export without
+editing its ONNX metadata or deploy configuration. Its 110-D observation uses
+an immutable session HOME, zero station movement, passive head slots, and the
+exported forehand/backhand support. The common interception plane is 0.57 m
+relative to HOME; side selection uses the exported -0.24 m boundary. Empty
+support parameters preserve the existing Planner selector. Manual PD_STAND uses
+the robot's official pose, independently of a policy's action offset.
+
+Use `scripts/prepare_model17400_bundle.py` inside the deployment project to stage
+an existing complete Runner distribution. Required arguments are `--package`,
+`--runner-dist`, and a new `--output` directory. Cross staging additionally takes
+`--inspection-runner-dist` for a native build of the same source. The helper pins
+policy/deploy hashes, validates the native inspection, rejects mixed ELF
+architectures, includes the HOME transport configuration, and produces immutable
+HDU/MDU catalog entries. It does not install or start anything. The Console
+installation requirements are in
+[model17400 receive policy](../../foxglove/extensions/hope-a3-console/README.md#model17400-receive-policy).
+
+Initial validation on 2026-10-26 used HOPE main `3ad7bae9` plus this adaptation: x86 and
+ARM64 Runner builds passed; the native HOME/drift probe and model12600 loading
+regression passed; six invalid new-contract mutations were rejected. All 20
+Planner test targets and 69 focused Foxglove tests passed. The wider Foxglove
+suite had two VRPN dispatch-fixture failures also reproduced using unchanged
+main files; 29 ROS-dependent tests were skipped in the host environment.
+
+The latest independent 100-ball MuJoCo rerun completed 100 swings, measured
+98 raw racket contacts, 97 qualified contacts and 97 legal landings, with zero
+conductor falls. Two trajectories were incomplete across 87 ms telemetry gaps.
+**Formal Gate3 remained FAIL.** Final HOME
+Y drift was about 0.125 m; late station error and idle wrist range exceeded the
+existing limits. The legacy report also still expects a 0.58 m plane and Build1
+HOLD, which do not describe this export. Those report assumptions need a separate
+contract-aware update; thresholds and ball count were not weakened. PPQ004's
+full outgoing Magnus/first-bounce solver parity remains outside this change.
+The ARM Runner passed read-only policy inspection on MDU, and the receive-only
+bundle and Foxglove model option were installed for attended testing. A subsequent
+operator START failed before Runner launch: the helper tried to hash a missing
+legacy serve CSV even though the receive-only receipt disabled serve arguments.
+The fix audits that CSV only when serve arguments are active; five regression
+cases cover receive-only launch and unchanged serve validation. The installed
+helper was initially checked without starting Runner. The operator subsequently
+confirmed the START fix was tested successfully on 2026-10-26. Gate3 PASS is not
+an acceptance prerequisite for this PR; the recorded simulation result remains
+unchanged. This startup confirmation is not full physical hitting qualification.
+
+Review fixes keep managed shutdown independent of policy bundle integrity:
+MDU startup validates the selected deployment, while STOP retains its existing
+session/process handling and reports integrity errors after stopping. Every START
+reads and verifies the installed HDU/MDU policy identities and capabilities even
+without a saved UI selection. Legacy startup is retained only when both endpoints
+explicitly report no catalog. Native serve-validator failures retain stderr and
+the structured `SERVE_TIMELINE_INVALID` event.
+
+The PR branch also incorporates HOPE main `b41fffc7`, including merged PR87,
+PR78 and PR80. The combined source passed x86 Runner recompilation/link,
+Planner build and all 22 Planner test targets with the ROS/hope_msgs environment
+loaded. It also passed 35 model/lifecycle tests, 26 profile/assets tests, 38
+frontend tests and production Console packaging. The simulation results above predate this main synchronization; they are not an
+acceptance result for the merged revision.
+
+After incorporating main `d9797ff3` (PR88), the merged lifecycle/ELink/time
+regression selection passed 427 tests on the host (59 ROS-dependent skips),
+and the ROS regression group passed 113 tests. The x86 Runner was recompiled
+and linked, and 40 native operability/serve-controller tests passed. The only
+textual merge conflict was a helper source assertion; both main's behavior and
+the receive-only argument check are retained. No robot deployment or Gate3
+rerun accompanied these source review fixes.

@@ -1,4 +1,7 @@
 import json
+import shlex
+import re
+import yaml
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +13,37 @@ REPO_DIR = FOXGLOVE_DIR.parent
 
 
 class FoxgloveAssetInvariantTests(unittest.TestCase):
+    def test_browser_publish_permission_is_liveness_only(self):
+        params = yaml.safe_load((FOXGLOVE_DIR / 'a3/bridge_params_control.yaml').read_text())['/**']['ros__parameters']
+        rules = params['client_topic_whitelist']
+        self.assertIn('clientPublish', params['capabilities'])
+        self.assertTrue(any(re.fullmatch(rule, '/hope/runner/operator_echo_hdu_flat') for rule in rules))
+        for topic in ('/racket/command_flat', '/body_drive/arm_joint_command',
+                      '/hope/runner/control_request_flat', '/hope/runner/control_request_hdu_flat'):
+            self.assertFalse(any(re.fullmatch(rule, topic) for rule in rules), topic)
+
+    def test_supervisor_explicit_peers_match_bridge_without_breaking_empty_setup(self):
+        unit = (FOXGLOVE_DIR / 'a3/hope-lifecycle-supervisor.service').read_text()
+        self.assertIn('EnvironmentFile=-/etc/hope-foxglove/network.env', unit)
+        unit = unit.replace('\\\n', ' ')
+        line = next(line for line in unit.splitlines() if line.startswith('ExecStart='))
+        script = shlex.split(line.removeprefix('ExecStart=:'))[2]
+        # Exercise the consolidated unit's actual argument construction, printing
+        # the final exec arguments instead of invoking ROS, network or hardware.
+        script = script.replace('source /opt/ros/jazzy/setup.bash && ', '')
+        script = script.replace('exec ', "printf '<%s>\\n' ")
+        for peers in ('192.0.2.10;;192.0.2.20;', ''):
+            result = subprocess.run(['bash', '-c', script], text=True, capture_output=True,
+                                    env={'ROS_STATIC_PEERS': peers, 'ROS_DOMAIN_ID': '218'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('</usr/local/libexec/hope-operations>', result.stdout)
+            if peers:
+                for expected in ('<--domain-id>', '<218>', '<192.0.2.10>', '<192.0.2.20>'):
+                    self.assertIn(expected, result.stdout)
+                self.assertNotIn('<>', result.stdout)
+            else:
+                self.assertNotIn('with_fastdds_unicast.sh', result.stdout)
+
     def test_formal_names_are_shared_by_runner_and_foxglove(self):
         legacy_version = "v" + str(17)
         aimrt_config = (
@@ -102,7 +136,7 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
 
     def test_observer_reuses_existing_read_only_bridge_allowlist(self):
         bridge = (FOXGLOVE_DIR / "a3/bridge_params.yaml").read_text()
-        self.assertIn('"^/hope/.*"', bridge)
+        self.assertIn('"^/hope/(?!live/).*"', bridge)
         self.assertIn('client_topic_whitelist: ["(?!)"]', bridge)
         self.assertIn('service_whitelist:', bridge)
         self.assertIn('- "^/hope/safety/trigger_estop$"', bridge)
@@ -154,7 +188,8 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertNotIn('"^/tf$"', params)
         self.assertNotIn('"^/tf_static$"', params)
         self.assertIn('param_whitelist: ["(?!)"]', params)
-        self.assertIn('client_topic_whitelist: ["(?!)"]', params)
+        self.assertIn('client_topic_whitelist: ["^/hope/runner/operator_echo_hdu_flat$"]', params)
+        self.assertIn('- clientPublish', params)
 
         fleet_params = (FOXGLOVE_DIR / "a3/bridge_params.yaml").read_text()
         self.assertNotIn("refresh_x_hit", fleet_params)
@@ -199,7 +234,7 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
                 self.assertIn("ExecStart=/usr/bin/true", unit)
                 self.assertNotIn("python3", unit)
         canonical = (FOXGLOVE_DIR / "a3/hope-lifecycle-supervisor.service").read_text()
-        self.assertIn("python3 /usr/local/bin/hope_operations.py", canonical)
+        self.assertIn("/usr/local/libexec/hope-operations", canonical)
         self.assertIn("User=agi", canonical)
         self.assertIn("hardware-operation.lock", canonical)
         self.assertIn("StateDirectory=hope-lifecycle", canonical)
@@ -217,6 +252,8 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         runbook = (
             REPO_DIR / "docs/operations/foxglove_first_hardware_test.md"
         ).read_text()
+        self.assertIn("initialPeersList", runbook)
+        self.assertIn("NO FRESH authoritative mocap base pose", runbook)
 
         explicit_peer_units = (
             "a3/hope-lifecycle-supervisor.service",
@@ -365,6 +402,48 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertIn("python3 -m http.server 8000 --bind 127.0.0.1", unit)
         self.assertIn("--directory %h/.local/share/hope-foxglove", unit)
 
+    def test_3d_layouts_declare_z_up_meshes(self):
+        # Foxglove >= 3.5 defaults meshUpAxis to y_up and then rotates every
+        # STL/OBJ by +90 deg about X; the URDF meshes are ROS Z-up, so an
+        # omitted setting tips each robot link over at its (correct) joint.
+        panels = 0
+        for path in sorted((FOXGLOVE_DIR / "layouts").glob("*.json")):
+            for key, config in json.loads(path.read_text())["configById"].items():
+                if key.startswith("3D!"):
+                    panels += 1
+                    self.assertEqual(config.get("scene", {}).get("meshUpAxis"), "z_up",
+                                     f"{path.name}:{key}")
+        self.assertGreater(panels, 0)
+
+    def test_console_v2_3d_shows_pelvis_without_frame_clutter(self):
+        # 60+ live robot link frames would each draw axes and a line to world.
+        scene3d = json.loads((FOXGLOVE_DIR / "layouts/console_v2.json").read_text())["configById"]["3D!a3tf"]
+        self.assertIs(scene3d["scene"]["transforms"]["visible"], False)
+        self.assertIs(scene3d["topics"]["/hope/pelvis/marker"]["visible"], True)
+
+    def test_console_3d_layout_uses_the_live_3d_panel_only(self):
+        layout = json.loads((FOXGLOVE_DIR / "layouts/console_3d.json").read_text())
+        panels = set(layout["configById"])
+        self.assertEqual(panels, {
+            "hope-a3-console.HOPE Live 3D!scene",
+            "hope-a3-console.HOPE Live Telemetry!telemetry",
+            "hope-a3-console.HOPE A3 Console!operator"})
+        # The accept-range preview goes through the layout variable; ownsPreview
+        # would open a second, built-in 3D panel next to the new one.
+        self.assertTrue(layout["configById"]["hope-a3-console.HOPE A3 Console!operator"]["liveStatusOwnsPreview"])
+        self.assertNotIn("ownsPreview", layout["configById"]["hope-a3-console.HOPE Live Telemetry!telemetry"])
+        index = (FOXGLOVE_DIR / "extensions/hope-a3-console/src/index.ts").read_text()
+        for panel in panels:
+            self.assertIn(f'name: "{panel.split(".", 1)[1].split("!")[0]}"', index)
+
+    def test_live_scene_unit_clears_container_strays_on_start_and_stop(self):
+        unit = (FOXGLOVE_DIR / "laptop/hope-live-scene.service").read_text()
+        stop = "/usr/bin/python3 ${HOPE_ROOT}/foxglove/helpers/hope-live-scene-stop"
+        self.assertIn("ExecStartPre=" + stop, unit)
+        self.assertIn("ExecStop=" + stop, unit)
+        self.assertIn("EnvironmentFile=-%h/.config/hope-foxglove/host-bridge.env", unit)
+        self.assertTrue((FOXGLOVE_DIR / "helpers/hope-live-scene-stop").is_file())
+
     def test_command_proxy_accepts_no_generic_execution_input(self):
         proxy = (
             FOXGLOVE_DIR / "a3/hope_command_proxy.py"
@@ -374,7 +453,7 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertIn('f"/hope/calibrate_{profile.lower()}"', proxy)
         self.assertIn('"/a3/calibration/recompute_ucb_robot_v2"', proxy)
         self.assertIn('"/a3/calibration/recompute_ucb_robot_v3"', proxy)
-        self.assertIn('for profile in ("STICKERS_V3", "V2", "V3")', proxy)
+        self.assertIn('for profile in ("V2", "V3")', proxy)
         self.assertIn('"calibration_service_discovery_timeout_s"', proxy)
         self.assertIn("calibration_client.wait_for_service(", proxy)
         self.assertIn(
@@ -431,9 +510,9 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         for retired in ("VENUE CALIBRATION", "Load JSON", "Export JSON", "Recalibrate",
                         "/hope/calibrate_v2", "/hope/calibrate_v3"):
             self.assertNotIn(retired, extension)
-        for required in ("MOTIVE · LIVE ASSET", "/hope/mocap/asset_match",
+        for required in ("/hope/mocap/asset_match",
                          "/hope/mocap/asset_text", "/hope/mocap/marker_expected_count",
-                         "WAITING FOR MOTIVE", "/hope/lifecycle/time_calibration"):
+                         "/hope/lifecycle/time_calibration"):
             self.assertIn(required, extension)
         self.assertIn('isFresh(snapshot, TOPICS.assetMatched, now, 1_000)', extension)
         self.assertIn('snapshot.markerCount === snapshot.markerExpectedCount', extension)
@@ -473,6 +552,8 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertNotIn("Loading zone clear", extension)
         self.assertIn('label="Start to Serve · Raise hand"', extension)
         self.assertIn('label="Ready"', extension)
+        self.assertNotIn("serveContinuation", extension)
+        self.assertNotIn("Continue receive", extension)
         self.assertNotIn("/hope/lifecycle/stop_and_collect", extension)
         self.assertNotIn("/hope/control/enter_", extension)
         self.assertNotIn("context.publish", extension)
@@ -533,6 +614,29 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertTrue(scene["topics"]["/hope/pelvis/marker"]["visible"])
         self.assertTrue(scene["topics"]["/hope/ball/marker"]["visible"])
 
+
+    def test_plane_mode_control_requires_confirmed_fresh_readback(self):
+        console = FOXGLOVE_DIR / "extensions/hope-a3-console/src"
+        extension = (console / "HopeA3Console.tsx").read_text()
+        plane_mode = (console / "planeMode.ts").read_text()
+        bridge = (FOXGLOVE_DIR / "a3/bridge_params_control.yaml").read_text()
+        planner = (REPO_DIR / "hope_ws/src/hope_planner_cpp/src/planner_node.cpp").read_text()
+        endpoint = "/hope/planner/set_plane_mode"
+        self.assertIn(f'PLANE_MODE_SERVICE = "{endpoint}"', plane_mode)
+        self.assertIn(f'"^{endpoint}$"', bridge)
+        self.assertIn(f'"{endpoint}"', planner)
+        self.assertNotIn("/hope/refresh_x_hit", extension)
+        apply = extension.split("const applyPlaneMode =", 1)[1].split("}, [context]);", 1)[0]
+        self.assertIn("context.callService(PLANE_MODE_SERVICE, planeModeRequest(mode))", apply)
+        self.assertIn("raw.result?.successful !== true", apply)
+        self.assertIn("current.lastReceived[TOPICS.plannerDiagnostics]", apply)
+        self.assertIn(">= requestedAt", apply)
+        self.assertIn("isFresh(current, TOPICS.plannerDiagnostics", apply)
+        self.assertIn("current.planeMode?.requested === mode", apply)
+        self.assertIn("throw new Error", apply.split("while (Date.now() < deadline)", 1)[1])
+        self.assertIn("onApply={applyPlaneMode}", extension)
+        self.assertIn("snapshot.planeMode?.configurable === true", extension)
+
     def test_time_calibration_is_fixed_attended_and_fail_closed(self):
         coordinator = (
             FOXGLOVE_DIR / "a3/hope_time_calibration.py"
@@ -568,8 +672,9 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertIn('"/hope/lifecycle/time_calibration"', coordinator)
         self.assertIn("start_parameter_services=False", coordinator)
         self.assertIn('lifecycle_state != "STOPPED"', coordinator)
-        self.assertIn("fresh failing NTP gate", coordinator)
-        self.assertIn("one hard-step was already attempted", coordinator)
+        self.assertIn("requires a fresh NTP gate", coordinator)
+        self.assertNotIn("CLOCK_ALREADY_QUALIFIED", core)
+        self.assertIn("an unfinished hard-step was already attempted", coordinator)
         self.assertIn("REARMED_AFTER_COMPLETED_LIFECYCLE", coordinator)
         self.assertIn("POST_STEP_DDS_RECYCLE", coordinator)
         self.assertIn("raise SystemExit(75)", coordinator)
@@ -621,11 +726,27 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         self.assertIn("release_hardware_operation_lock", lifecycle_supervisor)
         self.assertIn('"^/hope/lifecycle/time_calibration$"', bridge)
         self.assertIn("TIME CALIBRATION", extension)
-        self.assertIn("snapshot.ntpPass === false", extension)
+        self.assertIn("timeCalibrationControls({", extension)
+        controls = (FOXGLOVE_DIR / "extensions/hope-a3-console/src/timeCalibration.ts").read_text()
+        self.assertIn("NTP is healthy; manual resynchronization", controls)
         self.assertIn("lifecycleStopped", extension)
-        self.assertIn("FAILED_SAFE_STOP", extension)
+        self.assertIn("FAILED_SAFE_STOP", controls)
         self.assertIn("valid same-boot receipt", extension)
         self.assertIn("RECEIPT-SAFE", extension)
+        self.assertIn("TIME CALIBRATION", runbook)
+        self.assertIn("成功完成后允许再次手动校时", runbook)
+        self.assertIn(
+            "/usr/local/libexec/hope-lifecycle time-calibration-preflight-mdu",
+            runbook,
+        )
+        self.assertIn(
+            "/usr/local/libexec/hope-lifecycle time-calibration-recover-mdu",
+            runbook,
+        )
+        self.assertIn(
+            "/usr/local/libexec/hope-lifecycle time-calibration-stop-mdu",
+            runbook,
+        )
 
     def test_lifecycle_surface_is_fixed_and_has_no_browser_shell(self):
         supervisor = (
@@ -686,17 +807,19 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
             self.assertNotIn("sshpass", script)
             self.assertNotIn("pkill", script)
             self.assertNotIn("killall", script)
-        self.assertIn("--no-fall-guard", helper)
+        # Fall Guard is a deployment-profile choice, not a browser/lifecycle invariant.
         self.assertIn('field_runner_args=(--planner --shared-session-home)', helper)
-        self.assertIn('"${field_runner_args[@]}" --policy-native --serve', helper)
+        self.assertIn('"${field_runner_args[@]}" --policy-native', helper)
         self.assertIn('--trace-csv "$session_dir/sim2real/runner_trace.csv"', helper)
         self.assertIn('--obs-csv "$session_dir/sim2real/policy_obs_actions.csv"', helper)
+        self.assertNotIn(
+            "/tmp/model21800_rockchip_candidate_sha256.txt", helper
+        )
         runner_block = helper.split("run_runner()", 1)[1].split(
             "start_runner()", 1
         )[0]
         self.assertIn("./run_a3_pingpong.sh", runner_block)
         self.assertNotIn("./a3_deploy_onnx_ref_pingpong \\", runner_block)
-        self.assertIn("/agibot/a3_deploy_model21800", helper)
         self.assertIn("RUNNER_EXECUTABLE_MISSING", helper)
         self.assertIn("POLICY_FILE_MISSING", helper)
         self.assertIn("POLICY_CONFIG_MISSING", helper)
@@ -708,6 +831,8 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
             "a3p_op3_serve025_v23_branch110_model14600.csv",
             helper,
         )
+        self.assertNotIn("MODEL3440_POLICY_SHA256_MISMATCH", helper)
+        self.assertNotIn("MODEL3440_DEPLOY_SHA256_MISMATCH", helper)
         self.assertNotIn("SPIN001_ENTRY_SHA256_MISMATCH", helper)
         self.assertNotIn("SPIN001_TIMED_SHA256_MISMATCH", helper)
         self.assertNotIn("SPIN001_RECOVERY_SHA256_MISMATCH", helper)
@@ -827,7 +952,7 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         # all four side/profile combinations remain available.
         self.assertEqual(
             launch.count('"asset_name": tracked_marker_frame'),
-            3,
+            2,
         )
         self.assertIn('"marker_layout": "v2"', launch)
         self.assertIn('"marker_layout": "v3"', launch)
@@ -891,6 +1016,102 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
         runbook = (
             REPO_DIR / "docs/operations/foxglove_first_hardware_test.md"
         ).read_text()
+        self.assertIn("--packages-select hope_bringup", runbook)
+        self.assertIn("--install-base install", runbook)
+        self.assertIn("HDU_FRESH_IMAGE_PREFLIGHT_OK", runbook)
+        self.assertIn('BUILD_ROOT="$(readlink -f "$HOME/hope_ws")"', runbook)
+        self.assertIn("HDU_BUILD_FS_FREE_KIB", runbook)
+        self.assertNotIn('df -Pk "$HOME"', runbook)
+        self.assertIn("HDU_BASE_OVERLAY_OK", runbook)
+        self.assertIn("HDU_FRESH_OVERLAYS_OK", runbook)
+        self.assertIn("HDU_FRESH_INSTALL_RECOVERY_OK", runbook)
+        self.assertIn("HDU_CLOCK_BASELINE_OK", runbook)
+        self.assertIn("HDU_FOXGLOVE_BRIDGE_OK", runbook)
+        self.assertIn("HDU_CONTROL_PLANE_INSTALL_OK", runbook)
+        self.assertIn("HDU_READ_ONLY_SERVICES_OK", runbook)
+        self.assertIn("LAPTOP_CURRENT_HDU_NTP_OK", runbook)
+        self.assertIn("MDU_STAGE_OK", runbook)
+        self.assertIn("MDU_CLOCK_BASELINE_OK", runbook)
+        self.assertIn("MDU_FRESH_IMAGE_PREFLIGHT_OK", runbook)
+        self.assertIn("MDU_RUNNER_SLOT_BACKUP_OK", runbook)
+        self.assertIn("NEW_ROBOT_UCB_CALIBRATION_REQUIRED", runbook)
+        self.assertIn("exec /bin/bash --noprofile --norc -i", runbook)
+        self.assertIn("conda: 未找到命令", runbook)
+        self.assertIn(
+            "--packages-ignore hope_msgs hope_planner_cpp vrpn_mocap",
+            runbook,
+        )
+        self.assertLess(
+            runbook.index("--packages-up-to hope_planner_cpp"),
+            runbook.index("--packages-select hope_bringup"),
+        )
+        self.assertIn("--packages-up-to hope_planner_cpp", runbook)
+        self.assertIn("--cmake-clean-cache", runbook)
+        self.assertIn("src/hope_msgs/msg/BallFlightPacket.msg", runbook)
+        self.assertIn("ros2 interface show hope_msgs/msg/BallFlightPacket", runbook)
+        self.assertIn("HDU_PLANNER_OVERLAY_OK", runbook)
+        self.assertNotIn("172.23.20.135", runbook)
+        self.assertNotIn("172.23.20.46", runbook)
+        self.assertNotIn("172.23.21.123", runbook)
+        self.assertIn("10.42.10.12", runbook)
+        self.assertNotIn("192.168.100.111", runbook)
+        self.assertNotIn("<laptop-wifi-ip>", runbook)
+        self.assertNotIn("<hdu-wifi-ip>", runbook)
+        self.assertNotIn("<mdu-internal-ip>", runbook)
+        self.assertNotIn("<motive-ip>", runbook)
+        self.assertNotIn("/absolute/path/to", runbook)
+        self.assertIn("$HOPE_ROOT", runbook)
+        self.assertIn(
+            "exported/policy.onnx",
+            runbook,
+        )
+        self.assertNotIn("2026-08-17_balanced_holdready_checkpoint_sweep", runbook)
+        self.assertIn(
+            "params/deploy.yaml",
+            runbook,
+        )
+        self.assertIn(
+            "HASH_FILE=",
+            runbook,
+        )
+        self.assertIn('--runtime-cfg "$RUNTIME_CFG"', runbook)
+        self.assertIn(
+            "STOP: Rockchip package build failed; do not run rsync.",
+            runbook,
+        )
+        self.assertIn('sha256sum -c "$HASH_FILE"', runbook)
+        self.assertIn("CHECKPOINTS_POLICY_ROCKCHIP_PACKAGE_OK", runbook)
+        self.assertNotIn(
+            "不要把 ping-pong 的精简 runtime YAML 传给",
+            runbook,
+        )
+        self.assertIn("HDU_PUBLIC_KEY", runbook)
+        self.assertIn("HDU_TO_LAPTOP_HOST_KEY_INSTALLED_OK", runbook)
+        self.assertIn(
+            "ssh-keygen -lf",
+            runbook,
+        )
+        self.assertIn("HDU_TO_LAPTOP_OK", runbook)
+        self.assertIn("https://foxglove.dev/download", runbook)
+        self.assertIn("foxglove-studio-latest-linux-amd64.deb", runbook)
+        self.assertNotIn("sudo apt install ./foxglove-studio-*.deb", runbook)
+        self.assertIn("Install local extension", runbook)
+        self.assertIn("Open connection", runbook)
+        self.assertIn(":8766", runbook)
+        self.assertIn("Unknown panel type: HOPE A3 Console", runbook)
+        self.assertIn("Add panel", runbook)
+        self.assertIn("hopeopen.hope-a3-console-$UI_VERSION.foxe", runbook)
+        self.assertIn("hope-a3-console.HOPE A3 Console!operator", runbook)
+        self.assertIn('cmp "$SRC/dist/extension.js" "$EXT/dist/extension.js"', runbook)
+        self.assertIn("agibot-clock-bootstrap.service", runbook)
+        self.assertIn("chronyc burst 8/8", runbook)
+        self.assertIn("chronyc waitsync 120 0.010 0 1", runbook)
+        self.assertIn("hope_time_calibration.py", runbook)
+        self.assertIn('/hope/lifecycle/time_calibration', runbook)
+        self.assertIn('time-calibration-verify-stopped-mdu', runbook)
+        self.assertIn("distrobox enter hope", runbook)
+        self.assertIn("with_fastdds_unicast.sh", runbook)
+        self.assertIn("Laptop HOST 没有 `/opt/ros/jazzy`", runbook)
 
     def test_runner_input_gate_tolerates_interleaved_aimrt_log_fragments(self):
         helper_path = FOXGLOVE_DIR / "helpers/hope-lifecycle"
@@ -928,7 +1149,11 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
                          ("waist", "leg", "arm", "neck", "pelvis_imu", "torso_imu"))
         bridge = "serve025 bridge ready; startup sent no gripper command\n"
         split = normal.replace("pelvis_imu ready=yes", "pelvis_imu" + injected + " ready=yes")
+        split_value = normal.replace("torso_imu ready=yes", "torso_imu ready=" + injected + "yes")
         cases = [(split + bridge, 0),
+                 (split_value + bridge, 0),
+                 (split_value.replace(injected + "yes", injected + "no") + bridge, 1),
+                 (split_value.replace("torso_imu", "missing_imu") + bridge, 1),
                  (split.replace("pelvis_imu", "missing_imu") + bridge, 1),
                  (split.replace(" ready=yes", " ready=no", 1) + bridge, 1),
                  (split.replace("pelvis_imu" + injected + " ready=yes", "pelvis_imu" + injected + " ready=no") + bridge, 1),
@@ -939,6 +1164,25 @@ class FoxgloveAssetInvariantTests(unittest.TestCase):
                 runner_log.write_text(content)
                 result = subprocess.run(["bash", "-c", 'source "$1"; runner_inputs_ready "$2"',
                                          "bash", str(helper_path), str(runner_log)], check=False)
+                self.assertEqual(result.returncode, expected)
+
+    def test_receive_only_start_requires_all_six_inputs_without_gripper(self):
+        helper = FOXGLOVE_DIR / "helpers/hope-lifecycle"
+        names = ("waist", "leg", "arm", "neck", "pelvis_imu", "torso_imu")
+        normal = "".join(f" {name} ready=yes samples=6\n" for name in names)
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "runner.log"
+            for mode, text, expected in [
+                ("receive_only", normal, 0),
+                ("serve", normal, 1),
+                *[("receive_only", normal.replace(name + " ready=yes", name + " ready=no"), 1)
+                  for name in names],
+            ]:
+                log.write_text(text)
+                result = subprocess.run([
+                    "bash", "-c", 'source "$1"; runner_inputs_ready "$2" "$3"',
+                    "bash", str(helper), str(log), mode,
+                ], check=False)
                 self.assertEqual(result.returncode, expected)
 
     def test_lifecycle_vendor_hal_cgroup_matching_is_exact(self):
@@ -968,6 +1212,18 @@ cgroup_path_in_systemd_unit \
                       "owner=hal_elink_t3d0", "render_t3_elink_config",
                       "ELINK_HAND_ROS2_SUBSCRIBER_NOT_REGISTERED"):
             self.assertIn(field, helper)
+
+        start = helper.split("start_hal() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(start.index("check_t3_hardware_config HAL"),
+                        start.index("systemctl stop agibot_pm.service"))
+        self.assertIn('render_t3_elink_config > "$elink_config"', start)
+        self.assertIn("check_t3_elink_ready HAL", start)
+        ready = helper.split("check_t3_elink_ready() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("ELINK_FAILURE_AFTER_READY", ready)
+        self.assertIn("ELINK_HAND_TOPIC_BACKEND_NOT_REGISTERED", ready)
+        run = helper.split("run_elink() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('start_hal_elink.sh -c "$elink_config"', run)
+
 
     def test_base_source_has_independent_early_process_and_no_data_gate(self):
         helper = (FOXGLOVE_DIR / "helpers/hope-lifecycle").read_text()
@@ -1015,6 +1271,10 @@ cgroup_path_in_systemd_unit \
         runbook = (
             REPO_DIR / "docs/operations/foxglove_first_hardware_test.md"
         ).read_text()
+        example = (FOXGLOVE_DIR / "a3/network.env.example").read_text()
+        self.assertIn("\nROS_STATIC_PEERS=\n", example)
+        self.assertIn("foxglove/a3/network.env.example", runbook)
+        self.assertIn("/etc/hope-foxglove/network.env", runbook)
 
     def test_runner_transport_is_late_started_bidirectional_and_loop_free(self):
         relay = (FOXGLOVE_DIR / "a3/native/transport_gateway.cpp").read_text()

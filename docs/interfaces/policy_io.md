@@ -4,6 +4,9 @@ Compact summary of the policy input/output contract. The authoritative document
 is [POLICY_INTERFACE.md](../POLICY_INTERFACE.md) — training, the exported ONNX,
 and any deployment backend must agree with it.
 
+> ft48_137000 takes 10 of these frames (`obs[1, 1100]`), normalizes them inside the ONNX and uses its bundle's joint
+> order. See [the differences](../POLICY_INTERFACE.md#summary).
+
 | Property | Value |
 |----------|-------|
 | Observation | `float32[110]` — the `hitter_pure` contract (deploy default) |

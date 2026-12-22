@@ -61,6 +61,9 @@ class PingPongReferenceRunner:
             status_every: int = 100) -> None:
         dt = self.cfg.control_dt
         self.bridge.reset()
+        if isinstance(self.policy, OnnxPolicy):
+            self.policy.reset_history()
+        self.last_action.fill(0)
 
         state = self.bridge.read_state()
         # Capture the base target once at startup (this sim harness keeps the

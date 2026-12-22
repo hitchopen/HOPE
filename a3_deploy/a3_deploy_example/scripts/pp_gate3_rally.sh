@@ -105,6 +105,9 @@ PLANNER_CPP_EXE="$PLANNER_CPP_PREFIX/lib/hope_planner_cpp/hope_planner_cpp_node"
 PACKETIZER_EXE="$PLANNER_CPP_PREFIX/lib/hope_planner_cpp/hope_ball_flight_packetizer"
 PLANNER_CPP_CONFIG="${PP_PLANNER_CPP_CONFIG:-$WS/src/hope_planner_cpp/config/model21800_hardware.yaml}"
 PACKETIZER_CONFIG="${PP_PACKETIZER_CONFIG:-$WS/src/hope_planner_cpp/config/model21800_flight_packetizer.yaml}"
+# Gravity, ball radius, paddle contact and the return solver. Without it the Planner's gravity is undefined and
+# every flight ends as physics_fit_diverged. Loaded between the two other files, as run_rally_v10_hdu.sh does.
+RETURN_PHYSICS_CONFIG="$WS/src/hope_planner_cpp/config/return_physics.yaml"
 source "$SCRIPT_DIR/pp_ball_physics.sh"
 pp_load_ball_physics "$PLANNER_CPP_CONFIG" "${PP_PLANNER_PROFILE:-}" \
   "${PP_BALL_PHYSICS_RECEIPT:-${PLANNER_DEBUG_CSV}.ball_physics.json}" || exit 2
@@ -112,6 +115,7 @@ for required in \
   "$PLANNER_CPP_EXE" \
   "$PACKETIZER_EXE" \
   "$PLANNER_CPP_CONFIG" \
+  "$RETURN_PHYSICS_CONFIG" \
   "$PACKETIZER_CONFIG"; do
   if [ ! -r "$required" ]; then
     echo "[g3r] ENV FAIL: C++ Planner artifact missing: $required"
@@ -193,7 +197,19 @@ else
   rally_assert_policy_native_runner_args \
     --planner --policy-native --start passive --official-stand
 fi
-if [ "$PP_GATE3_PROFILE" = rally_v17_r10 ]; then
+if [ "$PP_GATE3_PROFILE" = stationary_fixed_home_v1 ]; then
+  python3 - "$PP_FIXED_HOME_INSPECTION" "$PP_FIXED_PLANE_X" "$PP_XHIT" "$PP_SPLIT_Y" "$SCRIPT_DIR" "$PP_STATION_X" <<'PY_PROFILE'
+import json,sys
+sys.path.insert(0,sys.argv[5])
+from pp_fixed_home_profile import planner_profile
+profile, plane = planner_profile(json.load(open(sys.argv[1])))
+station = float(sys.argv[6])
+assert station in (-0.50, -0.58)
+assert abs(float(sys.argv[2])-plane)<1e-9 and abs(float(sys.argv[3])-(station+plane))<1e-9
+assert abs(float(sys.argv[4])-profile['hope_planner']['ros__parameters']['swing_side_split_y'])<1e-9
+PY_PROFILE
+  [ "$?" = 0 ] || exit 2
+elif [ "$PP_GATE3_PROFILE" = rally_v17_r10 ]; then
   awk -v split_y="${PP_SPLIT_Y:-}" -v hyst="${PP_SPLIT_HYST:-0.04}" \
       'BEGIN {exit !(split_y == -0.265 && hyst == 0.04)}' || {
     echo "[g3r] PROFILE FAIL: R10 requires exported-box midpoint split=-0.265 hysteresis=0.04"
@@ -219,6 +235,9 @@ awk -v y="$PP_RESET_Y" -v z="$PP_POLICY_Z_OFFSET" -v h="$PP_TABLE_HEIGHT_M" \
   exit 2
 }
 case "$PP_GATE3_PROFILE" in
+  stationary_fixed_home_v1)
+    # Geometry came from the native policy inspection above; scoring is unchanged.
+    ;;
   rally_v8_v13)
     awk -v x="$PP_XHIT" -v d="$PP_XHIT_BH_DELTA" -v p="$PP_FIXED_PLANE_X" \
         -v s="$PP_STATION_X" 'BEGIN {exit !(x==0.15 && d==-0.15 && p==0.65 && s==-0.50)}' || {
@@ -539,6 +558,7 @@ fi
 setsid bash -c "source /opt/ros/jazzy/setup.bash 2>/dev/null; source $WS/install/local_setup.bash 2>/dev/null; \
   exec '$PLANNER_CPP_EXE' --ros-args \
   --params-file '$PLANNER_CPP_CONFIG' \
+  --params-file '$RETURN_PHYSICS_CONFIG' \
   $PLANNER_PROFILE_ARG \
   -p flight_packet_input_enabled:=true -p flight_packet_topic:=/ball/flight_packet \
   -p base_pose_flat_input_topic:=/a3/base_pose_flat -p publish_base_flat:=false \

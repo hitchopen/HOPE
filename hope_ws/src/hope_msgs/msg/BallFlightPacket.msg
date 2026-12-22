@@ -19,3 +19,9 @@ int64 publish_wall_unix_ns
 uint8 transmit_index
 uint8 transmit_count
 BallFlightSample[] samples
+# Spin (rad/s, frame_id axes) a served ball got at its bounce on the sender's
+# half, measured by the packetizer from the velocity change across that bounce.
+# Not valid = the packet says nothing about spin, as before.
+bool first_bounce_spin_valid
+geometry_msgs/Vector3 first_bounce_spin_rad_s
+int64 first_bounce_exposure_unix_ns

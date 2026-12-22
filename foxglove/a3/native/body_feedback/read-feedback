@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+source /opt/ros/jazzy/setup.bash
+export LD_LIBRARY_PATH="$PWD:${LD_LIBRARY_PATH:-}"
+exec taskset -c 0-3 nice -n 10 ./hope_body_feedback

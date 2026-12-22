@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 import sys
 
+from hope_keyboard_walk import KeyboardWalk, TOPIC as KEYBOARD_TOPIC
 from hope_xbox_actions import ActionSequence, ButtonEdges, EmergencyChord, face_button_names
 
 
@@ -133,6 +134,10 @@ def run(args):
     latch = EnableLatch()
     runner = [0, 0.0]
     runner_state = [None, 0.0]
+    keyboard = KeyboardWalk()
+    keyboard_future = None
+    keyboard_allowed = False
+    locomotion = None
     trigger = TriggerLatch()
     buttons = ButtonEdges()
     actions = ActionSequence()
@@ -172,7 +177,16 @@ def run(args):
                 Float64MultiArray, "/hope/runner/teleop_input_hdu_flat", qos
             )
 
+            def on_keyboard(message):
+                now = time.monotonic()
+                state = runner_state[0] if now - runner_state[1] <= .6 else None
+                phase = locomotion[3] if locomotion and now - runner[1] <= .6 else None
+                keyboard.receive(message.data, time.time(), now, state, phase, keyboard_allowed)
+
+            node.create_subscription(Float64MultiArray, KEYBOARD_TOPIC, on_keyboard, qos)
+
             def on_runner(message):
+                nonlocal locomotion
                 values = list(message.data)
                 if (
                     len(values) != 10
@@ -186,6 +200,7 @@ def run(args):
                 if runner[0] != int(values[1]):
                     latch.reset()
                     buttons.reset()
+                locomotion = values
                 runner[:] = [int(values[1]), time.monotonic()]
 
             node.create_subscription(
@@ -220,7 +235,7 @@ def run(args):
                     ros.spin_once(node, timeout_sec=0)
             if args.control and loop >= next_health_check:
                 next_health_check = loop + .5
-                reason = recovery.reason(loop, robot_route(os.environ.get("HOPE_XBOX_HDU_IP", "10.42.20.10")), estop_received[1])
+                reason = recovery.reason(loop, robot_route(os.environ.get("HOPE_LIFECYCLE_HDU_IP", "")), estop_received[1])
                 if reason:
                     print(reason, file=sys.stderr, flush=True)
                     raise SystemExit(75)
@@ -367,6 +382,31 @@ def run(args):
                 if enabled
                 else [0.0, 0.0, 0.0]
             )
+            keyboard_allowed = (args.control and estop_known_clear and not emergency.latched and
+                                current_state is not None and not current_state.command_fault_latched and
+                                current_state.command_publishing and not actions.busy and not face_keys and
+                                not lt and all(abs(x) < 1e-6 for x in axes))
+            if keyboard_future is not None and keyboard_future.done():
+                if keyboard_future_gesture == keyboard.gesture and keyboard_future_service == "enter_teleop":
+                    try:
+                        reply = keyboard_future.result()
+                        keyboard.acknowledge(reply.success, reply.message)
+                    except Exception:
+                        keyboard.acknowledge(False, "")
+                keyboard_future = None
+            if keyboard_future is not None and loop - keyboard_future_at > 3.2:
+                keyboard_future.cancel()
+                keyboard_future = None
+            control_override, service = keyboard.tick(
+                loop, time.time(), current_state if loop - runner_state[1] <= .6 else None,
+                locomotion if loop - runner[1] <= .6 else None, keyboard_allowed)
+            if service:
+                client = clients[service]
+                if keyboard_future is None and client.service_is_ready():
+                    keyboard_future = client.call_async(Trigger.Request())
+                    keyboard_future_service, keyboard_future_gesture, keyboard_future_at = service, keyboard.gesture, loop
+                else:
+                    keyboard.acknowledge(False, "")
             sequence += 1
             packet = {
                 "schema": 1,
@@ -393,6 +433,8 @@ def run(args):
                 "state": state,
                 "error": error,
                 "control_stream": args.control,
+                "keyboard_walk": keyboard.phase,
+                "keyboard_seen": keyboard.seen,
             }
             payload = json.dumps(packet, separators=(",", ":"))
             if publisher is not None:
@@ -407,13 +449,24 @@ def run(args):
                     if runner[0] and time.monotonic() - runner[1] <= 1.0:
                         mode = current_state.run_mode if current_state is not None else None
                         neutral = all(abs(x) < 1e-6 for x in axes)
-                        control_key = (runner[0], device is not None, enabled, neutral,
+                        connected = device is not None
+                        stamp = packet["source_wall_ms"] * .001
+                        if control_override is not None:
+                            latch.reset()
+                            enabled, key_axes, stamp = control_override
+                            connected = True
+                            neutral = not any(key_axes)
+                            # The keyboard has fixed steps. Diagonals share the translation budget.
+                            scale = max(1., math.hypot(key_axes[0], key_axes[1]))
+                            velocity = [key_axes[0] * (.15 if key_axes[0] > 0 else .12) / scale,
+                                        key_axes[1] * .12 / scale, key_axes[2] * .30]
+                        control_key = (runner[0], connected, enabled, neutral, keyboard.phase,
                                        mode, actions.busy, emergency.latched)
                         # Keep the complete 50 Hz stream in TELEOP, while LT is
                         # enabled, or during a mode transition. Disable, device
                         # removal, neutral/rearm and boot edges bypass the gate.
                         if control_cadence.ready(loop, control_key, active=(
-                                enabled or mode == "TELEOP" or actions.busy)):
+                                control_override is not None or enabled or mode == "TELEOP" or actions.busy)):
                             message = Float64MultiArray()
                             source_id = int(session[:13], 16) or 1
                             message.data = [
@@ -421,8 +474,8 @@ def run(args):
                                 float(runner[0]),
                                 float(source_id),
                                 float(sequence),
-                                packet["source_wall_ms"] * 0.001,
-                                float(device is not None),
+                                stamp,
+                                float(connected),
                                 float(enabled),
                                 *velocity,
                                 float(neutral),

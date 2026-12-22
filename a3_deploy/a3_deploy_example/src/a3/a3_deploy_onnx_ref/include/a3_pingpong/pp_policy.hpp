@@ -1,3 +1,4 @@
+#include "a3_pingpong/pp_empirical_support.hpp"
 // Ping-pong policy front-end as a drop-in A3PolicyDriver CommandFn. Per tick:
 //   scripted/planner racket target -> reference clock -> ONNX refs ->
 //   180/177/175-D obs (auto-selected from the model input dim) ->
@@ -60,11 +61,13 @@
 #include "a3_pingpong/pp_oracle_pose.hpp"
 #include "a3_pingpong/pp_planner_lifecycle.hpp"
 #include "a3_pingpong/pp_planner_input.hpp"
+#include "a3_pingpong/pp_dock_receive.hpp"
 #include "a3_pingpong/pp_qdes_contract.hpp"
 #include "a3_pingpong/pp_recovery_envelope.hpp"
 #include "a3_pingpong/pp_reference_clock.hpp"
 #include "a3_pingpong/pp_velocity_gate.hpp"
 #include "a3_pingpong/pp_static_handoff.hpp"
+#include "a3_pingpong/pp_stand_pose.hpp"
 #include "a3_policy_parameters.hpp"      // ::a3_pd_stand_kps / kds (official robust-stand gains)
 #include "robot_io/a3_layout_extra.hpp"  // robot_io::kA3PolicyToSdkIdx (29->31 scatter)
 #include "robot_io/robot_io_backend.hpp"
@@ -128,6 +131,11 @@ struct PpPolicyConfig {
   // loading for old artifacts; formal HitterPingPong deploy always sets it.
   std::string deploy_cfg_path;
   bool shared_session_home = false; // Runner receipt -> Planner schema 4
+  // Admission geometry can follow the measured base independently of the
+  // model's immutable station/recovery observation. Opt in as a paired
+  // Planner/Runner runtime setting; never enlarge the exported support box.
+  bool target_support_live_base = false;
+  EmpiricalLateralSupport empirical_lateral_support;
   bool kernel_mode = false; // No-mocap actor WAIT test; never admits world-frame planner shots.
   int level = 1;                 // 0 = hold wind-up (quasi-stand), 1 = periodic forehand
   bool legs_passive = false;     // hold leg joints at nominal (firm PD) — for a HOISTED demo
@@ -189,6 +197,7 @@ struct PpPolicyConfig {
   // yaw would rotate the target obs ~84 deg OOD mid-motion. Revert with --no-imu-yaw (only
   // sensible for a non-turning model, e.g. p4).
   bool use_imu_yaw_for_targets = true;  // see build_obs_180(use_base_yaw_for_targets)
+  PpTargetFrame target_frame = PpTargetFrame::kTraining;
   double oracle_max_age_s = 0.1;    // reject oracle samples older than this (stale bridge/sim).
   double dt = 0.02;              // 50 Hz
   double strike_period = 3.0;    // seconds between strikes (level 1)
@@ -349,6 +358,13 @@ struct PpPolicyConfig {
   // for a model actually trained with midswing_resample_prob > 0.
   bool stream_target = false;           // 110-D models only; other contracts keep the lock
   double stream_tts_floor_s = 0.30;     // freeze the target inside the last 0.3 s before strike
+  // Stream for a shared session HOME too (revisions of the swinging flight only), and let the swing clock
+  // follow the revision's strike time: for a policy trained on a streamed target and a packetizer that
+  // keeps sending the flight (adaptive_stream_period_s). HOPE_STREAM_FLOOR_S=<s> in the environment turns
+  // all three on with that floor (Gate3 has no way to pass a Runner flag).
+  bool stream_shared_home = false;
+  bool stream_time = false;
+  double stream_time_max_shift_s = 0.06;
   // DEMO-ROBUSTNESS velocity mode (--demo; --vel-box-center is a compatibility alias):
   // command the per-clip
   // TRAINED BOX-CENTER velocity (== the reference swing's strike velocity, the manifold
@@ -446,9 +462,21 @@ class PpPolicy {
         legs_passive_(cfg.legs_passive), waist_passive_(cfg.waist_passive),
         leg_clamp_rad_(cfg.leg_clamp_rad), leg_smooth_alpha_(cfg.leg_smooth_alpha),
         last_action_(Eigen::VectorXd::Zero(kNumJoints)) {
+    if (const char* stream_floor = std::getenv("HOPE_STREAM_FLOOR_S")) {
+      cfg_.stream_target = cfg_.stream_shared_home = cfg_.stream_time = true;
+      cfg_.stream_tts_floor_s = std::atof(stream_floor);
+      std::fprintf(stderr, "[pp] target stream on: revisions of the swinging flight move the target and the "
+                           "swing clock until %.3f s before the strike\n", cfg_.stream_tts_floor_s);
+    }
     if ((cfg_.loc_mode == LocMode::kKernelImuLocal) != cfg_.kernel_mode ||
         (cfg_.kernel_mode && (!cfg_.planner_mode || !cfg_.policy_native)))
       throw std::invalid_argument("kernel mode requires the dedicated IMU-local policy-native test configuration");
+    if (cfg_.target_support_live_base &&
+        (!onnx_.is_fixed_home_contract() || !cfg_.shared_session_home ||
+         !cfg_.planner_mode || cfg_.loc_mode != LocMode::kExternalBase))
+      throw std::invalid_argument("live-base target support requires a localized fixed-HOME shared-session policy");
+    if (cfg_.empirical_lateral_support.enabled && !cfg_.target_support_live_base)
+      throw std::invalid_argument("empirical lateral support requires paired live-base admission");
     // RECOVERY ENVELOPE (Layer C) mode. PP_ENVELOPE_MODE=capability (default) is
     // telemetry-only so Gate3 keeps exposing policy failures; production lets L2/L3
     // refuse/expire planner flights. Anything else is a start-up configuration error.
@@ -596,6 +624,21 @@ class PpPolicy {
         throw std::runtime_error(
             "pingpong: fixed-y homing thresholds/gain must be finite, "
             "0 < exit < enter, gain > 1, and max delta in [enter,0.35] m");
+    }
+    if (cfg_.target_frame != PpTargetFrame::kTraining) {
+      if (onnx_.obs_dim() != kObsDim110 || onnx_.uses_compact_execution_obs())
+        throw std::runtime_error("body target override requires the 110-D hitter actor");
+      if (cfg_.target_frame == PpTargetFrame::kBodyOnce && !cfg_.planner_mode)
+        throw std::runtime_error("body_once target requires planner shot commits");
+      std::fprintf(stderr,
+          "[pp WARN] policy_target_frame=%s: obs[103:106] = "
+          "R_world_base^T * (target_world - base_world); obs[106:109] = "
+          "R_world_base^T * velocity_world; %s; "
+          "explicit override of the training observation contract\n",
+          cfg_.target_frame == PpTargetFrame::kBodyOnce ? "body_once" : "body",
+          cfg_.target_frame == PpTargetFrame::kBodyOnce
+              ? "capture once at shot commit; WAIT target unchanged; actor heading obs[99:101]=[1,0] in all phases"
+              : "full current pose every tick");
     }
     if (!build_src_to_sdk(onnx_.joint_names(), isaac_to_sdk_))
       throw std::runtime_error("pingpong: ONNX joint_names do not map onto the backend layout");
@@ -766,7 +809,7 @@ class PpPolicy {
           }
           hp_vel_box_set_ = true;
         }
-        if (onnx_.hp_vel_core_boxes().size() >= 2 &&
+        if (!onnx_.is_fixed_home_contract() && onnx_.hp_vel_core_boxes().size() >= 2 &&
             onnx_.hp_vel_planner_boxes().size() >= 2) {
           for (int c = 0; c < 2; ++c) {
             hp_vel_core_box_[c] = onnx_.hp_vel_core_boxes()[c];
@@ -859,7 +902,7 @@ class PpPolicy {
               "pos/vel/base metadata; refusing an ambiguous deploy contract");
         hp_base_target_range_ = onnx_.hp_base_range();
         rally_final_station_control_ = true;
-        if (onnx_.is_v17_r10_p0_gate3() ||
+        if (onnx_.is_v17_r10_p0_gate3() || onnx_.is_fixed_home_contract() ||
             onnx_.uses_build2_fixed_home_contract()) {
           if (onnx_.has_hitter_pure_station_y_step_range())
             throw std::runtime_error(
@@ -925,8 +968,11 @@ class PpPolicy {
           onnx_.uses_build2_rapid_preempt_contract() || cfg_.fixed_station_replay ||
           cfg_.moving_station_replay || !onnx_.uses_authoritative_mocap_pose() ||
           onnx_.hp_pos_boxes().size() != 2 ||
-          onnx_.hp_pos_boxes()[0][0] != onnx_.hp_pos_boxes()[0][1] ||
-          onnx_.hp_pos_boxes()[1][0] != onnx_.hp_pos_boxes()[1][1] ||
+          (!onnx_.is_fixed_home_contract() &&
+           (onnx_.hp_pos_boxes()[0][0] != onnx_.hp_pos_boxes()[0][1] ||
+            onnx_.hp_pos_boxes()[1][0] != onnx_.hp_pos_boxes()[1][1])) ||
+          reach_offset_clip_[0][0] < std::max(onnx_.hp_pos_boxes()[0][0], onnx_.hp_pos_boxes()[1][0]) ||
+          reach_offset_clip_[0][0] > std::min(onnx_.hp_pos_boxes()[0][1], onnx_.hp_pos_boxes()[1][1]) ||
           reach_offset_clip_[0][0] != reach_offset_clip_[1][0] ||
           hp_base_target_range_[0] != 0.0 || hp_base_target_range_[1] != 0.0)
         throw std::invalid_argument("shared HOME requires calibrated ball-clock 110-D policy with a common fixed station-relative X plane");
@@ -975,7 +1021,7 @@ class PpPolicy {
           "pingpong: --station-only requires a 110-D RallyFinal runtime contract; "
           "refusing a mode that could fall through to swing engage");
     nominal_q_sdk_ = to_sdk_order(onnx_.default_q(), isaac_to_sdk_);  // nominal pose in SDK order
-    official_stand_q_sdk_ = nominal_q_sdk_;
+    official_stand_q_sdk_ = official_stand_q_sdk();
     qdes_projected_isaac_ = onnx_.default_q();
     leg_qdes_smooth_ = nominal_q_sdk_;  // seed the leg q_des EMA at nominal (no jump on first release)
     // Official robust-stand PD gains (a3_pd_stand_*, 29-DOF policy view) scattered
@@ -1226,7 +1272,7 @@ class PpPolicy {
   void SetStandLateralOffset(double radians) {
     if (!std::isfinite(radians) || radians < 0.0 || radians > .06)
       throw std::invalid_argument("stand lateral offset must be in [0, 0.06] rad");
-    official_stand_q_sdk_ = nominal_q_sdk_;
+    official_stand_q_sdk_ = official_stand_q_sdk();
     official_stand_q_sdk_[20] += radians;
     official_stand_q_sdk_[24] -= radians;
     official_stand_q_sdk_[26] -= radians;
@@ -1238,7 +1284,7 @@ class PpPolicy {
   // Runtime swing level: 0 = hold wind-up (quasi-stand), 1 = periodic forehand.
   // Any EXTERNAL level change (keyboard, safety guard) cancels a pending swing-rest
   // auto re-arm — a guard trip must never re-enter the swing on its own.
-  void set_level(int lvl) { rest_rearm_armed_.store(false); level_.store(lvl); }
+  void set_level(int lvl) { rest_rearm_armed_.store(false); natural_recovery_active_.store(false); level_.store(lvl); }
   int level() const { return level_.load(); }
 
   // Live swing-speed tuning (real-time stretch; <1.0 slower). Clamped to a sane range.
@@ -1258,6 +1304,7 @@ class PpPolicy {
   // QUEUED and applied at the next safe boundary (level 0, or the next windup start
   // of the periodic/single-swing clock) in ComputeCommand.
   void set_swing_dir(int d) {
+    if (level_.load() == 0) natural_recovery_active_.store(false);
     const int want = d >= 0 ? 1 : -1;
     if (level_.load() == 1 && swing_dir_.load() != want) {
       pending_swing_dir_.store(want);
@@ -1276,7 +1323,11 @@ class PpPolicy {
   // anchor so it re-captures at the robot's NEW spot (a stale anchor from before the
   // move would command a walk back to the old position), and restarts the arm-hold
   // sustained-quiet clock (--arm-hold-nominal) for the fresh MOTION entry.
+  // Explicit GRU policies (model19000): a genuine new policy session starts from
+  // zero hidden state; it is carried across serves/HOLD/recovery otherwise.
+  void begin_recurrent_session() { onnx_.ResetRecurrentSession(); }
   void rearm_yaw_align() {
+    committed_body_target_.Reset();
     yaw_align_pending_.store(true);
     kernel_odometry_.Reset();
     hold_station_set_ = false;
@@ -1289,6 +1340,7 @@ class PpPolicy {
     const RuntimeHandoffReset handoff =
         runtime_handoff_reset(onnx_.has_bounded_qdes_contract());
     last_action_.setZero();
+    onnx_.reset_obs_history();
     affine_handoff_feedback_.setZero();
     core_action_shadow_owned_.setZero();
     // v12 slew: the executed-target integrator restarts from default_q on every
@@ -1341,6 +1393,7 @@ class PpPolicy {
       planner_current_producer_epoch_ = 0;
       planner_frozen_producer_epoch_ = 0;
       planner_frozen_flight_id_ = 0;
+      natural_recovery_active_.store(false);
       planner_frozen_revision_id_ = 0;
       planner_schema22_cold_coverage_reported_producer_epoch_ = 0;
       planner_schema22_cold_coverage_reported_flight_id_ = 0;
@@ -1436,7 +1489,7 @@ class PpPolicy {
     const std::uint64_t origin = swing_clock_origin_.load();
     const double t = planner_swing_elapsed_s(
         tick_idx, origin, cfg_.dt, swing_speed_.load());
-    if (level_.load() == 0) {
+    if (level_.load() == 0 && !natural_recovery_active_.load()) {
       // New HitterPingPong policies use the same side-neutral WAIT sentinel as training.
       // Metadata-less/model_21800 exports retain the historical value and clamp below.
       if (onnx_.uses_late_reveal_raw_tts_contract()) {
@@ -1485,9 +1538,30 @@ class PpPolicy {
   // Driver-thread-only: let the Runner finish its mode handoff before any
   // planner command can engage a new shot. The waiting policy keeps evaluating
   // during blending, so finishing the handoff cannot expose a first-action jump.
+  void set_dock_receive_check(DockReceiveCheck* check, bool blending) {
+    if (check && dock_receive_check_ == nullptr) {
+      station_session_origin_set_ = false;
+      shared_home_receipt_ = {};
+      hold_station_set_ = false;
+    }
+    if (check && !blending && (dock_blending_ || !dock_receive_check_))
+      check->StartWindow(PpNowSteadySec());
+    dock_receive_check_ = check;
+    dock_blending_ = blending;
+  }
+  bool dock_receive_ready() const {
+    return dock_receive_check_ && !dock_blending_ &&
+        dock_receive_check_->status == DockReceiveCheck::Status::kReady &&
+        (!cfg_.shared_session_home || (shared_home_receipt_.epoch != 0 && session_home_publish_));
+  }
   void set_mode_handoff_hold(bool hold) { mode_handoff_hold_ = hold; }
   bool ComputeCommand(std::uint64_t tick_idx, const robot_io::RobotState& state,
                       robot_io::RobotCommand& cmd) {
+    // GRU hidden state advances at most once per control tick; read-only
+    // reference queries within the tick never advance it.
+    onnx_.BeginPolicyTick(tick_idx);
+    if (onnx_.is_recurrent() && !cfg_.policy_native)
+      throw std::runtime_error("GRU requires policy-native control through HOLD/recovery");
     // Kernel is an explicit no-mocap actor test. Keep the normal observation,
     // inference, action-feedback and Runner handoff paths below. Only world
     // localization/Planner release differ; never advertise synthetic mocap.
@@ -1508,10 +1582,10 @@ class PpPolicy {
       level_.store(0);
       planner_engaged_ = false;
       set_planner_status_("kernel_actor_wait_no_mocap");
-    } else if (cfg_.planner_mode && !mode_handoff_hold_) {
+    } else if (cfg_.planner_mode && !mode_handoff_hold_ && !dock_receive_check_) {
       PlannerEngageStep_(tick_idx);
     }
-    if (cfg_.planner_mode && mode_handoff_hold_) level_.store(0);
+    if ((cfg_.planner_mode && mode_handoff_hold_) || dock_receive_check_) level_.store(0);
     // Reset the swing clock to its windup on level 0->1 (release from hold) OR on a
     // forehand<->backhand switch. Either way the swing must (re)start from its WINDUP
     // (tts -> clip start, matching the current near-stand body) rather than snap into the
@@ -1528,6 +1602,7 @@ class PpPolicy {
       const int pend = pending_swing_dir_.load();
       if (pend != 0 && (level_.load() == 0 || last_tts_at_windup_)) {
         pending_swing_dir_.store(0);
+        natural_recovery_active_.store(false);
         swing_dir_.store(pend);
         std::fprintf(stderr, "[pp] queued swing dir applied -> %s\n",
                      pend > 0 ? "FOREHAND" : "BACKHAND");
@@ -1625,6 +1700,9 @@ class PpPolicy {
           set_planner_status_("native_completion_ledger");
         }
         level_.store(0);
+        // Natural recovery: the old ball's frozen target and its clock stay visible (down to the
+        // clip's last frame) until the next ball arrives, as in training.
+        natural_recovery_active_.store(cfg_.planner_mode && onnx_.continue_recovery_reference());
         // Completion occurs after the edge cache was sampled above. Keep the cache consistent
         // immediately so a same-side next flight cannot masquerade as a 1->1 continuation.
         planner_sync_completion_cache(swing_level_prev_);
@@ -1691,7 +1769,7 @@ class PpPolicy {
     // (the Gate 2.5 P2 3-5 s bare-hold tip). Training now zeroes the reference joint
     // velocities on held envs (commands.py joint_vel); mirror it in every policy-hold
     // state (level 0 = scripted hold AND the planner post-swing recovery hold).
-    if (level_.load() == 0) {
+    if (level_.load() == 0 && !natural_recovery_active_.load()) {
       refs.joint_vel.setZero();
       // ...and the hold JOINT reference is the READY STAND, not the windup crouch
       // (2026-07-05 lockstep with training commands.joint_pos): frame 0 is an
@@ -1828,7 +1906,9 @@ class PpPolicy {
     // --- localization-dependent world pose (3 modes; obs LAYOUT unchanged) ---
     oracle_fresh_ = false;
     oracle_age_s_ = -1.0;
+    base_pose_held_ = false;
     std::uint64_t localization_seq = 0;
+    bool dock_pose_seen = false;
     std::uint64_t localized_calibration_id = 0, localized_world_id = 0;
     switch (cfg_.loc_mode) {
       case LocMode::kKernelImuLocal: {
@@ -1878,11 +1958,17 @@ class PpPolicy {
       }
       case LocMode::kExternalBase: {  // ===== HARDWARE planner: calibrated mocap base POSE =====
         PpBaseSample s;
+        const Vec4 imu_base_quat_w = st.base_quat_w;  // pelvis IMU attitude (set above), before the mocap pose replaces it
         if (base_in_ &&
-            base_in_->Latest(
-                s, cfg_.external_base_max_age_s,
+            base_in_->LatestForPolicy(
+                s, mocap_rescue_deadline_s(),
                 /*require_authoritative=*/mocap_authoritative)) {
           st.base_pos_w = s.pos;
+          if (dock_receive_check_) {
+            if (dock_blending_) dock_receive_check_->ResetWindow();
+            dock_receive_check_->Observe(&s);
+            dock_pose_seen = true;
+          }
           localized_calibration_id = s.calibration_id;
           localized_world_id = s.world_frame_id;
           if (s.authoritative) {
@@ -1892,13 +1978,16 @@ class PpPolicy {
             const double propagation_s =
                 std::clamp(s.age_s, 0.0,
                            cfg_.external_base_gyro_propagation_max_s);
-            st.base_quat_w = quat_integrate_body_rate(
-                s.quat, st.base_ang_vel_b, propagation_s);
+            const auto applied = base_pose_hold_.Apply(s, quat_integrate_body_rate(
+                s.quat, st.base_ang_vel_b, propagation_s));
+            st.base_pos_w = applied.pos;
+            st.base_quat_w = applied.quat;
           }
           if (mocap_authoritative)
             st.torso_quat_w = st.base_quat_w;  // torso IMU is non-load-bearing in 110-D
           st.torso_pos_w = torso_pos_from_base(st.base_pos_w, st.base_quat_w, st.q);
-          base_fresh_ = true;
+          base_pose_held_ = s.held_for_policy;
+          base_fresh_ = !base_pose_held_;
           have_last_external_base_ = true;
           last_external_base_pos_w_ = s.pos;
           last_external_base_quat_w_ = st.base_quat_w;
@@ -1927,6 +2016,25 @@ class PpPolicy {
           }
           st.torso_pos_w = torso_pos_from_base(st.base_pos_w, st.base_quat_w, st.q);
         }
+        // HOPE_BASE_TILT_FROM_IMU=1 (default off): roll / pitch of the policy's base attitude from the pelvis
+        // IMU, heading from the mocap pose (fresh or held). The mocap's vertical depends on its ground-plane
+        // calibration (measured 2026-11-30 .. 12-12: -1.6 .. +1.2 deg against the accelerometer, session by
+        // session) and freezes when the pose is held; the IMU's does neither. Position stays the mocap's.
+        if (base_tilt_from_imu_ && mocap_authoritative && imu_base_quat_w.norm() > 0.5) {
+          const Vec4 imu_unit = imu_base_quat_w.normalized();
+          const Vec4 imu_tilt = quat_mul(quat_inv(yaw_quat(imu_unit)), imu_unit);
+          const Vec3 mocap_gravity_b = projected_gravity_body(st.base_quat_w);
+          st.base_quat_w = quat_mul(yaw_quat(st.base_quat_w), imu_tilt);
+          st.torso_quat_w = st.base_quat_w;
+          st.torso_pos_w = torso_pos_from_base(st.base_pos_w, st.base_quat_w, st.q);
+          if (!base_tilt_from_imu_logged_) {
+            base_tilt_from_imu_logged_ = true;
+            const double c = std::clamp(mocap_gravity_b.dot(projected_gravity_body(st.base_quat_w)), -1.0, 1.0);
+            std::fprintf(stderr,
+                "[pp] base roll / pitch from the pelvis IMU (HOPE_BASE_TILT_FROM_IMU); heading and position "
+                "from mocap. Mocap vertical differs by %.2f deg on this tick.\n", std::acos(c) * 180.0 / M_PI);
+          }
+        }
         break;
       }
       case LocMode::kFabricated:  // ===== A: legacy fabricated nominal pose =====
@@ -1939,18 +2047,25 @@ class PpPolicy {
         break;
       }
     }
+    if (dock_receive_check_ && !dock_pose_seen) dock_receive_check_->Observe(nullptr);
+    const bool dock_home_allowed = !dock_receive_check_ ||
+        (!dock_blending_ && dock_receive_check_->status == DockReceiveCheck::Status::kReady);
     const bool localized_base =
         (cfg_.loc_mode == LocMode::kOracle && oracle_fresh_) ||
         (cfg_.loc_mode == LocMode::kExternalBase && base_fresh_) || cfg_.kernel_mode;
-    UpdateBaseMotion_(tick_idx, st.base_pos_w, localized_base, localization_seq);
+    // A held pose is an actor input only: do not differentiate it into a fake
+    // zero velocity, reset the filter, or advance the last-real-sample history.
+    if (!base_pose_held_)
+      UpdateBaseMotion_(tick_idx, st.base_pos_w, localized_base, localization_seq);
     validate_hitter_pingpong_continuous_v4_mocap_observation(
-        onnx_.uses_hitter_pure_headslots_vxy_obs() && !cfg_.kernel_mode, base_fresh_,
+        onnx_.uses_hitter_pure_headslots_vxy_obs() && !cfg_.kernel_mode,
+        base_fresh_ || base_pose_held_,
         base_velocity_xy_valid_,
         {base_velocity_xy_est_[0], base_velocity_xy_est_[1]});
     st.base_velocity_xy_w = base_velocity_xy_valid_ ? base_velocity_xy_est_ : Vec2::Zero();
     if (onnx_.uses_position_mocap_obs()) {
       const double max_age = onnx_.base_localization_max_age_s();
-      st.localization_age = (localized_base && oracle_age_s_ >= 0.0 && max_age > 0.0)
+      st.localization_age = ((localized_base || base_pose_held_) && oracle_age_s_ >= 0.0 && max_age > 0.0)
           ? std::clamp(oracle_age_s_ / max_age, 0.0, 1.0)
           : 1.0;
     }
@@ -1958,15 +2073,23 @@ class PpPolicy {
          onnx_.uses_home_preempt_rally_contract() ||
          onnx_.uses_native_tail_home_rally_contract() ||
          onnx_.uses_build2_rapid_preempt_contract()) &&
-        localized_base && !station_session_origin_set_) {
+        dock_home_allowed && localized_base && !station_session_origin_set_) {
       station_session_origin_w_ = Vec2(st.base_pos_w[0], st.base_pos_w[1]);
       station_session_origin_set_ = true;
+      if (onnx_.is_fixed_home_contract()) {
+        hold_station_w_ = station_session_origin_w_;
+        hold_station_set_ = true;
+      }
       if (cfg_.shared_session_home) {
         const auto wall_us = static_cast<std::uint64_t>(PpNowWallSec() * 1e6);
         shared_home_epoch_counter_ = std::max(shared_home_epoch_counter_ + 1, wall_us);
         shared_home_receipt_ = {shared_home_epoch_counter_, st.base_pos_w[0],
             st.base_pos_w[1], reach_offset_clip_[0][0],
             localized_calibration_id, localized_world_id, true};
+        // Schema-5 capability describes per-flight racket-plane references,
+        // not permission to move the station. Fixed-HOME policies keep their
+        // immutable station and target-support checks below while accepting
+        // a world-space strike plane selected from the current measured X.
       }
 
       std::fprintf(stderr,
@@ -1976,7 +2099,7 @@ class PpPolicy {
           hp_base_target_range_[0], hp_base_target_range_[1],
           hp_base_target_range_[2], hp_base_target_range_[3]);
     }
-    if (cfg_.shared_session_home && base_fresh_ && session_home_publish_ &&
+    if (dock_home_allowed && cfg_.shared_session_home && base_fresh_ && session_home_publish_ &&
         shared_home_receipt_.epoch != 0 &&
         localized_calibration_id == shared_home_receipt_.calibration_id &&
         localized_world_id == shared_home_receipt_.world_id) {
@@ -2065,7 +2188,7 @@ class PpPolicy {
                        st.base_quat_w[3] * st.base_quat_w[3]));
       const bool near_heading =
           std::fabs(hold_yaw) < cfg_.static_handoff_yaw_max_deg * M_PI / 180.0;
-      const bool post_recovery = planner_have_hold_ && near_station && near_heading &&
+      const bool post_recovery = !natural_recovery_active_.load() && planner_have_hold_ && near_station && near_heading &&
           base_settled &&
           ((t_since > cfg_.hold_recover_s && upright_still) ||
            t_since > cfg_.hold_recover_s + 3.0);
@@ -2123,6 +2246,7 @@ class PpPolicy {
           const RuntimeHandoffReset handoff =
               runtime_handoff_reset(onnx_.has_bounded_qdes_contract());
           last_action_.setZero();
+          onnx_.reset_obs_history();
           core_action_shadow_owned_.setZero();
           // v12 slew: the STATIC stand holds nominal (= default_q); the policy resumes
           // from q_hat_prev = default_q exactly like a training reset.
@@ -2161,7 +2285,8 @@ class PpPolicy {
     // during the hold — the wbc_runner rest-hold semantics). Untouched when not planner_mode.
     if (cfg_.planner_mode) {
       if (hitter_optional_reach_active_flight(
-              planner_engaged_, level_.load())) {
+              planner_engaged_, level_.load()) ||
+          natural_recovery_active_.load()) {   // retain the visible old-ball recovery target
         // Active swing -> frozen world target. A safety/guard transition to
         // level 0 invalidates the active-flight view immediately even if the
         // lifecycle cleanup runs on the following control tick.
@@ -2280,7 +2405,12 @@ class PpPolicy {
       const bool base_tracks_translation =
           (cfg_.loc_mode == LocMode::kOracle && oracle_fresh_) ||
           (cfg_.loc_mode == LocMode::kExternalBase && base_fresh_) || cfg_.kernel_mode;
-      if (!base_tracks_translation) {
+      if (onnx_.is_fixed_home_contract() && station_session_origin_set_) {
+        // Immutable HOME survives new balls, recovery and transient mocap loss.
+        tg.base_target_xy = station_session_origin_w_;
+        hold_station_w_ = station_session_origin_w_;
+        hold_station_set_ = true;
+      } else if (!base_tracks_translation) {
         if (onnx_.is_hitter_pingpong_recovery_tts_recipe()) {
           tg.base_target_xy = Vec2(
               planner_stale_station_coordinate(
@@ -2342,6 +2472,12 @@ class PpPolicy {
         tg.base_target_xy = hold_station_w_;
       }
     }
+
+    // While verifying the new stance, let its normal HOLD correct a small
+    // measured offset toward D. Only the accepted actual pose may become HOME.
+    if (dock_receive_check_ && !dock_home_allowed && dock_receive_check_->have_error &&
+        !dock_receive_check_->gross_error() && level_.load() == 0)
+      tg.base_target_xy = Vec2(dock_receive_check_->target_x, dock_receive_check_->target_y);
 
     // The fixed-y homing A/B keeps the true station at the immutable MOTION
     // origin. The actor-facing base and ready-racket y channels are shifted
@@ -2413,7 +2549,7 @@ class PpPolicy {
           "Schema27 actor received reach permissions incompatible with its "
           "enabled/disabled artifact contract");
     }
-    const Eigen::VectorXd obs = onnx_.uses_compact_execution_obs()
+    Eigen::VectorXd obs = onnx_.uses_compact_execution_obs()
         ? BuildCompactObservation_(st, tg, tick_idx)
         : (onnx_.obs_dim() == kObsDim118)
         ? build_obs_118(st, tg, last_action_, onnx_.default_q())
@@ -2441,6 +2577,29 @@ class PpPolicy {
         : (onnx_.obs_dim() == kObsDim177)
         ? build_obs_177(refs, st, tg, last_action_, onnx_.default_q(), cfg_.use_imu_yaw_for_targets)
         : build_obs_180(refs, st, tg, last_action_, onnx_.default_q(), cfg_.use_imu_yaw_for_targets);
+    if (cfg_.target_frame == PpTargetFrame::kBodyOnce) {
+      const bool captured = committed_body_target_.Apply(
+          obs, st, tg,
+          hitter_optional_reach_active_flight(planner_engaged_, level_.load()),
+          planner_shot_seq_);
+      apply_forward_heading_110(obs);
+      if (captured) {
+        std::fprintf(stderr,
+            "[pp target-latch] tick=%llu shot=%llu command=%llu "
+            "base_w=[%.9f,%.9f,%.9f] quat_wxyz=[%.9f,%.9f,%.9f,%.9f] "
+            "pos_w=[%.9f,%.9f,%.9f] vel_w=[%.9f,%.9f,%.9f] "
+            "pos_b=[%.9f,%.9f,%.9f] vel_b=[%.9f,%.9f,%.9f] actor_heading=[1,0]\n",
+            static_cast<unsigned long long>(tick_idx),
+            static_cast<unsigned long long>(planner_shot_seq_),
+            static_cast<unsigned long long>(planner_frozen_command_seq_),
+            st.base_pos_w[0], st.base_pos_w[1], st.base_pos_w[2],
+            st.base_quat_w[0], st.base_quat_w[1], st.base_quat_w[2], st.base_quat_w[3],
+            tg.pos_w[0], tg.pos_w[1], tg.pos_w[2], tg.vel_w[0], tg.vel_w[1], tg.vel_w[2],
+            obs[103], obs[104], obs[105], obs[106], obs[107], obs[108]);
+      }
+    } else {
+      apply_target_frame(obs, st, tg, cfg_.target_frame);
+    }
     if (!PpAllFinite(obs)) {
       throw std::runtime_error("ping-pong observation contains NaN/Inf");
     }
@@ -2751,6 +2910,11 @@ class PpPolicy {
   bool authoritative_mocap_required() const {
     return onnx_.uses_authoritative_mocap_pose() && !cfg_.kernel_mode;
   }
+  double mocap_rescue_deadline_s() const {
+    // The runtime held-pose rescue window is independent of the exported
+    // real-observation age bound. Held inputs never authorize a new flight.
+    return kBasePoseRescueAfterS;
+  }
   bool authoritative_mocap_fresh() const {
     return !authoritative_mocap_required() || base_fresh_;
   }
@@ -2768,7 +2932,7 @@ class PpPolicy {
         cfg_.loc_mode == LocMode::kExternalBase) {
       PpBaseSample sample;
       base_fresh_ = base_in_ &&
-          base_in_->Latest(sample, cfg_.external_base_max_age_s, true);
+          base_in_->Latest(sample, std::min(cfg_.external_base_max_age_s, kBasePoseHoldAfterS), true);
       if (base_fresh_) {
         last_proj_grav_ = projected_gravity_body(sample.quat);
       } else if (state.imu_quat_wxyz.size() == 4 &&
@@ -4152,6 +4316,10 @@ class PpPolicy {
     // This tick replaces the frozen actor tuple. First emit the authoritative
     // completion edge for the old (epoch, flight); failing that ledger check
     // leaves the old native tail and every policy state variable untouched.
+    if (NewFlightNeedsRealBase_()) {
+      set_planner_status_("mocap_pose_held");
+      return false;  // no new-flight commit from synthetic observation reuse
+    }
     if (!CompleteSchema22FrozenFlight_(
             PlannerFlightCompletionKind::kRapidPreempt)) {
       RecordPlannerLifecycle_(
@@ -4349,6 +4517,11 @@ class PpPolicy {
       envelope_block_reason_ = envelope_gate.reason;
       set_planner_status_(envelope_gate.reason);
       return;
+    }
+
+    if (NewFlightNeedsRealBase_()) {
+      set_planner_status_("mocap_pose_held");
+      return;  // active same-flight streaming above remains unchanged
     }
 
     // The learned clip already contains its recovery.  The additional legacy
@@ -4903,40 +5076,46 @@ class PpPolicy {
     if (onnx_.uses_build2_rapid_preempt_contract()) {
       station = ProjectSchema22StationToHome_(requested_station);
     }
-    if (onnx_.is_v17_r10_p0_gate3()) {
+    if (onnx_.is_v17_r10_p0_gate3() || onnx_.is_fixed_home_contract()) {
       if (!station_session_origin_set_) {
         ClearPendingStation_(tick_idx, "origin_unset");
         set_planner_status_("origin_unset");
         return;
       }
-      const Vec2 relative_target =
-          Vec2(pos_w[0], pos_w[1]) - station_session_origin_w_;
+      const Vec2 support_reference = cfg_.target_support_live_base
+          ? Vec2(base_pos[0], base_pos[1]) : station_session_origin_w_;
+      const Vec2 relative_target = Vec2(pos_w[0], pos_w[1]) - support_reference;
       constexpr double kFixedTargetToleranceM = 0.030;
-      const bool x_supported =
-          std::fabs(relative_target[0] - reach_offset_clip_[eng_clip][0]) <=
-          kFixedTargetToleranceM;
+      const auto& pos_box = onnx_.hp_pos_support_boxes()[eng_clip];
+      const bool x_supported = onnx_.is_fixed_home_contract()
+          ? (relative_target[0] >= pos_box[0] && relative_target[0] <= pos_box[1])
+          : std::fabs(relative_target[0] - reach_offset_clip_[eng_clip][0]) <= kFixedTargetToleranceM;
+      const double y_margin = onnx_.is_fixed_home_contract() ? 0. : kFixedTargetToleranceM;
+      const Vec2 y_band = onnx_.has_qualified_position_support()
+          ? Vec2(pos_box[2], pos_box[3]) : hp_y_band_[eng_clip];
+      const auto effective_y = EffectiveLateralSupport(cfg_.empirical_lateral_support, eng_clip, {y_band[0], y_band[1]});
       const bool y_supported =
-          relative_target[1] >=
-              hp_y_band_[eng_clip][0] - kFixedTargetToleranceM &&
-          relative_target[1] <=
-              hp_y_band_[eng_clip][1] + kFixedTargetToleranceM;
+          relative_target[1] >= effective_y[0] - y_margin &&
+          relative_target[1] <= effective_y[1] + y_margin;
       if (!x_supported || !y_supported) {
         if ((gate_warn_tick_++ % 25) == 0) {
           std::fprintf(
               stderr,
-              "[pp gate] V17-r10 target outside immutable-station %s "
+              "[pp gate] target outside %s %s "
               "support: relative=(%+.3f,%+.3f), expected x=%+.3f y=[%+.3f,%+.3f]\n",
+              cfg_.target_support_live_base ? "live-base" : "immutable-station",
               sign > 0 ? "FH" : "BH", relative_target[0],
               relative_target[1], reach_offset_clip_[eng_clip][0],
-              hp_y_band_[eng_clip][0], hp_y_band_[eng_clip][1]);
+              effective_y[0], effective_y[1]);
         }
-        ClearPendingStation_(tick_idx, "fixed_station_target_unsupported");
-        set_planner_status_("fixed_station_target_unsupported");
+        const char* reason = cfg_.target_support_live_base
+            ? "live_base_target_unsupported" : "fixed_station_target_unsupported";
+        ClearPendingStation_(tick_idx, reason);
+        set_planner_status_(reason);
         return;
       }
-      // R10 never solves or updates a station from the ball.  The ball only
-      // selects a supported racket target around the immutable MOTION-entry
-      // anchor; XY error in the actor observation is the robot's real drift.
+      // Admission reference does not redefine the station or erase measured
+      // drift from the actor's observation.
       station = station_session_origin_w_;
     }
     if (cfg_.fixed_station_replay) {
@@ -5558,9 +5737,17 @@ class PpPolicy {
   void StreamTargetStep_(std::uint64_t tick_idx) {
     // Shared-reference Planner sends one immutable target per ball. A newer
     // flight or UI mode must never move the in-progress swing's target.
-    if (cfg_.shared_session_home || !racket_in_) return;
+    if ((cfg_.shared_session_home && !cfg_.stream_shared_home) ||
+        cfg_.target_frame == PpTargetFrame::kBodyOnce || !racket_in_) return;
     const auto snap = racket_in_->Latest();
     if (cfg_.shared_session_home && !SharedHomeCommandMatches_(snap.cmd)) return;
+    if (cfg_.shared_session_home &&
+        (snap.producer_epoch != planner_frozen_producer_epoch_ ||
+         snap.cmd.flight_id != planner_frozen_flight_id_ ||
+         snap.cmd.revision_id <= planner_frozen_revision_id_ ||
+         snap.cmd.command_seq == planner_stream_command_seq_ ||
+         snap.cmd.swing_sign * planner_frozen_sign_ < 0.0))
+      return;  // only new revisions of the ball being swung at, on the side it was committed to
     planner_current_msg_seq_ = snap.seq;
     planner_current_producer_epoch_ = snap.producer_epoch;
     if (!snap.has_valid || snap.invalid_after) return;
@@ -5588,7 +5775,16 @@ class PpPolicy {
     const int c = clip_id_from_swing_sign(planner_frozen_sign_);
     const Vec2 tgt_xy(pos_w[0], pos_w[1]);
     const Vec2 base_xy(last_base_pos_[0], last_base_pos_[1]);
-    if ((tgt_xy - reach_offset_clip_[1 - c] - base_xy).norm() <
+    // As at engage: a Planner flat that carries an explicit side decides it, the nearest station does not. The
+    // Planner's split (hitter_pure_swing_side_split_y) is not the nearest-station boundary (the midpoint of the two
+    // band centres), so for the balls between the two this check refused every revision of the stream and the
+    // swing kept its first target. Only for a revision on the side the swing is locked to: a re-sided one still
+    // goes through the nearest-station check.
+    const bool planner_side = cfg_.stream_shared_home && rally_final_station_control_ &&
+                              std::fabs(snap.cmd.swing_sign) > 0.5 &&
+                              snap.cmd.swing_sign * planner_frozen_sign_ > 0.0;
+    if (!planner_side &&
+        (tgt_xy - reach_offset_clip_[1 - c] - base_xy).norm() <
         (tgt_xy - reach_offset_clip_[c] - base_xy).norm())
       return;  // nearest-station now prefers the OTHER side: keep the locked target
     if (pos_w[2] < hp_z_band_[c][0] - cfg_.gate_z_margin ||
@@ -5598,9 +5794,41 @@ class PpPolicy {
     // Same trained-vel-box membership as engage: a mid-swing refinement must not drag the
     // velocity command out of the trained envelope (keep the engage-gated value instead).
     if (!cfg_.vel_cmd_box_center && hp_vel_box_set_ && !vel_in_hp_box_(c, vel_w)) return;
+    const Vec3 stream_shift_w = pos_w - planner_frozen_pos_w_;
     planner_frozen_pos_w_ = pos_w;
     if (!cfg_.vel_cmd_box_center) planner_frozen_vel_w_ = vel_w;  // box-center mode: vel stays pinned
+    planner_stream_command_seq_ = snap.cmd.command_seq;
+    double clock_shift = 0.0;
+    if (cfg_.stream_time && std::isfinite(snap.control_time_to_strike_s) &&
+        snap.control_time_to_strike_s > 0.0) {
+      // WHEN follows the revision: both clocks move by the same amount, bounded per revision.
+      const double now_tts = (onnx_.uses_late_reveal_raw_tts_contract()
+                                  ? planner_actor_tts0_ : planner_tts0_) - t;
+      clock_shift = std::clamp(snap.control_time_to_strike_s - now_tts,
+                               -cfg_.stream_time_max_shift_s, cfg_.stream_time_max_shift_s);
+      planner_tts0_ += clock_shift;
+      planner_actor_tts0_ += clock_shift;
+      planner_frozen_strike_time_ = snap.cmd.strike_time;
+      planner_consumed_strike_time_ = snap.cmd.strike_time;
+    }
+    ++planner_stream_revisions_;
+    if (planner_stream_debug_ > 0) {
+      --planner_stream_debug_;
+      std::fprintf(stderr, "[pp stream] seq=%llu rev=%llu tts=%.3f shift=(%+.3f %+.3f %+.3f) m clock %+.1f ms\n",
+                   static_cast<unsigned long long>(snap.cmd.command_seq),
+                   static_cast<unsigned long long>(snap.cmd.revision_id), planner_tts0_ - t,
+                   stream_shift_w[0], stream_shift_w[1], stream_shift_w[2], 1000.0 * clock_shift);
+    }
   }
+  std::uint64_t planner_stream_command_seq_ = 0;
+  std::uint64_t planner_stream_revisions_ = 0;
+  // On for any value but empty or one starting with '0' (HOPE_BASE_TILT_FROM_IMU=0 is off).
+  bool base_tilt_from_imu_ = [] {
+    const char* v = std::getenv("HOPE_BASE_TILT_FROM_IMU");
+    return v != nullptr && v[0] != '\0' && v[0] != '0';
+  }();
+  bool base_tilt_from_imu_logged_ = false;
+  int planner_stream_debug_ = std::getenv("HOPE_STREAM_DEBUG") ? 60 : 0;
 
   // Station inversion for a racket target (110-D hitter_pure). Legacy semantics: station =
   // target − per-clip (plane_x, band_CENTER_y) — every serve re-centers the ball in the band,
@@ -5631,6 +5859,7 @@ class PpPolicy {
   }
 
   Vec2 station_from_target_(const Vec2& tgt_xy, int clip) const {
+    if (onnx_.is_fixed_home_contract()) return station_session_origin_w_;
     return station_from_target_with_anchor_(
         tgt_xy, clip, hold_station_w_, hold_station_set_);
   }
@@ -5825,9 +6054,21 @@ class PpPolicy {
                    : obs110_vxy ? (int)(sizeof(blks110_vxy) / sizeof(Blk))
                    : (obs.size() == kObsDim110) ? (int)(sizeof(blks110) / sizeof(Blk))
                                                 : (int)(sizeof(blks180) / sizeof(Blk));
-    for (int i = 0; i < nblk; ++i)
-      std::fprintf(stderr, "   %-24s [%3d:%3d] %s\n", blks[i].n, blks[i].lo, blks[i].lo + blks[i].len,
+    for (int i = 0; i < nblk; ++i) {
+      const char* name = (obs.size() == kObsDim110 && blks[i].lo == 99 &&
+                         cfg_.target_frame == PpTargetFrame::kBodyOnce)
+          ? "base_forward_xy(fixed)"
+          : (obs.size() == kObsDim110 && blks[i].lo == 103 &&
+                         cfg_.target_frame != PpTargetFrame::kTraining)
+          ? (cfg_.target_frame == PpTargetFrame::kBodyOnce
+                 ? "racket_target(commit/WAIT)" : "racket_target_rel_base(body)")
+          : (obs.size() == kObsDim110 && blks[i].lo == 106 &&
+             cfg_.target_frame != PpTargetFrame::kTraining)
+          ? (cfg_.target_frame == PpTargetFrame::kBodyOnce
+                 ? "racket_vel(commit/WAIT)" : "racket_target_vel(body)") : blks[i].n;
+      std::fprintf(stderr, "   %-24s [%3d:%3d] %s\n", name, blks[i].lo, blks[i].lo + blks[i].len,
                    S(obs.segment(blks[i].lo, blks[i].len)).c_str());
+    }
     std::fprintf(stderr, " ACTION(raw,Isaac)[31]: %s\n", S(action).c_str());
     if (onnx_.has_bounded_qdes_contract()) {
       std::fprintf(stderr, " Q_DES(nominal,Isaac) : %s\n", S(qdes_nominal_isaac_).c_str());
@@ -6074,12 +6315,23 @@ class PpPolicy {
   // --- LIVE PLANNER inputs + engage state (Path B; driver-thread only unless noted) ---
   std::shared_ptr<PpRacketTargetInput> racket_in_;  // written by AimRT subscriber thread
   std::shared_ptr<PpBasePoseInput> base_in_;        // written by AimRT subscriber thread
+  bool NewFlightNeedsRealBase_() const {
+    if (cfg_.loc_mode != LocMode::kExternalBase) return false;
+    PpBaseSample sample;
+    return !base_in_ || !base_in_->LatestForPolicy(sample, mocap_rescue_deadline_s(),
+               onnx_.uses_authoritative_mocap_pose()) || sample.held_for_policy;
+  }
   bool base_fresh_ = false;             // a fresh external-base sample was used this tick
+  bool base_pose_held_ = false;         // inference-only reuse; never fresh sensor evidence
+  PpBasePoseHold base_pose_hold_;
   bool have_last_external_base_ = false;
   Vec3 last_external_base_pos_w_ = Vec3(0.0, 0.0, 0.95);
   Vec4 last_external_base_quat_w_ = Vec4(1.0, 0.0, 0.0, 0.0);
   std::uint64_t base_warn_tick_ = 0;    // repeat the stale-mocap warning every ~2 s
   std::uint64_t gate_warn_tick_ = 0;    // throttle the target-gate rejection detail print
+  // Fixed-HOME natural recovery (old_ball_tail_until_arrival_v1): level 0 after the follow-through,
+  // but the finished ball's target and clock stay in the observation until the next engage.
+  std::atomic<bool> natural_recovery_active_{false};
   bool planner_engaged_ = false;        // a planner swing is active (frozen target in flight)
   bool planner_pending_station_active_ = false;  // Final: level-0 move/settle before clock release
   Vec2 planner_pending_station_w_ = Vec2::Zero();
@@ -6120,6 +6372,7 @@ class PpPolicy {
   std::string planner_lifecycle_reason_ = "init";
   std::uint64_t planner_lifecycle_seq_ = 0;
   std::uint64_t planner_shot_seq_ = 0;
+  PpCommittedBodyTarget committed_body_target_;
   std::uint64_t planner_current_msg_seq_ = 0;
   std::uint64_t planner_schema22_producer_epoch_ = 0;
   std::uint64_t planner_current_producer_epoch_ = 0;
@@ -6178,6 +6431,8 @@ class PpPolicy {
   std::atomic<bool> planner_entry_pending_{true};
   bool planner_static_active_ = false;
   bool serve_static_handoff_pending_ = false;
+  DockReceiveCheck* dock_receive_check_ = nullptr;  // command thread only
+  bool dock_blending_ = false;
   bool mode_handoff_hold_ = false;
   std::uint64_t planner_static_start_tick_ = 0;
   // static-handoff base-settle dwell (driver thread only; see BASE-SETTLE guard)

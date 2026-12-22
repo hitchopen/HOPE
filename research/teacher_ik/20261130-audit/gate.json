@@ -1,0 +1,858 @@
+{
+  "real_off": {
+    "policy": "f81243fecfb7a3c7356a89dce2e8df53b4bfa7b52e1a984c7d2d1cb2c76e4d8f",
+    "status": "failed",
+    "scope": "simulator_truth",
+    "files": {
+      "run.json": "b0d55411bb0253652e847029707894f6d5068d4e407ee05c72446ad1ecaa9540",
+      "pp_runner_trace.csv": "e7dc95b396ccc632a11887ccb1b11f39fa4668fce850c53515af8866aadc7755",
+      "pp_mujoco_plant.csv": "309e51507d50a515e29d7ff5858822598eeb81d4d733a989bee9b74992357418"
+    },
+    "motions": {
+      "stroke": {
+        "seconds": 83.783279188,
+        "ticks": 4233,
+        "joints": {
+          "waist_yaw_joint": {
+            "reversals_hz": 6.862944558540929,
+            "step_peak": 0.2949950810453348,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_roll_joint": {
+            "reversals_hz": 3.950668954568778,
+            "step_peak": 0.1996399213820976,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_pitch_joint": {
+            "reversals_hz": 3.7716356182590145,
+            "step_peak": 0.18573053118931784,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_yaw_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_pitch_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_pitch_joint": {
+            "reversals_hz": 3.6880867279811254,
+            "step_peak": 0.1230781115591526,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_roll_joint": {
+            "reversals_hz": 5.454548979570791,
+            "step_peak": 0.06728710234165192,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_yaw_joint": {
+            "reversals_hz": 4.60712452103791,
+            "step_peak": 0.042427468936277773,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_elbow_joint": {
+            "reversals_hz": 3.9387333988147937,
+            "step_peak": 0.09121656554671531,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_roll_joint": {
+            "reversals_hz": 4.225186736910415,
+            "step_peak": 0.06246752832653926,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_pitch_joint": {
+            "reversals_hz": 2.6855000446464503,
+            "step_peak": 0.02780372611634513,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_yaw_joint": {
+            "reversals_hz": 2.6377578216305135,
+            "step_peak": 0.026845873476026044,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_pitch_joint": {
+            "reversals_hz": 2.5303378198446556,
+            "step_peak": 0.3060493469238281,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_roll_joint": {
+            "reversals_hz": 3.520988947425346,
+            "step_peak": 0.3570575416088104,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_yaw_joint": {
+            "reversals_hz": 4.1774445138944785,
+            "step_peak": 0.2881727261853837,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_elbow_joint": {
+            "reversals_hz": 2.5422733755986395,
+            "step_peak": 0.24606060158748494,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_roll_joint": {
+            "reversals_hz": 2.7809844906783243,
+            "step_peak": 0.15295186272213435,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_pitch_joint": {
+            "reversals_hz": 1.1816200196444382,
+            "step_peak": 0.11267914924727046,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_yaw_joint": {
+            "reversals_hz": 1.1577489081364698,
+            "step_peak": 0.20387528758158588,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_pitch_joint": {
+            "reversals_hz": 3.7597000625050305,
+            "step_peak": 0.250061723170802,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_roll_joint": {
+            "reversals_hz": 4.965191193657437,
+            "step_peak": 0.1393623580125718,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_yaw_joint": {
+            "reversals_hz": 6.624233443461244,
+            "step_peak": 0.09068886004388332,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_knee_joint": {
+            "reversals_hz": 4.953255637903453,
+            "step_peak": 0.1352800339670187,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_pitch_joint": {
+            "reversals_hz": 3.186793386313788,
+            "step_peak": 0.17323694931860512,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_roll_joint": {
+            "reversals_hz": 3.9267978430608097,
+            "step_peak": 0.062098368550649236,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_pitch_joint": {
+            "reversals_hz": 4.642931188299863,
+            "step_peak": 0.24653957446571442,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_roll_joint": {
+            "reversals_hz": 5.573904537110632,
+            "step_peak": 0.2286094773347805,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_yaw_joint": {
+            "reversals_hz": 7.3164956771923295,
+            "step_peak": 0.10906589578371494,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_knee_joint": {
+            "reversals_hz": 4.965191193657437,
+            "step_peak": 0.08628194620218199,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_pitch_joint": {
+            "reversals_hz": 3.5567956146872985,
+            "step_peak": 0.16273701465963186,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_roll_joint": {
+            "reversals_hz": 2.9122756039721507,
+            "step_peak": 0.0775311977125038,
+            "clamped": 0,
+            "hard_excess": 0.0
+          }
+        },
+        "hard_ticks": 0,
+        "hard_excess": 0.0,
+        "slew_ticks": 0,
+        "slew_clip": 0.0,
+        "effort_peak": 1.274084334,
+        "effort_joint": "right_wrist_yaw_joint",
+        "effort_at_limit": 0.0013691291148282636
+      },
+      "hold": {
+        "seconds": 198.720226242,
+        "ticks": 9974,
+        "joints": {
+          "waist_yaw_joint": {
+            "reversals_hz": 1.4543059127159907,
+            "step_peak": 0.08609498928502095,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_roll_joint": {
+            "reversals_hz": 2.7526136133413392,
+            "step_peak": 0.10162518797230483,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_pitch_joint": {
+            "reversals_hz": 2.1084919634186856,
+            "step_peak": 0.07921992802202324,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_yaw_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_pitch_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_pitch_joint": {
+            "reversals_hz": 0.8454096655234826,
+            "step_peak": 0.052658021450042725,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_roll_joint": {
+            "reversals_hz": 1.4794669146660946,
+            "step_peak": 0.03152923285961151,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_yaw_joint": {
+            "reversals_hz": 0.6793470526527985,
+            "step_peak": 0.01675422812797664,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_elbow_joint": {
+            "reversals_hz": 0.9057960702037313,
+            "step_peak": 0.037248516641491425,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_roll_joint": {
+            "reversals_hz": 1.1372772881446849,
+            "step_peak": 0.015217614402153412,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_pitch_joint": {
+            "reversals_hz": 0.6239928483625705,
+            "step_peak": 0.008056211793806056,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_yaw_joint": {
+            "reversals_hz": 0.744765657723068,
+            "step_peak": 0.012111622579572906,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_pitch_joint": {
+            "reversals_hz": 1.8166243407974834,
+            "step_peak": 0.03549671173095703,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_roll_joint": {
+            "reversals_hz": 1.7914633388473797,
+            "step_peak": 0.027890905737876892,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_yaw_joint": {
+            "reversals_hz": 1.1423094885347056,
+            "step_peak": 0.04032009900491744,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_elbow_joint": {
+            "reversals_hz": 0.9309570721538349,
+            "step_peak": 0.02856082959101025,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_roll_joint": {
+            "reversals_hz": 1.0668264826843947,
+            "step_peak": 0.019804907142166317,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_pitch_joint": {
+            "reversals_hz": 0.8806350682536277,
+            "step_peak": 0.0159540480796444,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_yaw_joint": {
+            "reversals_hz": 0.9208926713737935,
+            "step_peak": 0.021894104164414646,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_pitch_joint": {
+            "reversals_hz": 2.7526136133413392,
+            "step_peak": 0.1423957794904709,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_roll_joint": {
+            "reversals_hz": 1.9877191540581882,
+            "step_peak": 0.14036915126457802,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_yaw_joint": {
+            "reversals_hz": 2.697259409051111,
+            "step_peak": 0.0814918577671051,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_knee_joint": {
+            "reversals_hz": 1.9072039478178564,
+            "step_peak": 0.07117187821148668,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_pitch_joint": {
+            "reversals_hz": 2.3198443797995565,
+            "step_peak": 0.10060230597695902,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_roll_joint": {
+            "reversals_hz": 2.365134183309743,
+            "step_peak": 0.08589888706661312,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_pitch_joint": {
+            "reversals_hz": 2.55132559774051,
+            "step_peak": 0.16772020561620593,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_roll_joint": {
+            "reversals_hz": 1.8266887415775248,
+            "step_peak": 0.04899728184218375,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_yaw_joint": {
+            "reversals_hz": 2.6167442028107795,
+            "step_peak": 0.0924397762864828,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_knee_joint": {
+            "reversals_hz": 2.0732665606885408,
+            "step_peak": 0.08533974460841276,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_pitch_joint": {
+            "reversals_hz": 2.8532576211417537,
+            "step_peak": 0.09867496689108368,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_roll_joint": {
+            "reversals_hz": 1.8317209419675455,
+            "step_peak": 0.06363199214181503,
+            "clamped": 0,
+            "hard_excess": 0.0
+          }
+        },
+        "hard_ticks": 0,
+        "hard_excess": 0.0,
+        "slew_ticks": 0,
+        "slew_clip": 0.0,
+        "effort_peak": 0.4869898342,
+        "effort_joint": "right_wrist_pitch_joint",
+        "effort_at_limit": 0.0
+      }
+    },
+    "collision": {
+      "checks": {
+        "robot_net_contact_rows": true,
+        "robot_self_contact_rows": true,
+        "robot_table_contact_rows": true
+      },
+      "contract": "robot_table_net_self_contact_v1",
+      "evidence_complete": true,
+      "failures": [],
+      "pass": true,
+      "robot_net_contact_rows": 0,
+      "robot_self_contact_rows": 0,
+      "robot_table_contact_rows": 0
+    },
+    "actual_q_live_termination_faults": 0,
+    "scenario": "hitter_pingpong_fixed_home_rapid_1150ms_v1",
+    "expected_flights": 106
+  },
+  "real_on": {
+    "policy": "f81243fecfb7a3c7356a89dce2e8df53b4bfa7b52e1a984c7d2d1cb2c76e4d8f",
+    "status": "failed",
+    "scope": "simulator_truth",
+    "files": {
+      "run.json": "2a9369d0fff1dfc51ca3134fb5917054e9dcda0ca99a648c9dfd99c2cb00d658",
+      "pp_runner_trace.csv": "f0a6fc86a9fba5b6f4303982a4b8532bf2e88cbf548e7ebad0ceb20f0831dc30",
+      "pp_mujoco_plant.csv": "319e37b75889cfcf2dd3e4c8d255c57755bff388dad91f120d0fe4ffef2543af"
+    },
+    "motions": {
+      "stroke": {
+        "seconds": 84.694775477,
+        "ticks": 4319,
+        "joints": {
+          "waist_yaw_joint": {
+            "reversals_hz": 6.7890846485111584,
+            "step_peak": 0.37587575897483644,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_roll_joint": {
+            "reversals_hz": 4.026222374160531,
+            "step_peak": 0.22713072337339352,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_pitch_joint": {
+            "reversals_hz": 3.70743057327392,
+            "step_peak": 0.17443687147097114,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_yaw_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_pitch_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_pitch_joint": {
+            "reversals_hz": 3.825501610639331,
+            "step_peak": 0.10587957501411438,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_roll_joint": {
+            "reversals_hz": 5.513917444964715,
+            "step_peak": 0.044366151094436646,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_yaw_joint": {
+            "reversals_hz": 4.7110343908799175,
+            "step_peak": 0.045910403821094715,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_elbow_joint": {
+            "reversals_hz": 3.8491158181124137,
+            "step_peak": 0.08881597652144857,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_roll_joint": {
+            "reversals_hz": 4.510313627358718,
+            "step_peak": 0.05939569562360142,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_pitch_joint": {
+            "reversals_hz": 2.727440963141005,
+            "step_peak": 0.02942218898206328,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_yaw_joint": {
+            "reversals_hz": 2.5503344070928873,
+            "step_peak": 0.02953738092316388,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_pitch_joint": {
+            "reversals_hz": 2.692019651931381,
+            "step_peak": 0.505530595779419,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_roll_joint": {
+            "reversals_hz": 3.553938224698885,
+            "step_peak": 0.5144111216068268,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_yaw_joint": {
+            "reversals_hz": 4.356821278783682,
+            "step_peak": 0.39976521137977883,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_elbow_joint": {
+            "reversals_hz": 2.6329841332486756,
+            "step_peak": 0.3083156631940709,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_roll_joint": {
+            "reversals_hz": 3.140689593919945,
+            "step_peak": 0.25417995834150786,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_pitch_joint": {
+            "reversals_hz": 1.2633600998099026,
+            "step_peak": 0.12362737256079447,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_yaw_joint": {
+            "reversals_hz": 1.1925174773906557,
+            "step_peak": 0.23946356241114558,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_pitch_joint": {
+            "reversals_hz": 3.8491158181124137,
+            "step_peak": 0.2230902835726738,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_roll_joint": {
+            "reversals_hz": 5.348617992653139,
+            "step_peak": 0.15304680739771004,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_yaw_joint": {
+            "reversals_hz": 7.013419619505441,
+            "step_peak": 0.09662254340946674,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_knee_joint": {
+            "reversals_hz": 5.006211984293445,
+            "step_peak": 0.15497432369733888,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_pitch_joint": {
+            "reversals_hz": 3.3886387723873086,
+            "step_peak": 0.14143953555485195,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_roll_joint": {
+            "reversals_hz": 4.026222374160531,
+            "step_peak": 0.071991979979576,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_pitch_joint": {
+            "reversals_hz": 4.64019176846067,
+            "step_peak": 0.22238515131175518,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_roll_joint": {
+            "reversals_hz": 5.549338756174339,
+            "step_peak": 0.2777669190339396,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_yaw_joint": {
+            "reversals_hz": 7.3558256278651335,
+            "step_peak": 0.12203452456742524,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_knee_joint": {
+            "reversals_hz": 4.545734938568341,
+            "step_peak": 0.08912181659294066,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_pitch_joint": {
+            "reversals_hz": 3.825501610639331,
+            "step_peak": 0.1649615496227715,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_roll_joint": {
+            "reversals_hz": 3.3886387723873086,
+            "step_peak": 0.07950792568084067,
+            "clamped": 0,
+            "hard_excess": 0.0
+          }
+        },
+        "hard_ticks": 0,
+        "hard_excess": 0.0,
+        "slew_ticks": 0,
+        "slew_clip": 0.0,
+        "effort_peak": 1.367446268,
+        "effort_joint": "right_wrist_yaw_joint",
+        "effort_at_limit": 0.001302623009059151
+      },
+      "hold": {
+        "seconds": 197.743546518,
+        "ticks": 9953,
+        "joints": {
+          "waist_yaw_joint": {
+            "reversals_hz": 1.5221735692527436,
+            "step_peak": 0.062233208168840704,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_roll_joint": {
+            "reversals_hz": 2.761152055853814,
+            "step_peak": 0.08892403414523882,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "waist_pitch_joint": {
+            "reversals_hz": 2.134077229982252,
+            "step_peak": 0.0715236784291293,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_yaw_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "head_pitch_joint": {
+            "reversals_hz": 0.0,
+            "step_peak": 0.0,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_pitch_joint": {
+            "reversals_hz": 1.0215251195649642,
+            "step_peak": 0.03809018433094025,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_roll_joint": {
+            "reversals_hz": 1.3755189728795558,
+            "step_peak": 0.030511200428009033,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_shoulder_yaw_joint": {
+            "reversals_hz": 0.7130447616765344,
+            "step_peak": 0.018065536293169315,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_elbow_joint": {
+            "reversals_hz": 0.8950987433811816,
+            "step_peak": 0.03160991716116057,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_roll_joint": {
+            "reversals_hz": 1.067038614991126,
+            "step_peak": 0.010029006154768538,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_pitch_joint": {
+            "reversals_hz": 0.6169607157768596,
+            "step_peak": 0.008453178743888845,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_wrist_yaw_joint": {
+            "reversals_hz": 0.788900587386804,
+            "step_peak": 0.011129513828092213,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_pitch_joint": {
+            "reversals_hz": 1.7851404317150117,
+            "step_peak": 0.03510063886642456,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_roll_joint": {
+            "reversals_hz": 1.8407680372358761,
+            "step_peak": 0.026566743850708008,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_shoulder_yaw_joint": {
+            "reversals_hz": 1.117609165464639,
+            "step_peak": 0.029065776307263508,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_elbow_joint": {
+            "reversals_hz": 1.0468103948017207,
+            "step_peak": 0.028445053527261788,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_roll_joint": {
+            "reversals_hz": 1.0316392296596668,
+            "step_peak": 0.017040109890001043,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_pitch_joint": {
+            "reversals_hz": 0.8596993580497223,
+            "step_peak": 0.017200470658721878,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_wrist_yaw_joint": {
+            "reversals_hz": 0.9102699085232354,
+            "step_peak": 0.024045521982710122,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_pitch_joint": {
+            "reversals_hz": 2.7156385604276525,
+            "step_peak": 0.10337132401764393,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_roll_joint": {
+            "reversals_hz": 1.9419091381829023,
+            "step_peak": 0.14414284682300538,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_hip_yaw_joint": {
+            "reversals_hz": 2.579098074149167,
+            "step_peak": 0.062336503993719816,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_knee_joint": {
+            "reversals_hz": 1.886281532662038,
+            "step_peak": 0.09081236640642376,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_pitch_joint": {
+            "reversals_hz": 2.1947618905504678,
+            "step_peak": 0.09756596224984121,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "left_ankle_roll_joint": {
+            "reversals_hz": 2.3363594318763043,
+            "step_peak": 0.06786952001829955,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_pitch_joint": {
+            "reversals_hz": 2.432443477775979,
+            "step_peak": 0.0819004769437015,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_roll_joint": {
+            "reversals_hz": 1.9874226336090641,
+            "step_peak": 0.09653223633712228,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_hip_yaw_joint": {
+            "reversals_hz": 2.624611569575329,
+            "step_peak": 0.057386075728572905,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_knee_joint": {
+            "reversals_hz": 2.0986778446507928,
+            "step_peak": 0.10282636417523372,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_pitch_joint": {
+            "reversals_hz": 2.9179207623217045,
+            "step_peak": 0.0917495552716262,
+            "clamped": 0,
+            "hard_excess": 0.0
+          },
+          "right_ankle_roll_joint": {
+            "reversals_hz": 1.9014526978040918,
+            "step_peak": 0.07725244198094572,
+            "clamped": 0,
+            "hard_excess": 0.0
+          }
+        },
+        "hard_ticks": 0,
+        "hard_excess": 0.0,
+        "slew_ticks": 0,
+        "slew_clip": 0.0,
+        "effort_peak": 0.5067579893,
+        "effort_joint": "right_wrist_yaw_joint",
+        "effort_at_limit": 0.0
+      }
+    },
+    "collision": {
+      "checks": {
+        "robot_net_contact_rows": true,
+        "robot_self_contact_rows": true,
+        "robot_table_contact_rows": false
+      },
+      "contract": "robot_table_net_self_contact_v1",
+      "evidence_complete": true,
+      "failures": [
+        "robot_table_contact_rows"
+      ],
+      "pass": false,
+      "robot_net_contact_rows": 0,
+      "robot_self_contact_rows": 0,
+      "robot_table_contact_rows": 36
+    },
+    "actual_q_live_termination_faults": 0,
+    "scenario": "hitter_pingpong_fixed_home_rapid_1150ms_v1",
+    "expected_flights": 106
+  }
+}

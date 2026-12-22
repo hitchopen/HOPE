@@ -1,27 +1,67 @@
-# Ball physics: real 2026-10-10 fit; see ball_physics_real_20261010.receipt.json.
+# PPQ004 2026-10-20: unified fit; speed adaptation not established.
+# Ball physics: restored PPQ002 at operator request, 2026-10-16; body timing audit retained.
 # Both nodes use the same Magnus and capped slip/contact model.
 hope_ball_flight_packetizer:
   ros__parameters:
     spin_window_s: 0.18
     future_contact_magnus_enabled: true
-    table_friction_cap_mu: 0.16706204822993975
-    magnus_k: 0.00379260504480258
+    table_friction_cap_mu: 0.218520906499864
+    magnus_k: 0.00399279130564425
     future_contact_spin_enabled: true
-    future_contact_spin_tangential_gain: 0.38744443855065164
+    future_contact_spin_tangential_gain: 0.41642144985036184
     future_contact_spin_omega_scale: 1.0
     future_contact_spin_min_coherence: 0.4
+    # Field policy: uncertain spin uses the physical prior without delaying a shot.
+    future_contact_require_spin: false
     input_pose_topic: "/poses/planner_full"
+    # The C++ classifier owns both A3-bound ball channels. Acquisition relays
+    # retain diagnostic output on /poses/operator_raw after P1/P2 conversion.
+    gated_pose_topic: "/poses"
+    play_state_input_timeout_s: 0.100
+    # Measured 3D near-stationary exception for RALLY/OPPONENT_RALLY only.
+    # Full 40 ms observation window, then 100 ms continuously below 0.10 m/s.
+    play_state_rally_min_speed_mps: 0.10
+    play_state_rally_slow_confirm_s: 0.100
+    play_state_direction_speed_mps: 0.25
+    play_state_direction_confirm_s: 0.020
+    play_state_launch_span_s: 0.060
+    play_state_held_span_s: 0.180
+    # Ball-centre height that may count as a table bounce. The venue's table
+    # plane rises about 1 cm per metre of x in the mocap frame: on 2026-12-02,
+    # fitted bounces sat at 3.1 cm on the robot half but 4.7 cm on the far half,
+    # so 0.045 missed 18 of 26 far-half bounces. Those misses became false
+    # no_receiver_bounce faults, and the next legal incoming ball was not sent.
+    play_state_contact_height_m: 0.070
+    # A ball that comes later than this after our shot landed is a new serve,
+    # not a return: it may bounce on the other player's half first.
+    play_state_return_window_s: 0.900
+    # After this long without a bounce or a hit the shot is over.
+    play_state_shot_timeout_s: 1.500
+    # Slower towards us the other player is only handling the ball.
+    play_state_incoming_min_speed_mps: 1.200
+    # true = an incoming ball that first bounces on the other player's half at serve speed (>= 1.5 m/s) is
+    # played as a new serve instead of ending the point. FT48 / FT89 family: default only, the Console switch
+    # "bounce_serve" decides once it has been used.
+    play_state_incoming_striker_bounce_is_serve: false
     flight_packet_topic: "/ball/flight_packet"
     ball_pose_index: 0
     input_qos_depth: 64
 
+    # Full-rate 300 Hz exposures: about 54 samples in the latest 180 ms.
     flight_window_s: 0.18
+    batch_max_sample_gap_s: 0.02
+    batch_single_flight_only: true
+    batch_estimator_min_span_s: 0.08
+    batch_estimator_min_samples: 24
+    batch_post_bounce_min_span_s: 0.08
+    batch_post_bounce_exclusion_s: 0.008
     net_x: 1.37
+    # Used only when adaptive_commit_enabled is false.
     post_net_commit_delay_s: 0.05
     incoming_opponent_side_margin_m: 0.05
     incoming_speed_threshold_mps: 0.25
     outgoing_speed_threshold_mps: 0.25
-    incoming_direction_fit_samples: 16
+    incoming_direction_fit_samples: 8
     incoming_direction_confirmations: 2
     incoming_pre_roll_samples: 48
     incoming_source_gap_reset_s: 0.25
@@ -34,22 +74,17 @@ hope_ball_flight_packetizer:
     adaptive_commit_enabled: true
     adaptive_policy_lead_s: 0.35
     adaptive_transport_budget_s: 0.03
+    # Separate transport, HDU solve and one 50 Hz policy tick.
+    adaptive_solve_budget_s: 0.005
+    adaptive_policy_tick_s: 0.02
+    adaptive_max_sample_age_s: 0.05
     adaptive_evaluation_period_s: 0.01
     adaptive_scheduling_x_hit: 0.15
     adaptive_hit_plane_topic: "/hope/planner/hit_plane"
 
-    drag_k: 0.12861635416914574
-    restitution_h: 0.6125555614493483
-    restitution_v: 0.9313775047019153
-    table_tangential_gain: 0.38744443855065164
-    post_net_future_bounce_tangential_gain: 0.38744443855065164
-    post_net_future_bounce_restitution_v: 0.9313775047019153
-    batch_single_flight_only: true
-    adaptive_solve_budget_s: 0.005
-    batch_estimator_min_span_s: 0.08
-    batch_post_bounce_min_span_s: 0.08
-    adaptive_policy_tick_s: 0.02
-    batch_post_bounce_exclusion_s: 0.008
-    adaptive_max_sample_age_s: 0.1
-    batch_estimator_min_samples: 24
-    batch_max_sample_gap_s: 0.02
+    drag_k: 0.12453915600992894
+    restitution_h: 0.5835785501496382
+    restitution_v: 0.9373319241133231
+    table_tangential_gain: 0.41642144985036184
+    post_net_future_bounce_tangential_gain: 0.41642144985036184
+    post_net_future_bounce_restitution_v: 0.9373319241133231

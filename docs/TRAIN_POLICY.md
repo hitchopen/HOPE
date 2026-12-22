@@ -1,5 +1,9 @@
 # Training the policy
 
+> **To train ft48_137000, use the SuperMimic 1.0 guide ([English](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md), [中文](../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md)).**
+> It trains on MuJoCo-Warp and PyTorch, without Isaac. This page covers the separate Isaac PPO line. Its recipe and
+> its export command do not produce ft48.
+
 The training package (`hope_training/whole_body_tracking/`) is an Isaac Lab extension that trains one
 feed-forward actor — shared by forehand and backhand — with PPO and a privileged critic. This page
 covers the design; exact commands and the package layout are in the

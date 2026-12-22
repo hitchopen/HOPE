@@ -102,7 +102,9 @@ def test_action_lock_suppresses_both_paths_and_next_poll_rechecks(proxy):
     proxy._publish_calibration_status.assert_called_once_with(False, "NO SAVED CALIBRATION")
 
 
-def test_lifecycle_external_field_wire_is_unchanged_by_parsed_fanout():
+@pytest.mark.parametrize("native", [False, True])
+def test_lifecycle_external_field_wire_is_unchanged_by_parsed_fanout(monkeypatch, native):
+    monkeypatch.delenv("HOPE_AUTO_RECORD_ON_START", raising=False)
     pytest.importorskip("rclpy")
     from hope_lifecycle_supervisor import LifecycleConfig, LifecycleModule
     module = LifecycleModule.__new__(LifecycleModule)
@@ -112,6 +114,18 @@ def test_lifecycle_external_field_wire_is_unchanged_by_parsed_fanout():
     module._state, module._step, module._session_id = "STOPPED", "IDLE", ""
     module._busy, module._stopping, module._field_busy = False, False, False
     module._last_result = "fixture"
+    from hope_player_positions import PlayerPositions
+    module._player_positions = PlayerPositions()
+    if native:
+        from hope_operations_native_state import NativePlayerPositions
+        def status(*args, **kwargs):
+            assert module._lock.acquire(blocking=False), "native player IPC held lifecycle lock"
+            module._lock.release()
+            return PlayerPositions().status(0)
+        module._player_positions = NativePlayerPositions(SimpleNamespace(query=status))
+    module._elink_sequence = 0
+    module._elink_status_locked = Mock(return_value={"state": "UNKNOWN"})
+    module._elink_publisher = Mock()
     raw = field_status()
     module._field_snapshot = Mock(error="")
     module._field_snapshot.poll.return_value = raw
@@ -123,6 +137,8 @@ def test_lifecycle_external_field_wire_is_unchanged_by_parsed_fanout():
     module._mocap_config_pub = Mock()
     module._publish()
     expected = json.dumps({**raw, "busy": False, "draining": False,
+                           "player_positions": module._player_positions.status(0),
+                           "elink_observation": {"state": "UNKNOWN"},
                            "ball_model_verification": None}, ensure_ascii=False)
     assert module._field_publisher.publish.call_args.args[0].data == expected
     assert module._shared_state.field_status().wire == expected

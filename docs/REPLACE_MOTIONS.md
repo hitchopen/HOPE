@@ -25,12 +25,12 @@ validates that the arrays match.
 
 ## `.npz` schema
 
-All arrays are `float32`, retargeted to the Agibot A3 and expressed in the shared world frame
+Motion arrays are `float32`, retargeted to the Agibot A3 and expressed in the shared world frame
 (+x forward, +y left, +z up). `F` is the frame count.
 
 | Key | Shape | Meaning |
 |-----|-------|---------|
-| `fps` | scalar | frames per second (e.g. 50) |
+| `fps` | scalar or one-element array | frames per second (e.g. 50); the documented example exporter uses `int64[1]` |
 | `joint_pos` | `(F, 31)` | joint positions in the Isaac articulation order recorded in the sidecar |
 | `joint_vel` | `(F, 31)` | joint velocities, same order |
 | `body_pos_w` | `(F, B, 3)` | world body positions |
@@ -86,5 +86,10 @@ hope_isaac_py scripts/train.py task=HOPEPingPong \
     motion_file_2=/path/to/your_backhand.npz
 ```
 
-(or set the motion source keys in the task YAML under `cfg/task/`). The retargeting pipeline
-itself is out of scope for this repository.
+(or set the motion source keys in the task YAML under `cfg/task/`).
+
+For a general phone-video → GVHMR → GMR/A3 workflow, including installation on your own
+machine, video selection, executable baseline export/playback examples, and task-specific
+foot/wrist corrections, see the [Video retargeting guide](RETARGETING_REPRODUCE.md).
+The guide accepts your own videos and model inputs without requiring a previous motion
+bank. Exporting a candidate does not replace the public training pair or its YAML sidecars.

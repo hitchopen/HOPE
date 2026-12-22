@@ -1,6 +1,6 @@
 # HOPE onboard node architecture
 
-This consolidation is based on `main` at `1534c2c2`. It retains failed-START
+The native operations port is based on `main` at `7f2d7703`. It retains failed-START
 recovery and late DDS discovery from PR #71, the HOME/hit-speed/connection
 controls integrated by PR #76, and the measured policy-handoff tolerances from
 PR #74. It changes process ownership and transport, not Runner motion policy.
@@ -21,25 +21,37 @@ Opt-in rosbag recording adds recorder nodes beyond this steady deployment count.
 | HDU | Attended Foxglove bridge, port 8766 | Persistent fixed operator service surface |
 | HDU | `hope_monitor` | Persistent health, scene and independent safety endpoints |
 | HDU | `hope_imu_telemetry` | Persistent native IMU reception and clock telemetry |
-| HDU | `hope_operations` | One persistent Python node containing lifecycle, command proxy and observer modules |
+| HDU | `hope_operations` | One persistent C++ node; non-ROS Python child retains lifecycle and command orchestration |
 | HDU | `hope_time_calibration` | Separate privileged maintenance process, with the existing hardware-operation interlock |
 | HDU | C++ Planner | Managed session process; omitted in KERNEL mode |
 | HDU | `hope_base_pose_transport_relay` | Independent native base relay, started before Planner/HAL; omitted in KERNEL mode |
-| HDU | `hope_transport_gateway` | Managed native node for five Runner wire routes, started after Runner |
+| HDU | `hope_transport_gateway` | Managed native node for eight Runner wire routes, started after Runner |
 | MDU | Native Runner | Managed session process; sole authority for mode, motion, role and action acknowledgements |
 
 The optional `hope_mocap_config_transport` adds **one HDU node**, making 11 in
 a full session. It remains separate so its network participant can restart
 without interrupting operations or the hardware lock. KERNEL omits Planner and
-the base relay; all five Runner gateway routes remain available.
+the base relay; all eight Runner gateway routes remain available.
 
 ## Operations ownership and scheduling
 
-`hope_operations.py` owns one ROS node. The existing observer, command-proxy
-and lifecycle implementations are modules on that node. Runner state and base
-pose are decoded once into shared snapshots, then delivered directly to their
-consumers. Field status also uses direct local fanout. Public ROS topics and
-services remain available for external consumers.
+`hope-operations` owns one ROS node. It decodes Runner/base wires, tracks raw
+player eligibility and ball receipts, publishes observer outputs, and executes
+fixed Runner requests/ACK tracking in C++.
+The existing command-proxy and lifecycle modules run in a non-ROS Python worker
+and request original timestamped snapshots when needed. Generation-based waits
+deliver new evidence without a continuous sensor stream to Python. Field status
+still uses direct local fanout inside the worker. Public topics/services remain
+unchanged; `/hope/operations/metrics` adds read-only diagnostics. Optional samples
+use a separate socket with native pre-serialization coalescing. The native
+emergency-passive executor bypasses Python/IPC; ordinary command admission still
+shares Python's calibration/action lock. Same-boot recovery receipts enable
+identity-verified explicit cleanup after owner restart, never automatic resume.
+If Runner identity is unavailable, attended offline cleanup uses the saved
+session and existing STOP helpers under the hardware interlock, not blind
+receipt deletion. Native emergency ACK/reply delivery also participates in
+idle-reconnect and failed-worker drain decisions.
+See the [native port contract, tests and installation](../../foxglove/a3/native/README.md).
 
 The shared Runner and base readers use reliable, volatile QoS at depth 10.
 Each has its own mutually exclusive callback group, separate from telemetry
@@ -88,7 +100,7 @@ performance claims.
 
 The canonical service remains `hope-lifecycle-supervisor.service`, preserving
 its state directory, hardware lock and venue-specific systemd drop-ins. It now
-runs `hope_operations.py`. The old `hope-observer.service` and
+runs `/usr/local/libexec/hope-operations` with one Python orchestration child. The old `hope-observer.service` and
 `hope-command-proxy.service` files are compatibility oneshot units that run
 `/usr/bin/true` and require the canonical service. They create no ROS process
 and are not normally enabled. Their old Python entry points remain compatibility
@@ -109,10 +121,10 @@ original snapshot once and does not invent cached heartbeats.
 
 | Component | Scheduling and freshness behavior |
 | --- | --- |
-| Operations executor | Five threads; the observer snapshot timer has its own mutually exclusive group. Command state and ball receipts are copied under a short lock before formatting and publishing. |
+| Operations executor | Six native executor threads; Runner/base have separate mutually exclusive source groups. Observer snapshots copy state under a short lock before formatting/publishing. The Python worker uses bounded action lanes and low-rate timers. |
 | Monitor probes | CPU reads and delta calculation run together in a worker; interface reads also use the probe pool. Five workers serve at most one pending probe per source. The collecting timer propagates deliberate reconnect exceptions. |
 | Observer cache | Successful filesystem snapshots wait half of their maximum-age budget before another refresh. Initial reads and failed reads retry promptly. Network and field-status caches retain their existing polling behavior. |
-| Gateway graph and readiness | Graph queries refresh at nominal 1 Hz; the 500 ms readiness timer and all five forwarding callbacks stay serialized. An overdue graph snapshot is refreshed before use. Initial `HEALTHY` requires two eligible reports and an additional forwarded Runner sample between them. An unhealthy report resets the gate. |
+| Gateway graph and readiness | Graph queries refresh at nominal 1 Hz; the 500 ms readiness timer and all eight forwarding callbacks stay serialized. An overdue graph snapshot is refreshed before use. Initial `HEALTHY` requires two eligible reports and an additional forwarded Runner sample between them. An unhealthy report resets the gate. |
 | Shared field status | An immutable parsed snapshot accompanies the unchanged external JSON wire. The command proxy skips local JSON decoding but polls every 0.5 seconds to reevaluate live base receipt freshness, even when metadata is unchanged. |
 | Wire reads | Each command guard/wait iteration uses one immutable `WireSnapshot`. The observer retains `/poses` depth 4 and its existing receipt-rate semantics. Base, Runner and IMU forwarding remains native. |
 | Telemetry faults | Observer snapshot/ball/command callbacks, lifecycle publishing and the composed field-status poll report faults without terminating lifecycle ownership. Control and reconnect callbacks remain outside this guard. |
@@ -160,7 +172,13 @@ CPU probe collection clears a completed future before retrieving its result,
 so a caller that recovers from a probe exception can submit a fresh probe on
 its next poll. The deliberate interface-reconnect exception path is unchanged.
 
-## Reconnect verification required before deployment
+## Retained Python reference and reconnect verification
+
+The following describes the retained reference entry point. The deployed native
+owner instead uses `IdleNetworkReconnect` in the non-ROS worker and the drain
+receipt protocol. Run `test_native_operations_ros.py` and
+`test_operations_network.py` for its real C++/worker reconnect and ownership
+coverage, then perform the attended deployment checks in the native guide.
 
 The HDU unit explicitly sources `/opt/ros/jazzy/setup.bash`. Operations relies
 on that `rclpy` runtime propagating a timer callback exception through
@@ -244,7 +262,7 @@ reconnect tests.
 
 ## Native transport routes and startup order
 
-The independent base relay and five-route Runner gateway preserve every
+The independent base relay and eight-route Runner gateway preserve every
 `Float64MultiArray` data/layout field, including
 source timestamps, session identity and sequence. They do not generate commands,
 replace source time or replay a cached payload from a timer.
@@ -257,6 +275,9 @@ replace source time or replay a cached payload from a timer.
 | Late Runner gateway | `/hope/runner/teleop_input_hdu_flat` | `/hope/runner/teleop_input_flat` | 1 |
 | Late Runner gateway | `/hope/runner/teleop_state_flat` | `/hope/runner/teleop_state_hdu_flat` | 1 |
 | Late Runner gateway | `/hope/runner/session_home_flat` | `/hope/runner/session_home_hdu_flat` | 1 |
+| Late Runner gateway | `/hope/runner/mocap_safety_flat` | `/hope/runner/mocap_safety_hdu_flat` | 1 |
+| Late Runner gateway | `/hope/runner/operator_challenge_flat` | `/hope/runner/operator_challenge_hdu_flat` | 1 |
+| Late Runner gateway | `/hope/runner/operator_echo_hdu_flat` | `/hope/runner/operator_echo_flat` | 1 |
 
 The checked-in `with_fastdds_unicast.sh` remains the transport wrapper. It
 retains domain 232, the confirmed Laptop/MDU peers, explicit discovery peers,
@@ -395,7 +416,7 @@ uses the explicit-peer wrapper above.
 The read-only inspection should show one `hope_operations` node and no separate
 observer/proxy/lifecycle ROS nodes. During an approved normal session, verify
 the independent base relay before Planner/HAL, one gateway after Runner, and
-original source freshness on the base route and five Runner routes.
+original source freshness on the base route and eight Runner routes.
 Do not use START, Stand or E-stop as installation smoke tests. Clock-maintenance
 restore lists use the canonical operations service, not the two compatibility
 units. Retain a coherent previous module/unit/native/helper bundle for rollback.
@@ -404,18 +425,3 @@ Validation for this change is isolated ROS transport/concurrency testing and
 source checks. Venue interface selection, field Runner rematching and CPU
 profiling still require a separate stopped deployment and attended field test.
 
-## Early Jazzy executor compatibility
-
-Source-built Jazzy rclpy 7.1.6 has no `wait_for_threads` shutdown argument
-and does not join the MultiThreadedExecutor worker pool. Once spinning stops,
-join that pool before the base executor destroys guard conditions. Newer
-Jazzy keeps its public `shutdown(wait_for_threads=True)` path. During drain,
-ignore only a second delivery of the identical already-propagating exception;
-other callback failures remain diagnostic. Operations and Monitor use the same
-shutdown adapter.
-
-On the deployed HDU (Python 3.11 / rclpy 7.1.6), the final 14 runtime,
-reconnect, drain, timeout, service and Monitor checks passed without the prior
-shutdown warning. A managed START then reached PASSIVE with the native gateway
-HEALTHY and a matching Runner session; this is startup transport evidence, not
-an injected network-failure recovery test or physical-hit qualification.

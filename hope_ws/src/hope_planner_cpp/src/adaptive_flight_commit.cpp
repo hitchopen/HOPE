@@ -23,6 +23,7 @@ AdaptiveFlightCommit::AdaptiveFlightCommit(
       !nonnegative(config_.solve_budget_s) || !nonnegative(config_.policy_tick_s) ||
       !nonnegative(config_.max_sample_age_s) || config_.max_sample_age_s == 0.0 ||
       !nonnegative(config_.evaluation_period_s) || config_.evaluation_period_s == 0.0 ||
+      !nonnegative(config_.stream_period_s) || !nonnegative(config_.stream_floor_s) ||
       !std::isfinite(prediction_.planner.x_hit) ||
       !valid_physics(prediction_.observed_physics) || !valid_physics(prediction_.future_physics))
     throw std::invalid_argument("invalid deadline flight commit configuration");
@@ -46,6 +47,10 @@ void AdaptiveFlightCommit::reset() noexcept {
   have_saved_ = false;
   deadline_s_ = std::numeric_limits<double>::infinity();
   last_evaluation_s_ = last_pushed_s_ = -std::numeric_limits<double>::infinity();
+  streaming_ = stream_finished_ = false;
+  next_stream_s_ = std::numeric_limits<double>::infinity();
+  saved_strike_s_ = std::numeric_limits<double>::quiet_NaN();
+  sender_bounce_s_ = std::numeric_limits<double>::quiet_NaN();
 }
 
 void AdaptiveFlightCommit::set_x_hit(double x_hit) noexcept {
@@ -61,6 +66,12 @@ void AdaptiveFlightCommit::finish(
   output.one_shot.commit_source_time_s =
       std::max(output.one_shot.net_cross_source_time_s, now_s);
   output.commit_reason = reason;
+  if (config_.stream_period_s > 0.0) {
+    // Keep the estimator and its contact history: the same flight is fitted on.
+    streaming_ = true;
+    next_stream_s_ = now_s + config_.stream_period_s;
+    return;
+  }
   reset();
 }
 
@@ -76,6 +87,19 @@ bool AdaptiveFlightCommit::consider(
   if (!candidate.latest_sample() || !std::isfinite(now_s)) return false;
   latest_ = candidate;
   have_latest_ = true;
+  if (std::isfinite(candidate.sender_bounce_source_time_s) &&
+      candidate.sender_bounce_source_time_s != sender_bounce_s_) {
+    // A served ball: its bounce on the sender's half is not this flight's one
+    // contact. Start the fit again from the samples after it, so that the
+    // bounce on our half is still recognised when it comes.
+    sender_bounce_s_ = candidate.sender_bounce_source_time_s;
+    estimator_.reset();
+    spin_.reset();
+    have_saved_ = false;
+    deadline_s_ = std::numeric_limits<double>::infinity();
+    last_evaluation_s_ = -std::numeric_limits<double>::infinity();
+    last_pushed_s_ = sender_bounce_s_ + prediction_.estimator.post_bounce_exclusion_s;
+  }
   // Keep contact/segment bookkeeping across preview ticks; feed EVERY original
   // exposure, not only the last frame of each 10 ms evaluation interval.
   for (std::size_t i = 0; i < candidate.sample_count; ++i) {
@@ -91,6 +115,10 @@ bool AdaptiveFlightCommit::consider(
     spin_.push(sample);
     last_pushed_s_ = sample.source_time_s;
   }
+  // The flight after the bounce on our half is fitted with the spin that bounce
+  // gave the ball (own_bounce_spin.hpp); a reset of the estimator forgets it.
+  if (candidate.carried_spin.valid && candidate.carried_spin.own_bounce)
+    estimator_.set_spin_after_contact(candidate.carried_spin.omega_rad_s);
   return evaluate(now_s, now_s >= deadline_s_, output);
 }
 
@@ -104,8 +132,25 @@ bool AdaptiveFlightCommit::evaluate(
     const FutureContactPredictor predictor(prediction_.future_physics,
         prediction_.planner, prediction_.table, prediction_.future_contact);
     const StrikeTarget strike = predictor.predict(state, prediction_.planner.x_hit,
-                                                  spin_.estimate());
-    if (strike.valid && state.sample_count > 0 &&
+                                                  spin_.estimate(), latest_.carried_spin);
+    // post_bounce_prior: before the commit such an estimate is what it was without
+    // the option, a segment that is not ready.
+    const bool prior_before_commit = !streaming_ && !config_.post_bounce_prior_may_commit &&
+        state.reason == "post_bounce_prior_fit";
+    const bool unresolved_contact =
+        strike.reason == FutureContactPredictor::kUnobservedSpinContact ||
+        (prediction_.future_contact.require_spin_for_future_contact &&
+         (prediction_.future_contact.spin_enabled || prediction_.future_contact.magnus_enabled) &&
+         (state.reason == "contact_confirmation_pending" ||
+          state.reason == "post_bounce_segment_not_ready" || prior_before_commit));
+    if (unresolved_contact) {
+      // A timer must not publish an earlier pre-contact candidate after newer
+      // evidence has invalidated its spin/contact assumption. Keep ingesting
+      // the original exposures; do not reset the estimator's contact history.
+      have_saved_ = false;
+      deadline_s_ = std::numeric_limits<double>::infinity();
+    }
+    if (strike.valid && !prior_before_commit && state.sample_count > 0 &&
         state.sample_count <= latest_.sample_count) {
       saved_ = latest_;
       // Export only the raw samples actually fitted. In single-flight mode a
@@ -117,9 +162,28 @@ bool AdaptiveFlightCommit::evaluate(
       const double reserve = config_.policy_lead_s + config_.transport_budget_s +
           config_.solve_budget_s + config_.policy_tick_s;
       // Until submission, the latest valid physical prediction owns timing.
-      // Invalid partial contact fits and source stalls cannot move this clock.
+      // Unresolved contact assumptions invalidate the saved clock above;
+      // source stalls still cannot fabricate a new physical deadline.
       deadline_s_ = strike.strike_source_time_s - reserve;
+      saved_strike_s_ = strike.strike_source_time_s;
     }
+  }
+  if (streaming_) {
+    if (std::isfinite(saved_strike_s_) && saved_strike_s_ - now_s < config_.stream_floor_s) {
+      streaming_ = false;
+      stream_finished_ = true;  // nothing more for this flight
+      return false;
+    }
+    if (!have_saved_ || now_s < next_stream_s_) return false;
+    const double stream_age = now_s - saved_.latest_sample()->source_time_s;
+    if (!std::isfinite(stream_age) || stream_age < -0.05 || stream_age > config_.max_sample_age_s)
+      return false;  // a stalled source sends no revision; the last one stands
+    output = saved_;
+    output.one_shot.commit_source_time_s =
+        std::max(output.one_shot.net_cross_source_time_s, now_s);
+    output.commit_reason = "stream_revision";
+    next_stream_s_ = now_s + config_.stream_period_s;
+    return true;
   }
   if (!have_saved_ || now_s < deadline_s_) return false;
   const double age = now_s - saved_.latest_sample()->source_time_s;

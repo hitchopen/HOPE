@@ -7,12 +7,13 @@ const ts = require('typescript');
 const source = fs.readFileSync(path.join(__dirname, '../src/teleopStatus.ts'), 'utf8');
 const exportsObject = {};
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
-vm.runInNewContext(code, { exports: exportsObject, ArrayBuffer, DataView });
+Object.assign(exportsObject, require('./loadSource.cjs')('teleopStatus'));
 const { decodeTeleopState, xboxInputFresh, teleopEntryReason } = exportsObject;
+const english = require('./loadSource.cjs')('i18n').createTranslator('en');
 const xbox = { connected: true, lt: false, enabled: false, axes: [0, 0, 0] };
 const entry = (runnerFresh, runnerFault, mode, telemetryFresh, state, pending, extra = {}) =>
   teleopEntryReason({ runnerFresh, runnerFault, mode, telemetryFresh, state, pending,
-    xboxFresh: true, xbox, estop: false, ...extra });
+    xboxFresh: true, xbox, estop: false, ...extra }, english);
 const state = [1, 123456, 1, 0, .02, 0, 0, 0, 0, 0];
 
 test('CDR Float64Array and JSON arrays both unlock teleop in Stand', () => {
@@ -50,7 +51,7 @@ test('expired and genuinely future-dated input stays stale', () => {
 
 test('button explains missing Runner, Stand, controller, policy and fault', () => {
   assert.match(entry(false, false, undefined, false, undefined, false), /Start the system/);
-  assert.match(entry(true, false, 'PASSIVE', true, state, false), /Select Stand/);
+  assert.match(entry(true, false, 'PASSIVE', true, state, false), /Select Init/);
   assert.match(entry(true, false, 'PD_STAND', true, state, false, { xboxFresh: false }), /fresh controller/);
   const noPolicy = [...state]; noPolicy[2] = 0;
   assert.match(entry(true, false, 'PD_STAND', true, noPolicy, false), /no teleop policy/);
@@ -82,7 +83,7 @@ test('entry still requires neutral, released controls and no pending action or E
   assert.match(entry(true, false, 'PD_STAND', false, undefined, false, { estop: true }), /E-stop/);
   assert.match(entry(true, false, 'PD_STAND', false, undefined, true), /request pending/);
   for (const mode of ['SERVE', 'MOTION', 'PASSIVE']) {
-    assert.match(entry(true, false, mode, false, undefined, false), /Select Stand/);
+    assert.match(entry(true, false, mode, false, undefined, false), /Select Init/);
   }
 });
 
@@ -94,11 +95,15 @@ test('Stand -> Entering -> Active -> Stopping -> Stand has accurate feedback', (
     current[3] = phase;
     const reason = entry(true, false, 'TELEOP', true, current, false);
     assert.match(reason, text);
-    assert.doesNotMatch(reason, /Select Stand/);
+    assert.doesNotMatch(reason, /Select Init/);
   }
   // Mode and phase arrive on separate topics. Fresh PD_STAND is authoritative
   // even if the final STOPPING telemetry packet has not yet been replaced.
   assert.equal(entry(true, false, 'PD_STAND', true, current, false), undefined);
   assert.match(entry(false, false, 'TELEOP', true, current, false), /Start the system/);
   assert.match(entry(true, false, 'TELEOP', false, undefined, false), /waiting for its current phase/);
+});
+
+test('Teleop can also start from the walking Stand (WALK_STAND)', () => {
+  assert.equal(entry(true, false, 'WALK_STAND', true, state, false), undefined);
 });

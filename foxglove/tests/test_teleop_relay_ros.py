@@ -37,6 +37,9 @@ class TeleopRelayTest(unittest.TestCase):
             "local_teleop_input_topic", "remote_teleop_input_topic",
             "remote_teleop_state_topic", "local_teleop_state_topic",
             "remote_session_home_topic", "local_session_home_topic",
+            "remote_mocap_safety_topic", "local_mocap_safety_topic",
+            "remote_operator_challenge_topic", "local_operator_challenge_topic",
+            "local_operator_echo_topic", "remote_operator_echo_topic",
         )
         topics = {name: f"/cpu_native_test/teleop/{name}" for name in names}
         args = [str(Path(os.environ["HOPE_NATIVE_BIN_DIR"]) / "hope-transport-gateway"), "--ros-args"]

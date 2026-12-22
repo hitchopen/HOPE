@@ -16,10 +16,17 @@ def test_assets_preserve_ground_truth_pelvis_origin():
     repo = Path(__file__).resolve().parents[4]
     csv_path = repo / 'agibot/mocap_sticker_shell_v3/documents/marker_transforms_pelvis_link_stickers.csv'
     rows = list(csv.DictReader(csv_path.open()))
-    assert profiles['v4']['marker_positions_m'] == [[float(r[k]) for k in ('x_m','y_m','z_m')] for r in rows]
-    for spec in profiles.values():
+    by_name = {r['marker_id']: [float(r[k]) for k in ('x_m','y_m','z_m')] for r in rows}
+    assert profiles['v4']['marker_count'] == 12
+    assert profiles['v4']['station_count'] == 17
+    assert profiles['v4']['assets']['P1']['marker_names'] != profiles['v4']['assets']['P2']['marker_names']
+    for asset in profiles['v4']['assets'].values():
+        assert asset['marker_positions_m'] == [by_name[n] for n in asset['marker_names']]
+    for profile, spec in profiles.items():
         # A nonzero centroid proves we did not recenter a pelvis-frame model.
-        assert abs(sum(p[2] for p in spec['marker_positions_m']) / spec['marker_count']) > .05
+        geometries = spec['assets'].values() if profile == 'v4' else [spec]
+        for geometry in geometries:
+            assert abs(sum(p[2] for p in geometry['marker_positions_m']) / spec['marker_count']) > .05
         assert spec['marker_to_pelvis_xyz_m'] == [0, 0, 0]
 
 
@@ -34,13 +41,13 @@ def test_atomic_selection_requires_stopped_and_monotonic_revision():
     assert update_selection(current, dict(changed, pants_profile='v2',table_side='P1', revision=1, state='RUNNING')) == current
 
 
-def test_mm_and_p2_conversion_apply_once_to_ball_and_robot():
+def test_p2_pants_preserve_canonical_ball_and_robot_coordinates():
     selected=Selection('v4','P2',7)
     robot,q=normalize_pose([2100,-1100,200],[0,0,0,1],.001,selected)
     ball,_=normalize_pose([2000,-1000,500],[0,0,0,1],.001,selected)
-    assert robot == pytest.approx([.64,-.425,.2])
-    assert ball == pytest.approx([.74,-.525,.5])
-    assert q == pytest.approx([0,0,1,0])
+    assert robot == pytest.approx([2.1,-1.1,.2])
+    assert ball == pytest.approx([2,-1,.5])
+    assert q == pytest.approx([0,0,0,1])
     envelope=observation(selected,load_profiles(),(100,2),robot,q)
     sel,p,outq=validate_observation(envelope,load_profiles())
     assert sel==selected and p==robot and outq==q
@@ -63,3 +70,19 @@ def test_selected_source_endpoint_and_units_must_match_running_receiver():
                     {"vrpn_units": "m"}, {"vrpn_units": "cm"}):
         with pytest.raises(ValueError):
             validate_vrpn_setup({**snapshot, **changed}, server="192.168.100.99", port=3883, scale=.001)
+
+@pytest.mark.parametrize('x', [-500, 1370, 3200])
+def test_pants_identity_does_not_move_or_rotate_world_pose(x):
+    p1 = normalize_pose([x, -700, 800], [.5, .5, .5, .5], .001, Selection('v4', 'P1'))
+    p2 = normalize_pose([x, -700, 800], [.5, .5, .5, .5], .001, Selection('v4', 'P2'))
+    assert p1 == p2
+    assert p2[0] == pytest.approx([x*.001, -.7, .8])
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_legacy_rotated_observation_is_rejected(schema):
+    profiles=load_profiles()
+    packet=observation(Selection('v4','P2',1), profiles, (100, 2), [3,-1,.7], [0,0,0,1])
+    packet['schema_version']=schema
+    with pytest.raises(ValueError, match='unsupported'):
+        validate_observation(packet, profiles)

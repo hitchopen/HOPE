@@ -1,17 +1,25 @@
-# Policy models
+# Receive policies
 
-The published build_1 policy is complete and selected by the default runtime:
+The field catalog contains FT48-137000 and FT89-159000. Each bundle under
+`foxglove_policies/` includes the ONNX actor, deploy and Planner parameters,
+a receive-only marker and its launcher. Both policies use PPQ004 and normal mocap play. Follow the [field setup checklist](../../../docs/operations/field_setup_checklist.md) for NatNet or VRPN acquisition and acceptance.
+Each model's `manifest.json` gives its asset paths and SHA-256 digests.
 
-```text
-models/model_21800/policy/
-├── exported/policy.onnx       # obs[1,110] + time_step[1,1] -> actions[1,31]
-└── params/deploy.yaml         # joint/action/PD/timing contract
-```
+FT48-137000 is the SuperMimic 1.0 release (author: dongc1). To use, train and test it, see the
+[English guide](../../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) or the
+[中文指南](../../../hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md).
 
-Run it with `../scripts/run_pingpong_sim.sh`, or pass
-`--policy-dir models/model_21800/policy` to the native runner. See
-[`../../../docs/MODEL_21800.md`](../../../docs/MODEL_21800.md).
+The native package and the reference simulator default to FT48-137000.
+For native packaging of FT89, pass
+`--policy-dir a3_deploy/a3_deploy_example/models/foxglove_policies/model159000/ft89_159000/policy`
+as an absolute path when invoking the example packager.
 
-To exercise another compatible actor in the Python harness, pass
-`--onnx /path/to/policy.onnx`. New native-runner exports should keep the same
-`policy/{exported,params}` directory layout.
+The Console's "Body tilt" row (policy roll / pitch from the pelvis IMU instead of the mocap) appears only for a
+model whose installed launcher supports it: `run_a3_pingpong.sh` exports `HOPE_BASE_TILT_FROM_IMU=1` when the file
+`base_tilt_from_imu` next to it contains `1`, and the Runner then takes roll and pitch from the IMU and heading and
+position from the mocap. A launcher that does not read that file always uses the mocap and the row stays hidden; the
+FT48 137000, FT89 159000 and FT128 163000 launchers are of this kind.
+
+For reproducing experiments with retired actors, use the repository tree at
+`27dedcd580f0b84043b8d617949e5be5424018f6`. This revision also contains the
+21800 Gate3 bundle and the 14600 training baseline.

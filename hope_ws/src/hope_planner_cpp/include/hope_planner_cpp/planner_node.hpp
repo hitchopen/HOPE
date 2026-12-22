@@ -2,6 +2,7 @@
 
 #include "hope_planner_cpp/audit_logger.hpp"
 #include "a3_deploy/session_home_contract.hpp"
+#include "hope_planner_cpp/ball_y_filter.hpp"
 #include "hope_planner_cpp/batch_physics_estimator.hpp"
 #include "hope_planner_cpp/flight_packet.hpp"
 #include "hope_planner_cpp/incoming_trajectory.hpp"
@@ -27,6 +28,8 @@
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 #include <std_srvs/srv/trigger.hpp>
+#include <rcl_interfaces/srv/set_parameters_atomically.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 #include <atomic>
 #include <condition_variable>
@@ -56,6 +59,13 @@ class PlannerNode final : public rclcpp::Node {
     bool valid = false;
     std::int64_t receipt_steady_ns = 0;
     std::int64_t source_stamp_ns = 0;
+    // Audit only. Wall-clock source age includes clock offset; receipt gaps use steady time.
+    std::int64_t receipt_wall_ns = 0;
+    double receive_gap_ms = std::numeric_limits<double>::quiet_NaN();
+    double source_gap_ms = std::numeric_limits<double>::quiet_NaN();
+    double max_receive_gap_ms = 0.0;
+    std::uint64_t received = 0;
+    std::uint64_t invalid = 0;
   };
 
   struct CalibrationSample {
@@ -98,6 +108,11 @@ class PlannerNode final : public rclcpp::Node {
   BallPhysics physics_;
   TableParams table_;
   PlannerConfig planner_config_;
+  // Written and read only on the solver thread, once per packet.
+  bool return_spin_v1_enabled_ = false;
+  int solve_return_spin_mode_ = 0;  // 0 native, 1 prior, 2 fused, 3 fallback
+  Vec3 solve_effective_spin_ = Vec3::Zero();
+  double solve_spin_observe_ms_ = 0.;
   EstimatorConfig estimator_config_;
   SpinEstimatorConfig spin_estimator_config_;
   FutureContactConfig future_contact_config_;
@@ -129,11 +144,18 @@ class PlannerNode final : public rclcpp::Node {
   a3_deploy::SessionHomeReceipt solve_home_; // solver thread only
   bool solve_home_valid_ = false;
   bool solve_posture_stable_ = false;
-  std::mutex hit_speed_scale_publish_mutex_;
   std::atomic<double> hit_speed_scale_{1.0};
   std::string hit_speed_scale_state_file_;
   std::atomic<double> last_command_hit_speed_scale_{NAN};
   rclcpp::Service<rcl_interfaces::srv::SetParametersAtomically>::SharedPtr hit_speed_scale_service_;
+  // Serialize live updates from Stage 3 input selection through publication.
+  std::mutex flight_time_publish_mutex_;
+  std::atomic<double> flight_time_override_s_{NAN};
+  double solve_flight_time_s_ = NAN; // solver thread only
+  std::atomic<double> last_command_flight_time_requested_s_{NAN};
+  std::atomic<double> last_command_flight_time_s_{NAN};
+  std::string flight_time_state_file_;
+  rclcpp::Service<rcl_interfaces::srv::SetParametersAtomically>::SharedPtr flight_time_service_;
   RuntimePlaneReference runtime_plane_;
   PlaneSelection solve_plane_; // solver thread only
   std::uint64_t plane_flight_counter_ = 0;
@@ -141,10 +163,22 @@ class PlannerNode final : public rclcpp::Node {
   rclcpp::Service<rcl_interfaces::srv::SetParametersAtomically>::SharedPtr plane_mode_service_;
   double session_home_max_age_s_ = 0.5;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr home_subscription_;
+  std::atomic<std::uint64_t> target_turn_evaluations_{0};
+  std::atomic<std::uint64_t> base_pose_age_exceeded_commands_{0};
+  std::atomic<std::uint64_t> base_receipt_stale_rejections_{0};
+  std::atomic<std::uint64_t> base_source_stale_rejections_{0};
+  std::uint64_t health_previous_base_received_ = 0;
   std::mutex calibration_mutex_;
   std::deque<CalibrationSample> calibration_samples_;
 
   Schema2Packer schema2_packer_;
+  // The trajectory epoch of the last valid wire command: packets of the same epoch (a streaming
+  // packetizer) are revisions of one flight, a new epoch is a new physical flight.
+  std::uint64_t last_wire_epoch_ = 0;
+  // TEST ONLY (Gate3): the strike the Planner believes is off by Gaussian errors in arrival time, y and z
+  // (s, m, m at 0.40 s of notice; one draw per trajectory epoch), as the real predictions are. Zero = off.
+  std::vector<double> test_prediction_error_{0.0, 0.0, 0.0};
+  bool test_prediction_error_stream_ = false;
   std::unique_ptr<AuditLogger> audit_logger_;
   std::unique_ptr<AuditLogger> flight_packet_audit_logger_;
 
@@ -154,6 +188,7 @@ class PlannerNode final : public rclcpp::Node {
   rclcpp::Subscription<hope_msgs::msg::BallFlightPacket>::SharedPtr
       flight_packet_subscription_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr base_subscription_;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr runner_home_subscription_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr robot_pose_subscription_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr flat_publisher_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr base_publisher_;
@@ -189,6 +224,12 @@ class PlannerNode final : public rclcpp::Node {
   std::string session_id_;
   bool post_net_one_shot_enabled_ = true;
   double max_target_turn_deg_ = 40.0;
+  BallYFilter ball_y_filter_;
+  std::string ball_y_filter_state_file_;
+  std::mutex ball_y_filter_publish_mutex_;
+  rclcpp::Service<rcl_interfaces::srv::SetParametersAtomically>::SharedPtr ball_y_filter_service_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr ball_y_filter_markers_publisher_;
+  std::atomic<std::uint64_t> ball_y_filter_rejections_{0};
   double target_turn_max_pose_age_s_ = 0.2;
   bool target_turn_reject_stale_pose_ = true;
   bool flight_packet_input_enabled_ = false;
@@ -203,6 +244,11 @@ class PlannerNode final : public rclcpp::Node {
 
   double swing_side_split_y_ = -0.25;
   double swing_side_hysteresis_y_ = 0.04;
+  std::vector<double> swing_side_fh_y_range_;
+  std::vector<double> swing_side_bh_y_range_;
+  std::atomic<double> runner_home_y_{std::numeric_limits<double>::quiet_NaN()};
+  std::atomic<double> runner_home_x_{std::numeric_limits<double>::quiet_NaN()};
+  std::vector<double> x_hit_home_support_range_;
   std::string swing_side_reference_mode_ = "live_base_v1";
   // An explicit pre-flight session-boundary freeze owns HOME when requested;
   // otherwise the first valid solve does. Process-start base packets can

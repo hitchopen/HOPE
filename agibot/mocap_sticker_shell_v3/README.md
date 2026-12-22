@@ -1,30 +1,64 @@
 # A3 dual-mode marker shell v3
 
-**17-station v3 revision, 2026-10-11: seven front + ten rear. Printable mesh geometry checked;
-physical fit, hardware retention and crash testing remain required.**
-The v3 model name and printable filenames are unchanged.
+**2026-11-01: engraved v3 shell with the same 17 stations and P1/P2 marker coordinates.**
+The rear half carries HITCH OPEN and a second line, **○ P1 · X P2**, above the cooling vent and below the marker stations.
+Every station has a nearby recessed installation symbol: circle for P1 only,
+X for P2 only, and circled X for shared P1/P2 stations. The flat optical seats
+are untouched. Both halves are revised; the flush pin is unchanged.
 
-Imported from [HOPE commit 10b1bd710c074cf9851a3ca2f63494dc23a39e06](https://github.com/hitchopen/HOPE/commit/10b1bd710c074cf9851a3ca2f63494dc23a39e06).
-Meshes, coordinate tables, workbook and PDF retain that commit's bytes. This
-checkout keeps the tested rigid-body name **`UCB_P1`** in the Motive asset and
-its companion authoring files; marker geometry, IDs and pivot are unchanged.
-On 2026-10-13 the operator reported this asset usable after testing. The
-upstream reports below retain their original offline evidence scope.
+Printable mesh geometry is checked; physical fit, retention, tracking and crash
+testing remain required. The v3 name and printable filenames are unchanged.
+The unengraved masters came from
+[HOPE commit 10b1bd710c074cf9851a3ca2f63494dc23a39e06](https://github.com/hitchopen/HOPE/commit/10b1bd710c074cf9851a3ca2f63494dc23a39e06).
+The revised manufacturing masters use the unengraved baseline at commit
+c3ddf258; baseline identities and final checks are recorded in the validation files.
+Coordinate tables, workbook, optical import files and runtime profiles retain
+their previous bytes; the STL hashes and manufacturing provenance are updated.
 
 The default localization mode remains **`motive_live`**: it uses the selected
 body's current NatNet ModelDef without binding to a file SHA-256, marker count
 or reference layout. A fresh calibration JSON is not required by that mode.
 The marker monitor derives its expected count from the current definition.
 
-For **ChingMu / CMTracker over VRPN**, the single matching 17-sticker import file
-[A3_v3_17_stickers.json](vrpn_asset/A3_v3_17_stickers.json) is packaged in
-[vrpn_asset/](vrpn_asset/README.md). It uses the same
-nominal `pelvis_link` origin and ROS axes, without Motive's native Y-up mapping.
-The existing Foxglove/VRPN profile calls this design **V4**; the CAD folder
-name remains v3. VRPN has no live ModelDef, so its setup/verification workflow
-is separate from `motive_live`.
+For **ChingMu / CMTracker over VRPN**, use [P1.json](vrpn_asset/P1.json) or
+[P2.json](vrpn_asset/P2.json) with the corresponding installation below.
+Both preserve nominal `pelvis_link` and ROS axes; neither uses Motive's Y-up
+mapping. Their internal names are `UCB_P1` and `UCB_P2` for HOPE routing.
+The updated **V4** runtime profile carries the two different 12-marker definitions;
+the CAD folder remains v3. VRPN has no live ModelDef. Matching
+[OptiTrack P1/P2 assets](motive_asset/README.md) now use the same selected points
+with Motive's native unit/axis encoding.
 
-## What changed
+## Engraved installation symbols
+
+| Engraving | Use | Stations |
+|---|---|---|
+| Circle (○) | P1 only | S13, S14, S16, S19, S21 |
+| X | P2 only | S06, S07, S08, S15, S17 |
+| Circled X (⊗) | P1 and P2 | S04, S05, S11, S12, S18, S20, S22 |
+
+Symbols are engraved in the exterior skin beside the 20 mm mount feet, not in
+the 12 mm sticker faces. Most sit below a mount; S13/S14/S18/S19 sit above
+their mounts to avoid thin side-edge regions. Symbols are 6 mm across with
+0.7 mm strokes, recessed 0.4 mm along the local engraving axis.
+The rear wordmark uses Arial Bold, approximately 60.94 × 7.50 mm and 0.60 mm
+deep; its top points toward the upper shell edge. It lies at CAD Y=-15.75 to
+-8.25 mm, above the cooling vent and below the rear stations.
+A second engraved line, **○ P1 · X P2**, is centred below the wordmark at
+CAD Y=-24 mm. It is approximately **16.57 × 2.50 mm** and **0.40 mm** deep;
+Its circle, separator dot and X are explicit geometric shapes, with 0.35 mm
+legend-symbol grooves. The 7.50 mm trademark remains visually dominant.
+The legend's top is 7.00 mm below the wordmark's bottom edge; the cooling vent remains clear.
+The smallest sampled remaining wall under this line is **2.112 mm**.
+
+![Engraved front and rear shell](documents/engraving_preview.png)
+
+The marks identify where to apply each player's 12 reflective stickers; they
+do not change the optical pattern or make shared-only observations unique.
+Keep all unused stations and engraving nonreflective. See the
+[engraving checks](documents/engraving_validation.json).
+
+## Preserved layout and previous restoration
 
 - All ten obsolete external marker bosses **and their screw bores** are removed,
   including f1 and b1-b5. Their locations are restored to smooth local shell skin.
@@ -32,7 +66,7 @@ is separate from `motive_live`.
   including their mounting holes; these locations retain the smooth
   base-shell skin. No holes were cut through the pelvis-fitting interior.
 - The **front seven are unchanged: S11, S12, S13, S19, S20, S21, S22**.
-  Half A is byte-for-byte identical to the preceding release.
+  The engraving changes adjacent exterior skin; all seven front mounts are protected.
 - Restored **S06, S07, S08, S15, S17**, completing rear upper row
   **S04-S08** and rear middle row **S14-S18** (five each). These are the
   original asymmetric station locations, not newly regularized rings.
@@ -51,8 +85,8 @@ is separate from `motive_live`.
 
 | File | Use |
 |---|---|
-| [Half A](printable/a3_marker_shell_v3_half_a.stl) | Front half, one fused solid; 74,536 triangles |
-| [Half B](printable/a3_marker_shell_v3_half_b.stl) | Rear half, one fused solid; 99,132 triangles |
+| [Half A](printable/a3_marker_shell_v3_half_a.stl) | Front half, one fused solid; 92,456 triangles |
+| [Half B](printable/a3_marker_shell_v3_half_b.stl) | Rear half, one fused solid; 131,182 triangles |
 | [Flush pin](printable/a3_marker_shell_v3_flush_pin.stl) | Unchanged central-hole pin; print up to 17 for sticker mode |
 | [OpenSCAD model](a3_marker_shell_v3.scad) | Assembly preview and individual-part print placement |
 | [Instructions](output/pdf/A3_marker_shell_v3_instructions.pdf) | Installation, printing checks, station drawings and translation table |
@@ -72,6 +106,36 @@ These are fused STL manufacturing masters, not the earlier overlapping STEP
 assembly or partial previews. A repaired analytic STEP is not supplied.
 
 ## Marker installation
+
+### P1 / P2: one print, two optical patterns
+
+| Installation | Apply 12 reflective stickers | Leave these five nonreflective |
+|---|---|---|
+| P1, user-specified order | S19, S20, S11, S12, S22, S21, S13, S14, S04, S05, S16, S18 | S06, S07, S08, S15, S17 |
+| P2, calculated selection | S04, S05, S06, S07, S08, S11, S12, S15, S17, S18, S20, S22 | S13, S14, S16, S19, S21 |
+
+P1 has seven front and five rear stickers; P2 has four front and eight rear.
+The exterior engravings change the STL bytes. Mounting stations, bores, fitting
+surfaces, OpenSCAD placement and CAD transforms are preserved.
+Use the [updated illustrated instructions](output/pdf/A3_marker_shell_v3_instructions.pdf)
+for front/rear views, a 360-degree installation map and per-asset point indices.
+Keep unused sites nonreflective under the actual cameras' IR illumination.
+
+The shared stations are **S04, S05, S11, S12, S18, S20, S22**. Seven is the
+minimum possible overlap: 12 + 12 - 17 = 7. Thus **no such pair can guarantee
+distinct identity from every partial view**. In particular all five P2-only
+sites are rear sites; a front-only P2 observation is a subset of P1. Six or
+seven visible shared points can still be ambiguous despite `minMarker: 6`.
+
+P2 is the optimum of the documented CAD screening criterion over all 792
+maximum-separation candidates: minimize nonshared four-point, then three-point
+distance-signature similarities at 2 mm, followed by angular coverage criteria.
+The selected pattern has zero additional four-point candidates at that tolerance,
+but the shared subsets remain exactly identical. This is not a measured vendor
+recognition threshold or an all-view guarantee. See the
+[analysis and assumptions](documents/player_pattern_analysis.json) and
+[asset guide](vrpn_asset/README.md). Verify both bodies together under actual
+occlusion and reacquisition before relying on player identity.
 
 For sticker mode, install the **3.45 mm diameter x 1.30 mm long** central pin
 flush, then centre a **12 mm reflective sticker, 0.20 mm total thickness**,
@@ -98,19 +162,26 @@ improves local visibility but does not guarantee tracking at grazing angles.
 
 ## Verification and limits
 
-Both serialized halves pass current Trimesh/MeshLab checks: closed, manifold,
-consistently oriented, one connected part, no duplicate or degenerate triangles,
-and **zero detected self-intersections**. Their assembled mesh intersection
-volume is zero. All ten rear stations pass 49 probes each for flat 12 mm tops,
-3.4 mm bores and 4.6 mm blind depth, within 0.001 mm. The previously checked
-front geometry is unchanged. FreeCAD was not rerun on the new rear mesh.
+Both engraved STL halves are closed, manifold, consistently oriented, one connected
+part each, with no degenerate faces. Their assembled intersection volume is zero.
+All 17 mount volumes (20.7 mm protected diameter, including foot, blind bore and
+nut pocket) differ from baseline by less than 0.003 mm³. Across all stations,
+816 annular top probes remain on the original 12 mm faces within 0.001 mm,
+and 17 bore-axis probes retain the 4.6 mm blind depth. Vent and seam regions
+are unchanged. Coordinates, workbook, reflective-sticker assets, runtime profiles
+and the flush pin are byte-identical to baseline.
 
-A comparison of **84,425 rear surface points outside the five restored
-footprints** found maximum distance to the new mesh of **0.00000296 mm**;
-none exceeded 0.001 mm. This includes the unchanged interior and structural
-features within the sampled surface, not a certified global distance bound.
-Earlier base repairs and original CAD tessellation errors remain documented.
-These are geometric checks, not a physical fit certificate.
+The finished engraving floors were sampled along each local engraving axis.
+The smallest sampled remaining material path is **1.836 mm** under the rear
+wordmark; station symbols retain at least **1.974 mm** in the sampled paths.
+These are dense local ray checks, not a certified global wall minimum or a
+strength test. Material removal outside the engraving cutters is below
+0.003 mm³ per half. See the per-mark probes in engraving_validation.json.
+
+The prior unengraved masters had independent MeshLab self-intersection checks;
+MeshLab and FreeCAD were not rerun on this shallow exterior-marking revision.
+Historical restoration/repair checks remain under the baseline entry in
+printability_validation.json and in geometry_repair_status.md.
 
 Most restored sites sample near 2.5 mm wall thickness. The f1 restoration has
 an approximately **1.50 mm local edge gap** in a vertical-ray audit; configure
@@ -150,138 +221,85 @@ does not require this table or receipt; see the
 
 ## Supplied OptiTrack asset and station evidence
 
-- [Original A3.motive](motive_asset/source/A3.motive) and
-  [A3.csv](motive_asset/source/A3.csv) are byte-for-byte copies of the user's
-  16-point export, retained for traceability. **Do not use the unfiltered
-  16-point asset for the revised 17-station shell.**
-- [A3_v3_17_stickers.motive](motive_asset/A3_v3_17_stickers.motive) and its
-  [CSV](motive_asset/A3_v3_17_stickers.csv) define the **pelvis-aligned `UCB_P1`**
-  offline candidate. The CSV is its coordinate companion.
-  Original Points **3, 9, 13** (removed S23, S03, S02) and unmatched **Point 15**
-  are excluded. The measured constellation is rigidly reframed to the nominal
-  CAD `pelvis_link` origin and axes; **measured pair distances are preserved**,
-  rather than replacing the observations with ideal CAD points. Diameters,
-  constraint UUIDs and streaming ID `9` are unchanged for those 12 points.
-  Member IDs **1-12** retain their existing order. Restored **S06, S07, S08,
-  S15, S17** are appended as members **13-17** using nominal CAD sticker
-  coordinates and nominal 12 mm diameters. **They have no observations in
-  the supplied A3 export; visibility is not yet confirmed.**
-- The old learned `constraint_graph` is omitted: its undocumented statistics
-  cannot be extended honestly from unmeasured points. The 136 visualization
-  stick pairs are complete, but **native import without that cache is unverified**.
-  Test-import in an isolated Motive project and save a fresh export. If rejected,
-  create the asset with Motive's API from the supplied pivot-relative
-  [authoring data](motive_asset/P1_stickers_definition.json) /
-  [header](motive_asset/P1_stickers_marker_data.h), then export it natively.
-  That alternative uses ideal CAD for all 17 points, not the mixed measured
-  candidate; record the resulting mapping and verify it live. Do not fabricate
-  graph weights or operate from this candidate without validation.
-- [Station mapping](documents/optitrack_station_mapping.csv) records the
-  original Point number, filtered member ID and physical Sxx identity.
-  The 12 previously retained stations have geometric matches in both source files:
-  rigid-fit RMS **1.395 mm**, maximum **1.853 mm**. This confirms presence in
-  the source asset, **not continuous visibility or an approved runtime calibration**.
-  These accuracy statistics exclude the five nominal additions.
-- The filtered native file passes XML/reference/coordinate checks but has
-  **not been imported and re-exported in Motive**. Import into an isolated
-  project first; the candidate preserves the source body UUID and can replace
-  that body if imported into the same project. Confirm body name `UCB_P1`, 17
-  markers and a unique streaming ID, save a fresh native export, restart
-  NatNet and perform the live verification described below.
+Use [P1.motive](motive_asset/P1.motive) and [P2.motive](motive_asset/P2.motive):
+12 markers each, internally named **UCB_P1 / UCB_P2**, streaming IDs **9 / 10**,
+with distinct body and marker UUIDs. They use the same station selections and
+nominal CAD optical centres as the ChingMu pair. See the
+[import guide](motive_asset/README.md) and [coordinate/hash manifest](motive_asset/asset_manifest.json).
 
-This checkout already supplies `UCB_P1` for table side P1. For table side P2,
-use `UCB_P2`. Preserve the aligned geometry and pivot. Default `motive_live`
-accepts the selected body's current definition; `motive_asset` is an optional
-pinned check against this 17-marker file. Only explicit `calibration` mode
-requires a measured `calibration/ucb_robot_to_pelvis.json` receipt.
+These native XML candidates pass offline checks; **Motive import/re-export and
+live tracking are not verified**. Resolve existing name/streaming-ID collisions
+in a backed-up project. The undocumented learned graph is omitted rather than
+invented. Do not use the historical all-17 import for either 12-sticker installation.
 
 ### Pelvis origin and ROS axes: no extra default correction
 
-The aligned asset targets **`pelvis_link` at its origin, X forward / Y left /
-Z up in the ROS stream**. The default `UCB_P1 → pelvis_link` is therefore:
+Both new bodies target nominal **pelvis_link**, X forward / Y left / Z up.
+The intended fixed correction is translation **[0,0,0] m**, quaternion
+**[0,0,0,1] xyzw**, not a measured physical-calibration result.
 
-```text
-translation (m):    [0, 0, 0]
-quaternion (xyzw):  [0, 0, 0, 1]
-```
+Native offsets store `[pelvis_x, pelvis_z, -pelvis_y]` in metres. Set Motive
+Streaming **Up Axis = Z Up** and retain
+`topics.rigid_body_markers.modeldef_y_up_to_z_up: true`. Do not convert twice,
+subtract either subset's centroid, reset pivot/orientation or rotate P2 locally.
+The moving world-to-body pose and world/table calibration remain separate.
 
-See [identity default](motive_asset/P1_to_pelvis_link_default.json). It is an
-explicit offline expectation, **not an approved runtime receipt**.
+Default `motive_live` accepts the selected live definition without a file pin.
+Optional `motive_asset` now pins the selected player's **12-marker** geometry.
+Rebuild/install the contract, relay and both assets together. The older measured
+`stickers_v3` calibration tool requires all 17 sites and does not support this
+pair; do not reuse its receipts or manually approve identity defaults.
 
-Motive's native asset storage and the ROS streaming convention are different:
-the file stores `[pelvis_x, pelvis_z, -pelvis_y]` (X forward, Y up, Z right).
-Set **Motive Streaming → Up Axis = Z Up**, and retain the bridge's
-`topics.rigid_body_markers.modeldef_y_up_to_z_up: true`. Its existing
-`(x,y,z) → (x,-z,y)` MODELDEF conversion then yields the aligned ROS frame.
-**Do not add another 90-degree pose rotation or reapply the old pivot offset.**
-Simply placing raw ROS xyz values in this native file would apply the basis
-change twice in the configured pipeline. The frame convention is covered by
-the [Motive streaming settings](https://docs.optitrack.com/motive/data-streaming#up-axis)
-and the repository's recorded MODELDEF field verification; this particular
-Motive 3.5 asset still needs an import and stream check.
+### Historical measurement evidence (not current imports)
 
-The production CAD solver recovers identity from the serialized, converted
-asset to numerical precision (translation below 1e-10 m; quaternion-vector
-components below 1e-9). That is an offline consistency test, not physical
-accuracy: the original measured subset remains 1.395 mm RMS / 1.853 mm maximum.
-The five nominal additions are not new calibration evidence.
-The robot/world pose still rotates as the robot moves; only the **fixed local
-UCB_P1-to-pelvis correction** is intended to be identity. World/table calibration
-is unaffected.
+Original user exports and correspondence evidence are preserved under
+[documents/source_evidence/optitrack/](documents/source_evidence/optitrack/README.md),
+outside both import folders. The old generated 17-point asset/CSV and unapproved
+identity reference are maintained regression fixtures, not deployable imports.
+Obsolete all-17 authoring helpers and their stale validation summary were removed;
+Git history retains them.
 
-After importing, do not use Motive **Reset Location / Reset Orientation**:
-those reset the pivot to the marker centroid or re-align it to the world axes,
-undoing this registration. See [Motive pivot controls](https://docs.optitrack.com/motive/rigid-body-tracking#adjusting-a-rigid-body-pivot-point).
-Optional measured calibration can verify the installation; expect an approximately
-identity result. A significant correction is a setup discrepancy to investigate,
-not a reason to force the saved values to identity. Receipts from the earlier
-12-point layout (including the pelvis-aligned revision) are rejected by the new
-table hash, station list and asset-frame revision. Never manually mark the default approved.
-
-The untouched `source/A3.motive` retains its old arbitrary frame. The separate
-`P1_stickers_definition.json` and header remain **ideal CAD** authoring references
-in CAD station order, not copies of the measured aligned asset. Their proposed
-member IDs differ from that asset's order. Resolve the actual MODELDEF by verified
-names or geometric matching.
-See [asset correspondence report](documents/optitrack_asset_correspondence.json).
+The original measured subset fit was **1.395 mm RMS / 1.853 mm maximum**;
+five restored rear sites had no original observations. This does not validate
+the current all-nominal P1/P2 installations or continuous visibility. Use the
+current [manifest](motive_asset/asset_manifest.json) for player coordinates.
+The operator's 2026-10-13 report concerned the historical asset, not this pair.
 
 ## Supplied ChingMu / VRPN asset
 
-- [A3_v3_17_stickers.json](vrpn_asset/A3_v3_17_stickers.json), body `UCB_P1`.
+- [P1.json](vrpn_asset/P1.json), 12 stickers, body `UCB_P1`, numeric ID 1.
+- [P2.json](vrpn_asset/P2.json), 12 stickers, body `UCB_P2`, numeric ID 2.
 - [Import, origin/axis checks and runtime selection](vrpn_asset/README.md).
 
-This single release asset uses the same filename stem and internal `UCB_P1`
-body name as `A3_v3_17_stickers.motive`. It follows the supplied CMTracker JSON
-format and matches the existing runtime **V4 P1** profile byte-for-byte.
-Existing runtime P1/P2 profiles remain unchanged for compatibility; both use
-the same pelvis-local geometry. Configure the site body name (`UCB_P1` or
-`UCB_P2`) and unique IDs in CMTracker as needed, without requiring a separate
-P2 release file or changing the marker coordinates.
-
-The asset has 17 nominal sticker centres in
-`pelvis_link` millimetres, **X forward / Y left / Z up**, with identity `Rbc`.
-No centroid subtraction, old pivot offset or P2-local rotation is applied.
-It intentionally uses the nominal CAD table rather than the mixed
-measured/nominal Motive constellation above. Both modes target the same
-pelvis datum; their point coordinates are not interchangeable native formats.
+These replace the former single 17-point ChingMu import. Each release file is
+byte-identical to its updated V4 runtime counterpart; deploy the matching
+catalog and profile reader together. They follow the supplied CMTracker schema,
+retaining `minMarker: 6` and other tracking settings. Each contains 12 nominal
+sticker centres in `pelvis_link` millimetres, **X forward / Y left / Z up**,
+with identity `Rbc`. No centroid subtraction, old offset or P2-local rotation
+is applied. Both use selected rows of the same unchanged CAD table, not the
+historical mixed measured/nominal constellation. The new Motive P1/P2 pair uses
+these same CAD points after basis/unit conversion.
 
 Import this definition into CMTracker, not into the ROS VRPN client. Confirm
 the importer preserves the local pivot/axes and separately verify the server's
 world frame and stream units before enabling localization. Native import/
 re-export and physical calibration are not established by these offline files.
-Use `pants_profile:=v4` for this hardware; the legacy ten-ball `v3` calibration
-layout is different. No existing runtime profile or Motive asset is changed.
+Use `pants_profile:=v4` for these installations; the legacy ten-ball `v3`
+calibration layout is different. V2 remains unchanged.
+Do not use the 17-marker Motive definition with a 12-sticker installation.
 
-## Source records and engineering archive
+## Release contents and source records
+
+The release contains the final fused STLs, OpenSCAD print-placement entry point,
+installation guide and preview, coordinate tables, optical import assets and
+validation/provenance records. Temporary CAD builders, layout-planning files,
+trial meshes and scratch documents are not included.
+
+The existing [player-pattern authoring tool](tools/generate_player_patterns.py)
+is retained for maintaining the released P1/P2 optical definitions and guide.
+Maintained regression tests live under `hope_ws/src/hope_bringup/test/`.
 
 The repository [license](../../LICENSE) and original source records are
-unchanged. Neutral product naming does not remove provenance or applicable
-attribution requirements.
-
-Testing scripts, failed conversions, rejected repairs and superseded models
-remain recoverably in the local Git-ignored `.engineering_archive/`; they are
-not distributed release files. The release folder contains the checked parts,
-OpenSCAD entry point, instructions/TF tables, asset and provenance files, and
-geometry-validation reports. The unchanged original A3 exports are source
-evidence, not disposable test output. Maintained regression tests live under
-`hope_ws/src/hope_bringup/test/` and are not installed as robot runtime programs.
+unchanged. The original A3 exports remain source evidence. Historical material
+in the pre-existing ignored `.engineering_archive/` is separate from this release.

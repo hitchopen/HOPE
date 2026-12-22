@@ -4,6 +4,10 @@
 > [deploy_and_gate3.md](../operations/deploy_and_gate3.md). Dated reports and
 > legacy wrappers below retain their original scope; they do not replace the
 > current two-file scene workflow or establish a new run's verdict.
+>
+> **SuperMimic 1.0 (ft48_137000, 2026-12-01):** the policy takes 10 observation frames (`obs[1, 1100]`). Gate 3 runs at
+> `station_x: -0.58`, with `return_physics.yaml` loaded and the venue y filter off. Results and known limits are in
+> [PROGRESS.md](../PROGRESS.md). ft48 has not passed Gate 3 certification.
 
 Status: Partial (parity procedure operational and used to gate the 2026-07-02 sim-to-real; formal per-checkpoint acceptance thresholds still to be recorded)
 

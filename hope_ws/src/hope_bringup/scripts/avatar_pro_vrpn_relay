@@ -34,7 +34,10 @@ import math
 import time
 
 from std_msgs.msg import Bool, String
+from table_side_transform import AutomaticTableFrame
 from vrpn_pants_contract import Selection, load_profiles, normalize_pose, observation, update_selection, validate_vrpn_setup
+from source_time_rate_gate import SourceTimeRateGate
+from world_frame_selection import normalize_world_frame, source_to_canonical
 
 import rclpy
 from geometry_msgs.msg import PointStamped, Pose, PoseArray, PoseStamped, TransformStamped
@@ -43,6 +46,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from tf2_ros import TransformBroadcaster
 
 _POSE_TYPE = "geometry_msgs/msg/PoseStamped"
+_ROBOT_KEY = "ROBOT"  # a tracker named after the robot; resolved to the selected body per pose
 
 
 @dataclass
@@ -64,6 +68,9 @@ class AvatarProVrpnRelay(Node):
         self.declare_parameter("ppt_object", "PPT")
         self.declare_parameter("p1_object", "UCB_P1")
         self.declare_parameter("p2_object", "UCB_P2")
+        # A robot body named after the robot, not after a table end: it feeds whichever of
+        # UCB_P1 / UCB_P2 the lifecycle config selects, so P1 / P2 does not have to match its name.
+        self.declare_parameter("robot_object", "UCB_A3")
         # How to track the ball: "auto" = motion-based detection (fallback),
         # "rigid_body" = pin to the named rigid body in ball_object.
         self.declare_parameter("ball_tracking_mode", "auto")
@@ -101,12 +108,20 @@ class AvatarProVrpnRelay(Node):
         self.declare_parameter("pants_profile", "v2")
         self.declare_parameter("table_side", "P1")
         self.declare_parameter("follow_lifecycle_config", False)
+        # Layout of the VRPN world: "hope" is already the canonical table frame;
+        # "center_*" has its origin at the table-surface centre (world_frame_selection.py).
+        # Not to be confused with world_frame above, the frame_id of the relayed poses.
+        self.declare_parameter("world_frame_selection", "hope")
+        self.declare_parameter("debug_session_id", "")
         self.declare_parameter("server", "")
         self.declare_parameter("port", 3883)
         self._profiles = load_profiles()
         self._selection = Selection(str(self.get_parameter("pants_profile").value),
                                     str(self.get_parameter("table_side").value))
         self._follow_config = bool(self.get_parameter("follow_lifecycle_config").value)
+        self._source_layout = normalize_world_frame(self.get_parameter("world_frame_selection").value)
+        self._table_frame = AutomaticTableFrame()
+        self._frame_source_ns = None
         self._config_seen = None
         self._config_error = "waiting for Foxglove CONFIRM CONFIG" if self._follow_config else ""
         self._observation_pub = self.create_publisher(String, "/hope/mocap/vrpn_observation", 10)
@@ -125,6 +140,7 @@ class AvatarProVrpnRelay(Node):
         self._ppt_object = str(self.get_parameter("ppt_object").value)
         self._p1_object = str(self.get_parameter("p1_object").value)
         self._p2_object = str(self.get_parameter("p2_object").value)
+        self._robot_object = str(self.get_parameter("robot_object").value)
         self._position_scale = float(self.get_parameter("position_scale").value)
         if self._position_scale != 1.0:
             self.get_logger().info(
@@ -176,6 +192,10 @@ class AvatarProVrpnRelay(Node):
             depth=max(1, int(self.get_parameter("input_qos_depth").value)),
         )
         self._sensor_qos = sensor_qos
+        # A pelvis is a current pose, so prefer the newest measurement if
+        # callbacks fall behind. Ball tracking still consumes its history.
+        self._body_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
         self._latest: dict[str, PoseStamped] = {}
         self._tf_broadcaster = TransformBroadcaster(self)
@@ -203,6 +223,12 @@ class AvatarProVrpnRelay(Node):
                 PoseStamped, str(self.get_parameter("p2_pose_topic").value), sensor_qos
             ),
         }
+        self._player_position_publishers = {
+            name: self.create_publisher(PoseStamped, f"/hope/mocap/players/{name}", self._sensor_qos)
+            for name in ("UCB_P1", "UCB_P2")
+        }
+        self._player_position_gates = {name: SourceTimeRateGate(30.0)
+                                       for name in self._player_position_publishers}
 
         # topic -> ("PPT"|"UCB_P1"|"UCB_P2"|"ball"|"ball_candidate")
         self._subs: dict[str, object] = {}
@@ -230,11 +256,14 @@ class AvatarProVrpnRelay(Node):
         try:
             document = json.loads(msg.data)
             validate_vrpn_setup(document, server=str(self.get_parameter("server").value),
-                                port=int(self.get_parameter("port").value), scale=self._position_scale)
+                                port=int(self.get_parameter("port").value), scale=self._position_scale,
+                                world_frame=self._source_layout)
             selected = update_selection(self._selection, document)
             if selected.revision < 1:
                 raise ValueError("waiting for confirmed lifecycle configuration")
             if selected != self._selection:
+                self._table_frame = AutomaticTableFrame()
+                self._frame_source_ns = None
                 self._latest.clear()
                 self._motion.clear()
                 self._ball_topic = None
@@ -254,6 +283,9 @@ class AvatarProVrpnRelay(Node):
         spec = self._profiles[self._selection.profile]
         text = (f"VRPN · {self._selection.profile.upper()} · {spec['marker_count']} nominal points · "
                 f"{self._selection.body} · pelvis_link · pose-only; live geometry NOT verified")
+        text += f" · world_frame={self._source_layout} · physical_end={self._table_frame.side or 'UNKNOWN'}"
+        if self._table_frame.fault:
+            text += " · BLOCKED: " + self._table_frame.fault
         if not self._config_ready():
             text += " · BLOCKED: " + (self._config_error or "lifecycle configuration stale")
         self._profile_match_pub.publish(Bool(data=False))
@@ -299,6 +331,8 @@ class AvatarProVrpnRelay(Node):
             return "UCB_P1"
         if sender == self._p2_object:
             return "UCB_P2"
+        if self._robot_object and sender == self._robot_object:
+            return _ROBOT_KEY
         if self._ball_name:
             return "ball" if sender == self._ball_name else None
         return "ball_candidate"
@@ -317,7 +351,7 @@ class AvatarProVrpnRelay(Node):
                 PoseStamped,
                 topic,
                 lambda msg, t=topic, k=key: self._on_pose(t, k, msg),
-                self._sensor_qos,
+                self._body_qos if key in ("UCB_P1", "UCB_P2", _ROBOT_KEY) else self._sensor_qos,
             )
             self._topic_key[topic] = key
             if key == "ball_candidate":
@@ -377,6 +411,52 @@ class AvatarProVrpnRelay(Node):
         if not self._config_ready():
             self._latest.clear()
             return
+        if key == _ROBOT_KEY:
+            key = self._selection.body
+        # Validate raw input before publishing global evidence or latching a frame.
+        source_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        now_ns = self.get_clock().now().nanoseconds
+        if source_ns <= 0 or not 0 <= now_ns - source_ns <= 500_000_000:
+            return
+        try:
+            p, q = msg.pose.position, msg.pose.orientation
+            if msg.header.frame_id not in ("", self._world_frame):
+                raise ValueError("VRPN world frame does not match configured world")
+            if key in self._player_position_publishers:
+                normalize_pose((p.x, p.y, p.z), (q.x, q.y, q.z, q.w),
+                               self._position_scale, self._selection,
+                               world_frame=self._source_layout)
+            # Table-end evidence and the end latch below use the canonical table
+            # world, so a centre-origin stream keeps the x < 0 / x > 2.74 m ends.
+            canonical_xyz, canonical_q = source_to_canonical(
+                self._source_layout,
+                (p.x * self._position_scale, p.y * self._position_scale, p.z * self._position_scale),
+                (q.x, q.y, q.z, q.w))
+            if key in self._player_position_publishers and self._player_position_gates[key].accept(source_ns):
+                raw_player = PoseStamped()
+                raw_player.header.stamp = msg.header.stamp
+                raw_player.header.frame_id = "hope_table_global"
+                (raw_player.pose.position.x, raw_player.pose.position.y,
+                 raw_player.pose.position.z) = canonical_xyz
+                norm = math.sqrt(sum(v * v for v in canonical_q))
+                (raw_player.pose.orientation.x, raw_player.pose.orientation.y,
+                 raw_player.pose.orientation.z, raw_player.pose.orientation.w) = (
+                    v / norm for v in canonical_q)
+                self._player_position_publishers[key].publish(raw_player)
+            if key == self._selection.body:
+                if self._frame_source_ns is not None and source_ns <= self._frame_source_ns:
+                    return
+                self._table_frame.observe(canonical_xyz)
+                self._frame_source_ns = source_ns
+            if (self._table_frame.side is None or self._table_frame.fault or
+                    self._frame_source_ns is None or
+                    not 0 <= now_ns - self._frame_source_ns <= 500_000_000):
+                self._latest.clear()
+                return
+        except ValueError as exc:
+            self._latest.clear()
+            self.get_logger().warning(f"table frame unavailable: {exc}", throttle_duration_sec=2.0)
+            return
         try:
             normalized = self._normalize(msg, position_only=key in {"ball", "ball_candidate"})
         except ValueError as exc:
@@ -389,7 +469,8 @@ class AvatarProVrpnRelay(Node):
                 p, q, stamp = normalized.pose.position, normalized.pose.orientation, normalized.header.stamp
                 self._observation_pub.publish(String(data=json.dumps(observation(
                     self._selection, self._profiles, (stamp.sec, stamp.nanosec),
-                    (p.x, p.y, p.z), (q.x, q.y, q.z, q.w)), allow_nan=False)))
+                    (p.x, p.y, p.z), (q.x, q.y, q.z, q.w),
+                    self._table_frame.side), allow_nan=False)))
             if self._publish_tf:
                 self._broadcast_tf(key, normalized)
             return
@@ -459,7 +540,9 @@ class AvatarProVrpnRelay(Node):
                                   and 0.5 <= q_norm <= 1.5)
         input_q = raw_q if not position_only or ball_orientation_valid else (0, 0, 0, 1)
         position, quaternion = normalize_pose((p.x, p.y, p.z), input_q,
-                                               self._position_scale, self._selection)
+                                               self._position_scale, self._selection,
+                                               physical_table_side=self._table_frame.side,
+                                               world_frame=self._source_layout)
         if position_only and not ball_orientation_valid:
             quaternion = (0.0, 0.0, 0.0, 0.0)
         normalized = PoseStamped()

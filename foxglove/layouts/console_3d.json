@@ -1,0 +1,26 @@
+{
+  "configById": {
+    "hope-a3-console.HOPE Live Telemetry!telemetry": {},
+    "hope-a3-console.HOPE Live 3D!scene": {},
+    "hope-a3-console.HOPE A3 Console!operator": {
+      "liveStatusOwnsPreview": true
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1,
+    "messageOrder": "receiveTime"
+  },
+  "layout": {
+    "direction": "column",
+    "first": "hope-a3-console.HOPE Live Telemetry!telemetry",
+    "second": {
+      "direction": "row",
+      "first": "hope-a3-console.HOPE Live 3D!scene",
+      "second": "hope-a3-console.HOPE A3 Console!operator",
+      "splitPercentage": 46
+    },
+    "splitPercentage": 8
+  }
+}

@@ -7,9 +7,7 @@ const test = require('node:test');
 const ts = require('typescript');
 const source = fs.readFileSync(path.join(__dirname, '../src/mocapSetup.ts'), 'utf8');
 const exportsObject = {};
-vm.runInNewContext(ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS },
-}).outputText, { exports: exportsObject });
+Object.assign(exportsObject, require('./loadSource.cjs')('mocapSetup'));
 const { mocapSetupCommand } = exportsObject;
 const config = {
   laptop_wifi_ip: '10.42.20.1', hdu_wifi_ip: '10.42.20.10', mdu_internal_ip: '10.42.10.12',
@@ -28,7 +26,7 @@ test('VRPN setup carries the confirmed fields through the real shell argument bo
   const args = capture(mocapSetupCommand(config, 'model21800_20261015T010203Z'));
   assert.deepEqual(args, ['foxglove/helpers/hope-lifecycle', 'start-laptop',
     'model21800_20261015T010203Z', '10.42.20.1', '10.42.20.10', '10.42.10.12', 'NONE',
-    'P2', 'OPTITRACK', 'DEFAULT', 'new_20261015', 'vrpn', '192.168.100.99', '3883', 'mm', 'v4']);
+    'P2', 'OPTITRACK', 'DEFAULT', 'new_20261015', 'vrpn', '192.168.100.99', '3883', 'mm', 'v4', 'false']);
 });
 
 test('Motive and none select distinct setups; standalone session is generated only in the shell', () => {
@@ -51,4 +49,11 @@ test('Mac command retains capture settings and points to the configured operator
   const command = mocapSetupCommand({ ...config, operator_profile: 'mac' });
   assert.match(command, /configured Mac operator container/);
   assert.equal(capture(command)[11], 'vrpn');
+});
+
+test('the selected world frame is the sixteenth helper argument only for a robot that reports it', () => {
+  const args = capture(mocapSetupCommand({...config, world_frame: 'center_xpos'}, 'model21800_20261015T010203Z'));
+  assert.equal(args.length, 18);
+  assert.deepEqual(args.slice(-2), ['false', 'center_xpos']);
+  assert.equal(capture(mocapSetupCommand({...config, world_frame: ''}, 'model21800_20261015T010203Z')).length, 17);
 });
