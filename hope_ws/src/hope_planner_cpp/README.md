@@ -1,12 +1,8 @@
 # hope_planner_cpp
 
-Deterministic C++17 Planner for the `model_21800` hardware contract. This is
-the only supported ROS Planner runtime for production, Foxglove and Gate 3.
-The ROS production path contains a non-recursive, bounce-aware batch physics estimator, the
-Stage 2 trajectory predictor, the complete Stage 3 racket solve, and revisioned
-Schema-2/Schema-3 publishers. Schema 2 remains exactly 19 doubles; Schema 3
-preserves fields 1..18 and appends `reach_level`/`swing_foot_sign`. It contains
-no EKF, covariance, Kalman gain, or chi-square admission logic.
+The C++17 Planner pairs the Laptop flight packetizer with the HDU trajectory predictor and racket solver. The [four field bundles](../../../a3_deploy/a3_deploy_example/models/README.md) use schema 4 (20 doubles including the Runner's HOME epoch), PPQ004 physics and a model-specific Planner profile. The `model21800` filenames identify shared configuration files. Legacy schemas 2 and 3 and the optional schema-5 per-flight reference have separate contracts.
+
+The field profiles enable spin-aware return planning. [Incoming ball prediction](#incoming-ball-prediction) controls how the Laptop estimates the incoming trajectory. These switches do not change the paddle contact coefficients in [return_physics.yaml](config/return_physics.yaml) or the RL training environment.
 
 In production, `hope_ball_flight_packetizer` consumes `/poses/planner_full`
 from either the VRPN or NatNet relay. Every original ball exposure enters the
@@ -15,16 +11,9 @@ does not decimate that input. At least 24 samples spanning 80 ms are required.
 The exposure stamps are preserved; a gap over 20 ms starts a fresh fit segment.
 The expected 300 Hz rate is an input contract, not proof of the camera's live rate.
 
-A detector-only pre-roll identifies incoming motion and the opponent turnaround.
-After net crossing, the packetizer maintains the current ball state and previews
-the future hit. Unobserved table contact uses flight/contact/flight propagation;
-a measured post-contact state predicts the remaining flight. The production
-`batch_single_flight_only` fit never includes a table impulse: a pending reversal
-is temporarily unfit, then samples through contact+8 ms are excluded and only
-the latest post-contact segment is fitted. Insufficient post-contact history
-never falls back to a mixed pre/post-contact fit. Only the raw samples actually
-fitted are put in the immutable packet, so the HDU independently reproduces a
-single free-flight fit.
+A detector pre-roll identifies incoming motion and the opponent turnaround. With `pre_net` enabled, a flight can commit from X = 2.2 m before net crossing. Otherwise the gate is the net. An unobserved table bounce is predicted by propagating flight, contact and the remaining flight.
+
+The default `batch_single_flight_only` fit excludes the table impulse. A pending reversal temporarily prevents fitting. After contact the fit skips the first 8 ms and uses the new segment. The optional post-bounce prior can use the pre-contact prediction to constrain a short new segment. By default that correction can revise an existing command only.
 
 Submission is scheduled by `predicted_hit - policy_lead - transport_budget -
 solve_budget - policy_tick`, with production defaults 350+30+5+20 = 405 ms. There is no
@@ -42,10 +31,9 @@ same value as an explicit override. Packet-to-actor tail latency has not yet
 been field-qualified for this budget.
 The policy lead remains explicit and must match the loaded model's trained
 actor-entry support; `step_dt=20 ms` supplies the separate policy tick allowance.
-These changes do not enable mid-swing target revisions or alter Runner admission.
+With `stream` enabled the packetizer can issue new revisions until the configured cutoff. Without it the committed packet is final.
 
-`hope_planner_cpp_node` runs one estimator/Stage-2/Stage-3 solve per immutable
-flight. The packet is retransmitted at 0/5/15 ms and deduplicated on the HDU.
+`hope_planner_cpp_node` solves each distinct accepted packet once. Retransmissions at 0/5/15 ms are deduplicated on the HDU.
 Both packet endpoints use RELIABLE, KEEP_LAST(8), VOLATILE, and a 100 ms
 lifespan. The laptop hands writes to a bounded worker so DDS backpressure does
 not stall mocap callbacks. Both original freeze and final observation times
@@ -66,18 +54,20 @@ deadlines are rejected. The horizontal angle is measured from the robot's
 current heading to the strike point. The shared production profile now uses
 `max_target_turn_deg: 180.0`, disabling angular rejection at the operator's
 request. The earlier 40 degree limit can be restored explicitly in the profile;
-the C++ default remains 40 degrees. Unavailable or stale base poses are still
-rejected. This parameter is read at startup, so changing the YAML requires a
-controlled Planner restart.
+the C++ default remains 40 degrees. The shared YAML sets `target_turn_reject_stale_pose: false`. Pose age over 200 ms is audited. Availability and validity checks still apply. A YAML change requires a controlled Planner restart.
 There is no additional confidence, stability-frame, READY, or balance gate.
 
 Audit CSV creation is exclusive and refuses to truncate an existing attempt.
 There is no Planner process-lock gate; operations should still start one
 publisher per field attempt so its evidence has unambiguous ownership.
 
-The Ball quaternion supplies a causal angular-velocity estimate. The
-`model14600_spin_contact.yaml` overlay enables a shared future-contact
-predictor on both Laptop and HDU: valid spin with coherence >= 0.4 uses
+### Historical model14600 comparison
+
+The following coefficients and shadow-only Magnus result describe the earlier
+`model14600_spin_contact.yaml` experiment. For current field settings use
+[PPQ004](config/ball_physics_ppq004_20261020.yaml). In that experiment the
+Ball quaternion supplied a causal angular-velocity estimate. The Laptop and HDU
+used the same future-contact predictor. Valid spin with coherence ≥ 0.4 used
 `tangential_gain=0.348260`, effective `omega_scale=2/3`, and the existing
 vertical restitution 0.96. Missing or incoherent spin retains the original
 0.20/0.96 effective zero-spin model. Magnus remains shadow-only. This changes
@@ -159,8 +149,7 @@ colcon test --packages-select hope_planner_cpp
 colcon test-result --verbose
 ```
 
-After sourcing the workspace, the supported Planner launch loads the hardware
-settings, full return-contact settings, and selected PPQ004 ball profile:
+After sourcing the workspace, the standalone launch below loads shared hardware, return-contact and PPQ004 settings. For managed play use the [model-specific field deployment](../../../a3_deploy/a3_deploy_example/models/README.md).
 
 ```bash
 source install/setup.bash
@@ -182,14 +171,7 @@ coefficients, and return solver settings. A base hardware file alone does not
 configure the full return model. Select another measured ball profile explicitly
 with the launch argument `ball_profile:=/absolute/path/to/profile.yaml`.
 
-The shared hardware configuration is `config/model21800_hardware.yaml`; it
-deliberately remains Schema 2 with optional reach disabled so legacy
-model21800/V17 consumers are not silently upgraded. A Schema27 112-D artifact
-must explicitly layer `config/schema28_optional_reach.yaml` after the shared
-profile. The overlay enables deterministic training-screened labels; it is not
-trajectory, deployment, HDU ARM, or field qualification evidence. The current
-profile values alone do not establish which parameters a deployed process uses
-or qualify its prediction accuracy.
+[The shared hardware YAML](config/model21800_hardware.yaml) selects `racket_flat_schema: 4` with optional reach disabled. Confirm the actual HDU parameters, model profile and Runner HOME together. The legacy [optional reach overlay](config/schema28_optional_reach.yaml) is specific to compatible artifacts.
 
 The default selected ball profile is
 `config/ball_physics_ppq004_20261020.yaml`; its YAML values supply the drag,
@@ -344,7 +326,7 @@ HDU ARM replay and supported-robot field test have passed.
 
 ### PPP3/PPP4 ball y filter and Foxglove Ready controls
 
-`model21800_hardware.yaml` enables the filter by default with the P1 interval
+The four field bundles start with the filter **disabled**. Check live diagnostics for saved overrides. The standalone `model21800_hardware.yaml` enables the filter with the P1 interval
 `[-1.30, -0.5543593239924284]` metres. The operator adjusted the right boundary
 to -1.30 on 2026-10-22; the left boundary retains its measured PPP3 value.
 `config/ball_y_filter_ppp3_ppp4_20261015.receipt.json` records the raw topics,
@@ -362,8 +344,7 @@ duplicate, missing, nonfinite or reversed fields reject the entire request.
 Acknowledgement waits for previous publication to finish. Subsequent commands
 use the new range, without cancelling an already engaged swing.
 
-Hardware saves accepted settings atomically to
-`/var/lib/hope-lifecycle/planner_y_filter.state` and reloads them at startup.
+The Planner saves accepted settings atomically to `ball_y_filter_state_file` and reloads them at startup. The shared hardware YAML uses `/var/lib/hope-lifecycle/planner_y_filter.state`. Each field profile has a separate path, e.g. `/var/lib/hope-lifecycle/ft166_196000_y_filter.state`.
 The file is versioned text: `1 enabled min_y_m max_y_m`. A failed save leaves
 live settings unchanged; corrupt saved state prevents startup. Empty
 `ball_y_filter_state_file` makes changes session-only for tests/simulation.
@@ -379,10 +360,7 @@ CSV audits include the applied bounds and rejection reason.
 thin orange bars along the tabletop x direction, two numeric y labels, and
 a faint green lane clipped to the tabletop. Disabled bounds are gray with
 OFF labels and no fill. Markers expire after three seconds without Planner
-updates. The shipped console/control layouts enable this topic; existing
-custom 3D layouts must enable it once. Draft and disconnected UI states never
-claim to be the applied lane. The filter limits lateral strike admission and
-is not a physical balance guarantee.
+updates. The field Console draws the draft locally. Use Planner diagnostics to verify the applied range. The filter limits lateral strike admission.
 
 ### Body pose timing audit
 
@@ -403,14 +381,11 @@ geometry-admissible commands crossing either age threshold, once per command;
 `base_receipt_stale_rejections_total` and `base_source_stale_rejections_total`
 count actual rejections and stay zero in audit mode. Compare these with
 `target_turn_evaluations_total`; they are not per-frame or time-fraction metrics.
-The setting is read at startup. Do not restart only Planner inside a surviving
-schema-2 Runner session: its sequence counter resets and Runner can reject the
-new sequence as reordered. Use a complete managed lifecycle restart when the
-robot session is active.
+The setting is read at startup. When testing older deployments without persistent wire identity, restarting only the Planner can reset the sequence counter. See the wire identity settings below.
 
 ### Runtime hit speed scale
 
-`hit_speed_scale` defaults to `1.0` at startup. The dedicated
+Initial `hit_speed_scale` is 1.0 for FT48 and FT128, 0.85 for FT89 and 0.80 for FT166. Saved settings take precedence. The dedicated
 `/hope/planner/set_hit_speed_scale` (`rcl_interfaces/srv/SetParametersAtomically`)
 accepts exactly one `scale` double, finite and nonnegative, while Planner is running.
 It scales all three components of the planned racket velocity before command
@@ -422,8 +397,7 @@ Exact question-bank fixtures lock the scale to 1 and ignore saved settings. When
 `hit_speed_scale_state_file` is configured, updates are saved atomically before
 acknowledgement and restored on restart. An invalid saved file fails startup;
 a failed write leaves the live value unchanged. Without a saved file, the startup
-parameter (default 1) applies. Hardware config uses
-`/var/lib/hope-lifecycle/planner_hit_speed_scale.state`. Diagnostics report
+parameter applies. The shared hardware YAML uses `/var/lib/hope-lifecycle/planner_hit_speed_scale.state`. Field profiles use a per-model file, e.g. `/var/lib/hope-lifecycle/ft166_196000_hit_speed_scale.state`. Diagnostics report
 `hit_speed_scale_persistent`, `hit_speed_scale`,
 `hit_speed_scale_configurable`, and `hit_speed_scale_last_command`; the last value
 is NaN until a valid target is published. CSV rows include their applied scale.
@@ -467,16 +441,16 @@ read at startup, so changing its ROS parameter value alone does not update the
 constructed predictor. The normal finite-data, deadline, frame and policy
 reachability checks still apply. Neither mode establishes physical hit accuracy.
 
-## Operator ball-state gate (PR #119, Console 1.9.3)
+## Operator ball-state gate
 
 The operator-side C++ packetizer classifies normalized P1/P2 ball tracks and
 filters both ball channels. Local Ready arms OPPONENT_SERVE; local Serve arms
 SERVE; local Stand/Stop holds the gate closed until explicit Ready/Serve.
 Runner feedback does not control this classifier. Pelvis/base traffic remains
 independent. Forecasts are advisory and cannot reject a measured trajectory.
-A held ego serve requires explicit local Ready before a fresh opponent serve.
+A short input gap clears the fit while preserving the logical shot. A shot expires 1.5 s after its start or last observed bounce, whichever is later. Incoming launch evidence requires at least 1.2 m/s toward the receiver. An observed return can qualify even when the preceding bounce was missed. See [the classifier](src/laptop_play_state.cpp) and [the field thresholds](config/model21800_flight_packetizer.yaml).
 
-Install the matching packetizer, bringup launch files and Console 1.9.3.
+Install the matching packetizer, bringup launch files and [field Console](../../../foxglove/extensions/hope-a3-console/README.md).
 Foxglove Desktop requires one-time pairing with the runtime's private
 `hope-ball-controls.key`; status is at `http://127.0.0.1:8768/ball-state`.
 See [state rules, installation, tests and rollback](../../../docs/operations/laptop_ball_states.md).
@@ -502,34 +476,38 @@ and predicted duration respectively (NaN before a valid target). The prediction
 is before hit-speed scaling, not measured flight time. CSV adds
 `flight_time_requested_s` and `return_flight_time_s` without changing wire schemas.
 
-`flight_time_state_file` enables atomic save-before-acknowledgement and restart
-restoration; hardware config uses `/var/lib/hope-lifecycle/planner_flight_time.state`.
+With `flight_time_state_file` configured, the Planner saves before acknowledgement and restores on restart. The shared YAML uses `/var/lib/hope-lifecycle/planner_flight_time.state`. Each field profile has a separate file, e.g. `/var/lib/hope-lifecycle/ft166_196000_flight_time.state`.
 Invalid saved state fails startup; write failure leaves the active value unchanged.
 Exact question-bank fixtures ignore saved overrides and reject live updates.
 
-### Runtime incoming-ball switches
+## Incoming ball prediction
 
-`hope_ball_flight_packetizer` exposes its prediction options as `std_srvs/srv/SetBool`
-services under `ft89_features_topic` (`/hope/planner/ft89_features/<name>`, remapped to
-`/hope/planner/ft48_features/<name>` for the FT48 family) and publishes
-`[active, requested]` masks on that topic. A change is queued for the next ball.
+Both [managed bridges](../../README.md#managed-field-inputs) use `HOPE_PACKETIZER_PROFILE` to choose the Laptop overlay and a per-model directory under `~/.local/share/hope-foxglove/`. The table shows startup defaults before any saved overrides.
+
+| Profile | Packetizer overlay | ROS namespace under `/hope/planner/` | State directory | Enabled by default |
+| --- | --- | --- | --- | --- |
+| `model137000` (FT48) | [FT48](config/ft48_137000/model21800_flight_packetizer.yaml) | `ft48_features` | `ft48-controls` | `pre_net` |
+| `model159000` (FT89) | [FT89](config/ft89_159000/model21800_flight_packetizer.yaml) | `ft89_features` | `ft89-controls` | `pre_net`, `stream`, `serve_spin`, `flight_spin` |
+| `model163000` (FT128) | FT48 | `ft48_features` | `ft128-controls` | `pre_net` |
+| `model196000` (FT166) | FT48 | `ft48_features` | `ft166-controls` | `pre_net` |
+
+The [packetizer](src/flight_packetizer_node.cpp) exposes controls only when `ft89_feature_state_file` is set. Each `std_srvs/srv/SetBool` service appends the switch name to the namespace, e.g. `/hope/planner/ft48_features/own_spin`. The namespace itself carries `std_msgs/msg/UInt8MultiArray` with `[active, requested]` masks every 400 ms and on changes. The first six changes queue for the next ball. The seventh acts on the classifier immediately without replacing an in-flight fit.
 
 | Bit | Name | Setting |
 | --- | --- | --- |
 | 1 | `pre_net` | commit gate at x = 2.2 m instead of the net |
-| 2 | `stream` | `adaptive_stream_period_s` = 0.02 s instead of 0 |
+| 2 | `stream` | Update every 20 ms until 40 ms before strike |
 | 4 | `serve_spin` | `first_bounce_spin_enabled` |
 | 8 | `flight_spin` | `flight_spin_enabled` |
 | 16 | `own_spin` | `own_bounce_spin_enabled` |
 | 32 | `bounce_prior` | `batch_post_bounce_prior_enabled` |
+| 64 | `bounce_serve` | `play_state_incoming_striker_bounce_is_serve` (off by default) |
 
-Bits 1–8 are saved in `ft89_feature_state_file`; bits 16 and 32 are saved shifted down
-in `<ft89_feature_state_file>.ext`, so the first file keeps its 0–15 range and stays
-readable by an earlier build. A missing file leaves those switches at their yaml values.
+When `bounce_serve` is enabled, the first far-side bounce of an incoming return before net crossing can start a new serve if the approach speed reaches `play_state_incoming_serve_min_speed_mps` (default 1.5 m/s). Otherwise that return ends the point.
 
-`bounce_prior` (post-bounce prior fit in `batch_physics_estimator.cpp`) only
-revises a stroke the stream already committed, so it needs `stream`. The Planner must fit
-with the same setting: the packetizer appends `+post_bounce_prior` to
+The state path ends in `mask` (low four bits, 0–15). `mask.ext` holds `(mask >> 4) & 3` and `mask.play` holds bit 64 as 0 or 1. Missing files leave the corresponding YAML or built-in defaults in effect.
+
+With `adaptive_post_bounce_prior_may_commit=false` (default), `bounce_prior` needs `stream` to revise an existing stroke. To reproduce the same fit on the HDU, the packetizer appends `+post_bounce_prior` to
 `BallFlightPacket.segment_boundary_reason` while the switch is active, and
 `hope_planner_cpp_node` enables the prior for that packet when its own
 `batch_post_bounce_prior_enabled` is true or the marker is present. No message or yaml

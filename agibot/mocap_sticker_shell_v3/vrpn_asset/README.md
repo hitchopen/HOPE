@@ -7,6 +7,8 @@ numeric IDs are 1 / 2. These files follow the supplied CMTracker native JSON
 schema, not a universal VRPN import format. Import and physical accuracy remain
 unverified; the checks described below are offline CAD checks.
 
+The [managed VRPN relay](../../../hope_ws/README.md#managed-field-inputs) also accepts a tracker named `UCB_A3`. Select **V4** and the P1/P2 pattern installed on the shell. The relay determines the physical end from the live pose after converting the source frame. Verify tracker units and the table origin separately from the asset's local millimetre coordinates.
+
 ## Install exactly the selected twelve
 
 | Body | Reflective stations, in asset array order | Five nonreflective stations |
@@ -108,8 +110,8 @@ physical calibration, and the changing world-to-body pose is not identity.
    `position_scale:=0.001` for mm or `1.0` for m. The HOPE table frame is Z-up,
    tabletop Z=0, X=[0,2.74], Y=[-1.525,0] m.
 5. Deploy the updated V4 catalog, its two runtime assets and profile reader
-   together. Select **ChingMu/VRPN**, **V4**, and the correct table side while
-   stopped. V4 remains the software alias for the v3 shell; V2 is unchanged.
+   together. Select **ChingMu/VRPN**, **V4** and the installed P1/P2 pants pattern while
+   stopped. V4 is the runtime name of the v3 shell. V2 is unchanged.
    The former identical 17-point V4 profiles do not describe these installations.
    Importing in CMTracker and selecting in Foxglove are separate operations.
 
@@ -117,14 +119,13 @@ For a pose-only check in a sourced ROS workspace:
 
 ```bash
 ros2 launch hope_bringup avatar_pro_hope_bridge.launch.py \
-  server:=<CMTracker_IP> follow_lifecycle_config:=false \
+  server:="<CMTracker_IP>" follow_lifecycle_config:=false \
   pants_profile:=v4 table_side:=P1 position_scale:=0.001 \
   start_flight_packetizer:=false
 ```
 
-For P2 use `table_side:=P2` with the imported `UCB_P2`. Choose the measured stream
-scale. This leaves `pelvis_asset_confirmed` and `world_frame_confirmed` false;
-enable them only after their checks pass. See the
+For the P2 pattern use `table_side:=P2` with the imported `UCB_P2`. This selects the pants asset. The relay latches the physical end separately. Choose the measured stream scale. This test leaves `pelvis_asset_confirmed` and `world_frame_confirmed` false.
+Enable them only after their checks pass. See the
 [VRPN operator procedure](../../../docs/operations/vrpn_pants_profiles.md).
 VRPN supplies poses, not ModelDef or a remotely measured geometry hash. A local
 profile hash cannot certify the server project or the physical installation.

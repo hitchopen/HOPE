@@ -43,7 +43,7 @@ upstream legacy launch files were removed because they bypassed the hardened
 ```bash
 source NatNet2ROS2/install/setup.bash
 ros2 launch motion_capture_tracking natnet2ros2.launch.py \
-  hostname:=<MOTIVE_PC_IP> interface_ip:=<ADAPTER_WIRED_IP>
+  hostname:="<MOTIVE_PC_IP>" interface_ip:="<ADAPTER_WIRED_IP>"
 ```
 
 This supported launch respawns the adapter after two seconds when a bounded
@@ -64,12 +64,12 @@ The NatNet 4.1+ decoder uses bounded section lengths and safely skips the new
 the Motive-installed native bitstream, so this path does not rely on requesting
 an older NatNet version.
 
-In normal operation the adapter publishes exactly one ROS 2 topic:
+The standalone default profile publishes one ROS 2 topic.
 
 - `/optitrack/poses`
   (`motion_capture_tracking_interfaces/msg/NamedPoseArray`)
 
-Each array contains only the available, exact case-sensitive rigid-body names
+With the standalone filter, each array contains only the available case-sensitive names
 `Ball`, `P1`, and `P2`, always in that order. Missing bodies are silently
 omitted. A selected, timestamp-valid NatNet frame containing none of those
 bodies is published as an empty array heartbeat. This exposes no additional
@@ -81,12 +81,13 @@ rigid bodies—including `Table`—as well as marker coordinates, skeletons, raw
 TF, and arbitrary assets are excluded from ROS 2.
 The downstream `optitrack_mct_relay` owns the per-body topics and TF output.
 
-The only exception is explicitly enabled P1 initialization on the external
-computer. For a setup procedure that requires marker capture, start with:
+The [managed A3 bridge](../hope_ws/README.md#managed-field-inputs) supplies its own filters and aliases. It accepts `UCB_A3` at either end and preserves `UCB_P1` / `UCB_P2` downstream. Select the correct source origin and Z-up streaming before checking the live pose. The default `motive_live` mode assumes that the imported pivot and axes already describe `pelvis_link`. Enable Labeled Markers in Motive for the visibility audit.
+
+For a standalone setup procedure requiring P1 marker capture, explicitly enable the marker topic.
 
 ```bash
 ros2 launch motion_capture_tracking natnet2ros2.launch.py \
-  hostname:=<MOTIVE_PC_IP> interface_ip:=<ADAPTER_WIRED_IP> \
+  hostname:="<MOTIVE_PC_IP>" interface_ip:="<ADAPTER_WIRED_IP>" \
   publish_p1_markers:=true
 ```
 
@@ -107,7 +108,7 @@ Set the maximum rate at launch:
 
 ```bash
 ros2 launch motion_capture_tracking natnet2ros2.launch.py \
-  hostname:=<MOTIVE_PC_IP> interface_ip:=<ADAPTER_WIRED_IP> \
+  hostname:="<MOTIVE_PC_IP>" interface_ip:="<ADAPTER_WIRED_IP>" \
   output_rate_hz:=200.0
 ```
 
@@ -182,7 +183,7 @@ timestamp mode:
 
 ```bash
 ros2 launch motion_capture_tracking natnet2ros2.launch.py \
-  hostname:=<MOTIVE_PC_IP> interface_ip:=<ADAPTER_WIRED_IP> \
+  hostname:="<MOTIVE_PC_IP>" interface_ip:="<ADAPTER_WIRED_IP>" \
   header_time:=ros
 ```
 
@@ -198,7 +199,7 @@ Same-host example:
 # Terminal 1: raw NatNet adapter
 source NatNet2ROS2/install/setup.bash
 ros2 launch motion_capture_tracking natnet2ros2.launch.py \
-  hostname:=<MOTIVE_PC_IP> interface_ip:=<ADAPTER_WIRED_IP>
+  hostname:="<MOTIVE_PC_IP>" interface_ip:="<ADAPTER_WIRED_IP>"
 
 # Terminal 2: HOPE relay and planner
 source NatNet2ROS2/install/setup.bash

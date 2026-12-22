@@ -5,6 +5,8 @@ a VRPN server such as ChingMu CMTracker/MCServer and publishes one
 `geometry_msgs/PoseStamped` topic per tracker/sensor. It does not contain the
 HOPE planner or the `/poses` aggregator.
 
+For A3 play, use the [managed VRPN bridge](../hope_ws/README.md#managed-field-inputs). It accepts the tracker `UCB_A3`, applies the selected source-frame conversion and determines the physical end from the live pose. Match the [pants asset](../agibot/mocap_sticker_shell_v3/vrpn_asset/README.md) to the robot. VRPN carries poses, so verify the pelvis pivot, axes, stream units and Z-up world origin independently.
+
 ## Build
 
 On a new Laptop, first create the Ubuntu 24.04/ROS 2 Jazzy `hope` environment
@@ -25,7 +27,7 @@ source install/setup.bash
 ```bash
 source VRPN2ROS2/install/setup.bash
 ros2 launch vrpn_mocap client.launch.yaml \
-  server:=<CHINGMU_SERVER_IP> port:=3883
+  server:="<CHINGMU_SERVER_IP>" port:=3883
 ```
 
 With `multi_sensor: true`, a tracker named `Ball` normally publishes
@@ -43,7 +45,7 @@ Override the cap at launch:
 
 ```bash
 ros2 launch vrpn_mocap client.launch.yaml \
-  server:=<CHINGMU_SERVER_IP> port:=3883 output_rate_hz:=200.0
+  server:="<CHINGMU_SERVER_IP>" port:=3883 output_rate_hz:=200.0
 ```
 
 Use `output_rate_hz:=0.0` to publish every accepted report. This parameter is

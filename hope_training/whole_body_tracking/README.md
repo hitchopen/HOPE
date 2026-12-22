@@ -1,7 +1,8 @@
 # model_14600 training task
 
-This checkout retains one task, `HOPEPingPong`, and its algorithm
-`ppo` (named `ppo_quiet` in the source branch), from `origin/main_improve@2b14b76d184643320c158ad938ab3cf6ba8a1624`.
+This directory documents the Isaac Lab baseline. For FT48 or FT166 checkpoints, fine-tuning and Gate3, use [SuperMimic](../supermimic_hope/README.md). The [FT166 tilt selection](../../foxglove/extensions/hope-a3-console/README.md#body-tilt) belongs to the field Runner and does not change this task's observations.
+
+The baseline uses `HOPEPingPong` with `ppo` (named `ppo_quiet` in the source branch) from `origin/main_improve@2b14b76d184643320c158ad938ab3cf6ba8a1624`. The stationary PPQ004 recipe below selects `HOPEPingPongStationaryRally` with `ppo_balanced_hold` under the same Gym registration.
 The task YAML is the flattened `HOPEPingPong -> HOPEPingPongQuiet ->
 HOPEPingPongTaskReference` inheritance chain, with all values unchanged.
 It exactly matches the resolved task embedded in the archived model_14600 ONNX.

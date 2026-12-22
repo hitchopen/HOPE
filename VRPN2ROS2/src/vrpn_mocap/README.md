@@ -20,8 +20,8 @@ source install/setup.bash
 
 ## Run
 
-```
-ros2 launch vrpn_mocap client.launch.yaml server:=<MOCAP_SERVER_IP> port:=3883
+```bash
+ros2 launch vrpn_mocap client.launch.yaml server:="<MOCAP_SERVER_IP>" port:=3883
 ```
 
 `client.launch.yaml` arguments:
@@ -74,17 +74,15 @@ vector is resized; normal HOPE rigid-body topics use sensor index 0.
 
 ## Inspect the data stream
 
-```
+```bash
 ros2 topic list
-ros2 topic echo /vrpn_mocap/<tracker>/pose_id_<N> --once
+ros2 topic echo /vrpn_mocap/Ball/pose_id_0 --once
 ```
 
 Raw topics live under the `/vrpn_mocap` namespace: `pose` per tracker with
 `multi_sensor: false`, or `pose_id_<N>` per sensor with `multi_sensor: true`
 (the bundled `client.launch.yaml` forces the latter, so a tracker named `Ball`
-publishes `/vrpn_mocap/Ball/pose_id_0`). The HOPE planner consumes a
-`geometry_msgs/PoseArray` with the ball at `ball_pose_index`; map or relay your
-tracker's ball pose onto that topic.
+publishes `/vrpn_mocap/Ball/pose_id_0`). For standalone testing, relay the ball pose to `/poses`. In managed A3 sessions the Avatar Pro relay publishes `/poses/planner_full` for the Laptop packetizer.
 
 ## Timestamp validation
 
@@ -101,8 +99,7 @@ packet-only test proves proprietary camera-exposure provenance.
 
 ## Runtime
 
-Launch this client independently. `hope_bringup` starts only the downstream
-`pose_to_posearray` adapter and planner.
+Launch this client separately for the standalone `hope_bringup.launch.py` example. The [managed field launch](../../../hope_ws/README.md#managed-field-inputs) starts its own client by default. It handles the selected source frame, robot tracker alias and physical end.
 
 ## License
 

@@ -2,9 +2,9 @@
 
 Default `motive_live` localization accepts the selected body's current ModelDef
 and assumes its imported pelvis pivot/axes. It requires no calibration JSON,
-fixed file hash or fixed marker layout. Console 1.8.13 reports live asset status
-and provides Refresh x_hit separately. The workflow below applies only when
-explicitly selecting `localization_source:=calibration start_calibration:=true`.
+fixed file hash or fixed marker layout. The [field Console](../foxglove/extensions/hope-a3-console/README.md#mocap-setup) reports live asset status. Runner captures shared HOME on policy entry. The [world-frame selector](../hope_ws/README.md#managed-field-inputs) changes source yaw and translation. [Pelvis IMU](../foxglove/extensions/hope-a3-console/README.md#body-tilt) changes the policy's tilt source. Neither verifies the physical pelvis pivot or table level.
+
+The workflow below applies only when explicitly selecting `localization_source:=calibration start_calibration:=true`.
 
 `ucb_robot_to_pelvis.json` is generated on the operator laptop by the attended
 **17-station v3 sticker calibration**. It contains installation-specific
@@ -46,7 +46,7 @@ must be defined and individually observed sufficiently during capture; they
 need not be visible simultaneously. The solver estimates the actual correction
 and checks residuals; it does not force an identity result.
 
-Use the manual/service workflow in the [calibration procedure](../agibot/README.md#v3-sticker-p1-to-pelvis-calibration) for measured mode while Runner remains in stationary `PD_STAND`. The current console shows live asset status; Refresh x_hit remains a separate action.
+Use the manual/service workflow in the [calibration procedure](../agibot/README.md#v3-sticker-p1-to-pelvis-calibration) for measured mode while Runner remains in stationary `PD_STAND`.
 
 - An accepted fit atomically replaces `calibration/ucb_robot_to_pelvis.json` on the
   laptop. It records approval, the fixed P1-to-pelvis transform, marker

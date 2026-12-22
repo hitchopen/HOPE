@@ -2,17 +2,16 @@
 
 For a new field computer or A3 robot, start with the [现场装机与验收清单 / field setup checklist](docs/operations/field_setup_checklist.md). It covers Linux capture, an independent Apple Silicon Mac, HDU and MDU installation, daily preflight and a three-machine recording check. The Mac desktop and its bridged Ubuntu guest have separate setup steps. [Mac field operator guide](docs/operations/mac_field_operator.md)
 
-The field release ships Console `2.2.0-beta.10.field.49`, the three-view layout, the [Live 3D layout](foxglove/layouts/console_3d.json) and the receive-only policy bundles listed in the [model catalog](a3_deploy/a3_deploy_example/models/README.md). Read both board catalogs for the selected model. Console changes since the last release are in the [Console changelog](foxglove/extensions/hope-a3-console/CHANGELOG.md). [Computer and robot checklist](docs/operations/field_setup_checklist.md)
+The field release includes [Foxglove Console `2.2.0-beta.10.field.49`](foxglove/extensions/hope-a3-console/CHANGELOG.md), the [three-view layout](foxglove/layouts/field_three_view.json) and the [Live 3D layout](foxglove/layouts/console_3d.json). The [model catalog](a3_deploy/a3_deploy_example/models/README.md) ships four receive-only PPQ004 bundles.
 
-**SuperMimic 1.0 (ft48_137000, author: dongc1):** use, training and Gate3 test guide in [English](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) and [中文](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md).
+| Start here | What to use |
+| --- | --- |
+| First installation | **FT48 137000** is the default. Follow [A3 deployment](#a3-deployment). |
+| Newer receive policy | **FT166 196000** includes a launcher with optional pelvis IMU tilt. [English guide](hope_training/supermimic_hope/docs/FT166_196000_EN.md) · [中文指南](hope_training/supermimic_hope/docs/FT166_196000_ZH.md) |
+| Train or resume | [SuperMimic](hope_training/supermimic_hope/README.md) includes FT48 and FT166 checkpoints, recipes and Gate3 instructions. Use Git LFS for training data and checkpoints. The deployment ONNX files are in regular Git. |
+| Run the field Console | [Setup and controls](foxglove/extensions/hope-a3-console/README.md) covers source frames, body tilt, incoming-ball prediction and recording. |
 
-Normal play now verifies the P1/P2 table end from raw mocap at START and returns
-to PD_STAND on base-stream or operator-link loss. A gap over 20 ms uses a marked
-last-pose hold without shortening mode admission or resetting the 1 s rescue
-deadline. Separate Console (2 s) and operator-computer (1 s) heartbeats
-protect normal mocap play only.
-Offline Kernel/Pure Serve and Teleop retain their existing behavior;
-see [deployment safety](docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
+**Operator link loss.** The native Runner in this tree monitors mocap progress during normal play. Its entry point does not enable a stop on Console or operator-relay heartbeat loss. Do not rely on disconnecting Foxglove to stop motion. See [Runner behavior](a3_deploy/a3_deploy_example/README.md#base-pose-freshness-and-operator-links).
 
 A3 operations: [ELink startup checks and runtime diagnostics](docs/operations/foxglove_lifecycle.md#elink-startup-checks-and-runtime-diagnostics)
 detect startup process/IPC and log failures without adding telemetry, battery or
@@ -38,12 +37,7 @@ retaining Python hardware orchestration. It isolates diagnostic traffic, adds
 explicit same-boot session recovery and exposes latency/queue metrics. Its guide
 covers parity tests, CPU measurement and attended deployment qualification.
 
-Deployment references: [model17400 build and deployment](docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment),
-[shared ball physics](docs/operations/ball_physics_calibration.md),
-[Foxglove recording and live Motive localization](foxglove/extensions/hope-a3-console/README.md),
-and the [v3 shell with P1/P2 12-sticker patterns](agibot/mocap_sticker_shell_v3/README.md).
-Training retains the model_14600 recipe as `task=HOPEPingPong algo=ppo`. The historical export and its measurements refer to the archived model tree.
-See the [30-ball Gate3 run and video](docs/gates/model14600_gate3_30balls_20261013.md).
+For [shared ball physics](docs/operations/ball_physics_calibration.md), [mocap configuration](mocap/README.md) and [pelvis marker installation](agibot/mocap_sticker_shell_v3/README.md), use the component guides. The [model17400 staging example](docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment) and [model14600 Gate3 run](docs/gates/model14600_gate3_30balls_20261013.md) document earlier releases.
 
 HOPE is an open platform for humanoid robot table tennis, developed by [Hitch Interactive](https://hitchinteractive.com) (Intelligent Racing Inc.) in collaboration with the [ROAR Platform](https://roar.berkeley.edu) at UC Berkeley. The challenge invites teams to deploy whole-body humanoid controllers that can rally a ping-pong ball against human opponents or other robots, using off-the-shelf humanoid hardware and an open-source perception and planning stack.
 
@@ -54,15 +48,16 @@ The repository includes SuperMimic and Isaac Lab training, a spin-aware ROS 2 Pl
 
 ## A3 deployment
 
-**FT48-137000 is receive-only.** The clone includes the ONNX, `deploy.yaml`, Planner profile and launcher, plus Foxglove Console `2.2.0-beta.10.field.49`, the three-view layout and the Live 3D layout. [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json)
+The steps below use the [FT48 release manifest](a3_deploy/a3_deploy_example/models/foxglove_policies/model137000/manifest.json). For FT166, use the [FT166 deployment instructions](hope_training/supermimic_hope/docs/FT166_196000_EN.md#2-deployment) throughout, including both catalogs, the matched Planner profile and the model-specific launcher.
 
 1. **Install the operator computer.** Use Ubuntu 24.04 with ROS 2 Jazzy. On Apple Silicon, run Foxglove Desktop on macOS and use a wired-bridged ARM64 Ubuntu 24.04 guest with its own LAN address for ROS 2 and mocap. [Field computer setup](docs/operations/field_setup_checklist.md#电脑首次安装) · [Mac field operator guide](docs/operations/mac_field_operator.md)
 2. **Install the matched robot packages.** Build the Rockchip ARM64 Runner for the target BSP and install it on the MDU alongside the FT48 bundle. Install the matching Planner profile and native operations services on the HDU, and the matching FT48 packetizer on the operator computer. Initialize `model137000` explicitly on both boards. With HOPE `STOPPED`, select **FT48 137000 · Receive only** and **PPQ004** in Foxglove, then verify both board selections and the policy and deploy hashes. [Robot installation and FT48 selection](docs/operations/field_setup_checklist.md#机器人首次安装)
-3. **Commission the venue connection.** Configure the actual network addresses, P1/P2, gripper, calibration and mocap source. Confirm the exact A3 firmware with the shipped ELink hardware and privilege checks before START. Record installation and live commissioning separately. [Motive / NatNet](docs/operations/foxglove_mocap_setup.md#motive--natnet) · [ChingMu / VRPN](docs/operations/foxglove_mocap_setup.md#青瞳--cmtracker--vrpn) · [ELink preflight](docs/operations/field_setup_checklist.md#a3-系统与-elink-预检)
+3. **Commission the venue connection.** Confirm the network, gripper, firmware, mocap source and [source coordinate frame](docs/interfaces/frames.md#selectable-source-frame-world_frame) while stopped. Select the HOPE corner or table-centre origin to match the incoming stream. With Motive, P1/P2 selects the physical end. With VRPN, it selects the pants asset and the live pose determines the end. Resolve any position warning before START. [ELink preflight](docs/operations/field_setup_checklist.md#a3-系统与-elink-预检)
+4. **Choose body tilt if available.** With the FT166 field launcher, use **Setup → Body tilt → Pelvis IMU** (配置 → 身体倾角 → 骨盆 IMU) while stopped. The choice is saved per model for the next START. Mocap is the default. IMU mode takes policy roll and pitch from the pelvis IMU and retains mocap heading and position. Verify mounting and frame alignment first. [Activation, checks and limitations](foxglove/extensions/hope-a3-console/README.md#body-tilt)
 
-START leaves the Runner in `PASSIVE`. Confirm the actual Runner and Planner identities before the attended Stand → Ready workflow. The required live checks cover a supported START → STOP cycle and clock-service restoration. Use a verified wired E-stop during HOPE sessions until the handheld E-stop is qualified through HAL handover. [Live qualification](docs/operations/robot_runtime_policy.md#required-live-validation-before-deployment) · [Vendor startup and handheld](docs/operations/robot_runtime_policy.md#vendor-handheld-and-status-display) · [Time Calibration](docs/operations/foxglove_lifecycle.md#pre-operation-clock-correction)
+START leaves the Runner in `PASSIVE`. Confirm the actual Runner and Planner identities before the attended Stand → Receive workflow. The required live checks cover a supported START → STOP cycle and clock-service restoration. Use a verified wired E-stop during HOPE sessions until the handheld E-stop is qualified through HAL handover. [Live qualification](docs/operations/robot_runtime_policy.md#required-live-validation-before-deployment) · [Vendor startup and handheld](docs/operations/robot_runtime_policy.md#vendor-handheld-and-status-display) · [Time Calibration](docs/operations/foxglove_lifecycle.md#pre-operation-clock-correction)
 
-Normal play verifies the P1/P2 table end from raw mocap at START and locks the side until STOP. The Runner requests `PD_STAND` on base-stream or operator-link loss. The operator computer classifies ball flight after the P1/P2 coordinate transform and forwards qualified opponent serves and rallies. Pelvis/base messages bypass the ball gate. [Deployment safety](docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss) · [Ball states and Console pairing](docs/operations/laptop_ball_states.md)
+During normal play, the operator computer classifies flight after coordinate conversion and forwards qualified opponent serves and rallies. Pelvis messages bypass the ball gate. The Runner marks an optical pose held after 20 ms and uses a 750 ms rescue limit for loss of real updates. [Runner timing](a3_deploy/a3_deploy_example/README.md#base-pose-freshness-and-operator-links) · [Ball states and Console pairing](docs/operations/laptop_ball_states.md)
 
 For service installation, rollback and testing, see the [native operations guide](foxglove/a3/native/README.md), [HDU monitor](foxglove/README.md#native-monitor-migration-and-verification) and [mocap configuration relay](foxglove/README.md#native-mocap-configuration-transport). The SuperMimic 1.0 guide covers FT48 tuning, training and Gate3 simulation. [English](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) · [中文](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_ZH.md)
 
@@ -77,7 +72,7 @@ transforms to `pelvis_link`. [V3 pelvis marker shell](agibot/mocap_sticker_shell
 ## How To Read This Repository
 
 For field acquisition and robot commissioning, use the [field setup checklist](docs/operations/field_setup_checklist.md). For a training or build workstation, use the [environment guide](docs/DISTROBOX_SETUP.md).
-Follow [QUICKSTART_A3_ISAAC.md](QUICKSTART_A3_ISAAC.md) to train or export your own.
+For training, choose the [FT48 and FT166 recipes](hope_training/supermimic_hope/README.md) or the [Isaac Lab quickstart](QUICKSTART_A3_ISAAC.md).
 The rest of the repository is organized into four layers:
 
 | Layer | What to read or run | Purpose |
@@ -85,13 +80,11 @@ The rest of the repository is organized into four layers:
 | Training and export | `hope_training/supermimic_hope/`, `QUICKSTART_A3_ISAAC.md`, `hope_training/whole_body_tracking/` | Train or evaluate SuperMimic in MuJoCo-Warp, or train and export a separate whole-body policy with Isaac Lab. |
 | Stable public contracts | `A3_ASSETS.md`, `docs/interfaces/`, `docs/POLICY_INTERFACE.md`, `docs/PLANNER_INTERFACE.md` | Frame conventions, joint order, the 110-D `hitter_pure` observation / 31-D action policy IO, ROS topics incl. the schema-tagged flat wire, `RacketCommand`, and asset expectations that stay stable when you integrate your own code. |
 | Deploy and simulation references | `apps/a3_mujoco_serve/`, `a3_deploy/`, `agibot/`, `docs/RUN_ON_AGIBOT.md` | The self-contained deterministic MuJoCo → DLS IK → CSV → high-level A3 serve app; the native C++ deploy runner with its gate/rehearsal scripts (`a3_deploy/a3_deploy_example/`) and the MuJoCo/AimRT simulation fork with the real ball plant (`a3_deploy/A3_MuJoCo_Sim/`); and Agibot-provided A3 materials. |
-| Background material | `NatNet2ROS2/`, `VRPN2ROS2/`, `hope_ws/`, `mocap/`, root `HOPE_*_Reference_Setup.md`, `REFERENCE_DOCS.md`, `ROADMAP.md` | The independent raw-mocap adapters and HOPE ROS 2 planner workspace (Python + C++ planners) for arena integration, the mocap frame/topic docs, the preserved design documents, and current scope/direction. |
+| Background material | `NatNet2ROS2/`, `VRPN2ROS2/`, `hope_ws/`, `mocap/`, root `HOPE_*_Reference_Setup.md`, `REFERENCE_DOCS.md`, `ROADMAP.md` | The independent raw-mocap adapters and HOPE ROS 2 workspace with the C++ packetizer and Planner for arena integration, the mocap frame/topic docs, the preserved design documents, and current scope/direction. |
 
 ## Reproduce the working environment on a new machine
 
-[`docs/DISTROBOX_SETUP.md`](docs/DISTROBOX_SETUP.md) is the single source of
-truth for workstation installation. It records the current working machine and
-provides complete copy-paste flows for two isolated environments:
+For the released receive policies, start with the [SuperMimic training environment](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md#31-environment). The [workstation setup](docs/DISTROBOX_SETUP.md) also covers two isolated environments for Isaac Lab and ROS 2.
 
 - `grasping`: a digest-pinned NVIDIA Distrobox with Isaac Sim 5.1.0, Python
   3.11, Isaac Lab 0.54.2, PyTorch 2.7.0+cu128 and `rsl_rl` 3.1.2;
@@ -103,6 +96,8 @@ setup. First reproduce the pinned environment and pass its CUDA/import/asset
 smoke; treat a later Isaac or PyTorch upgrade as a separate migration.
 
 ## Train and export with Isaac Lab
+
+This is the separate Isaac Lab workflow. For the FT48 and FT166 weights and their MuJoCo-Warp training recipes, use [SuperMimic](hope_training/supermimic_hope/README.md).
 
 ```bash
 # 1. Prepare the A3 Isaac asset (bundled racket-equipped URDF)
@@ -118,34 +113,27 @@ hope_isaac_py scripts/train.py task=HOPEPingPong algo=ppo headless=true \
     motion_file=../motions/preprocessed/hope_forehand.npz \
     motion_file_2=../motions/preprocessed/hope_backhand.npz
 
-# 3. Evaluate the checkpoint in Isaac
-hope_isaac_py scripts/evaluate.py \
-    --checkpoint logs/rsl_rl/agibot_a3_hitter_pingpong/<run>/model_<iter>.pt
+# 3. Set these to the run directory and checkpoint created by training.
+run_dir="logs/rsl_rl/agibot_a3_hitter_pingpong/<run>"
+checkpoint="$run_dir/model_<iter>.pt"
+hope_isaac_py scripts/evaluate.py --checkpoint "$checkpoint"
 
-# 4. Export the deployable actor -> <run>/exported/
-hope_isaac_py scripts/export_onnx.py \
-    --checkpoint logs/rsl_rl/agibot_a3_hitter_pingpong/<run>/model_<iter>.pt
-
-# 5. MuJoCo sim-to-sim check of the exported ONNX (real ball physics)
-python3 scripts/mujoco_eval_onnx.py \
-    --onnx logs/rsl_rl/agibot_a3_hitter_pingpong/<run>/exported/policy.onnx
+# 4. Export the actor, then evaluate it in MuJoCo.
+hope_isaac_py scripts/export_onnx.py --checkpoint "$checkpoint"
+python3 scripts/mujoco_eval_onnx.py --onnx "$run_dir/exported/policy.onnx"
 ```
 
-To close the loop with the planner (ROS 2):
+For a standalone ROS 2 smoke test, start from the repository root in the `hope` environment. See the [workspace build steps](hope_ws/README.md) and [smoke-test guide](hope_ws/SMOKE_TEST.md).
 
 ```bash
-cd hope_ws && colcon build && source install/setup.bash
-ros2 launch hope_bringup hope_bringup.launch.py use_fake_ball:=true   # mocap-free smoke test
-
-# in another terminal (same ROS env sourced):
-cd a3_deploy/a3_deploy_example
-PYTHONPATH=reference python3 -m a3_deploy_onnx_ref_pingpong --planner --view --realtime
+source /opt/ros/jazzy/setup.bash
+cd hope_ws
+colcon build --symlink-install
+source install/setup.bash
+ros2 launch hope_bringup hope_bringup.launch.py use_fake_ball:=true
 ```
 
-The staged evaluation ladder (Isaac eval → MuJoCo sim-to-sim → closed-loop
-MuJoCo with the real planner → hardware) is documented in
-[docs/TRAIN_POLICY.md](docs/TRAIN_POLICY.md#evaluation) and
-[docs/RUN_ON_AGIBOT.md](docs/RUN_ON_AGIBOT.md).
+The [Python reference harness](a3_deploy/a3_deploy_example/reference/README.md) can run its own example feed or consume legacy schema 1/2 commands. The native field Planner uses schema 4 with shared HOME. For closed-loop evaluation of a field policy, follow the matched [FT48](hope_training/supermimic_hope/docs/SUPERMIMIC_V1.0_EN.md) or [FT166 Gate3 instructions](hope_training/supermimic_hope/docs/FT166_196000_EN.md#5-gate3-tests). For the separate Isaac evaluation path see [TRAIN_POLICY.md](docs/TRAIN_POLICY.md#evaluation) and [RUN_ON_AGIBOT.md](docs/RUN_ON_AGIBOT.md).
 
 The complete validated reference pair is included under the stable public names
 `hope_training/motions/preprocessed/hope_forehand.npz` and `hope_backhand.npz`.
@@ -179,14 +167,14 @@ mapping, live decoding, and native frame rate remain blocking checks. See the
 [OptiTrack bring-up guide](docs/OPTITRACK.md) and
 [NatNet2ROS2 details](NatNet2ROS2/README.md).
 
-Both adapters validate every received source report before applying a
+In standalone mode both adapters validate source reports before applying a
 configurable ROS 2 output-rate cap, reducing DDS traffic without changing the
 selected report's source timestamp. Set `output_rate_hz:=0.0` to publish
 every accepted report.
 
 | Adapter | Default ROS 2 output cap | Downsampled output |
 |---|---:|---|
-| **NatNet2ROS2** | **200 Hz** | Receives the 300 Hz NatNet 4.5 competition source and publishes one filtered `/optitrack/poses` array containing only available `Ball`, `P1`, and `P2` entries; an empty array is the live-source/no-competition-body heartbeat; no raw marker cloud or duplicate TF output |
+| **NatNet2ROS2** | **200 Hz** | The standalone default filters `/optitrack/poses` to available `Ball`, `P1` and `P2` entries. An empty array means the source is live with no matching body. The [managed bridge](hope_ws/README.md#managed-field-inputs) supplies its own filters and aliases. |
 | **VRPN2ROS2** | **200 Hz** | Each pose, velocity, and acceleration topic independently, per tracker sensor |
 
 | Adapter | Source timestamp | Conversion into the adapter host world clock | Trust requirement |
@@ -235,6 +223,8 @@ each define 12 markers in both formats; neither is the full 17-marker set.**
 |---|---|---|
 | P1 / `UCB_P1` | [P1.motive](agibot/mocap_sticker_shell_v3/motive_asset/P1.motive) | [P1.json](agibot/mocap_sticker_shell_v3/vrpn_asset/P1.json) |
 | P2 / `UCB_P2` | [P2.motive](agibot/mocap_sticker_shell_v3/motive_asset/P2.motive) | [P2.json](agibot/mocap_sticker_shell_v3/vrpn_asset/P2.json) |
+
+These are import names. Managed receivers also accept `UCB_A3`. Motive maps that name to the selected physical end. VRPN selects the pants asset and determines the physical end from the pose. Keep the marker layout matched to the installed shell.
 
 Both pairs use the same nominal CAD sticker centres and **pelvis_link** origin,
 with ROS **X forward, Y left, Z up**. The intended fixed body-to-pelvis transform
@@ -315,8 +305,8 @@ matches and the exhibition match (§2(8)).
 | [ROADMAP.md](ROADMAP.md) | What is shipped, what is out of scope by design, and what comes next. |
 | `HOPE_*_Reference_Setup.md` | Preserved system design documents (planner / WBC training / hardware deployment). |
 | `HOPE_AI_Challenge_2026_Rules_EN.docx`, `..._ZH.docx` | Challenge rulebooks (English / 中文). |
-| `configs/` | The shared no-spin ball model: the generic [ball_physics.yaml](configs/ball_physics.yaml) plus the real venue fits [ball_physics_venue.yaml](configs/ball_physics_venue.yaml) and [incoming_ball_venue.yaml](configs/incoming_ball_venue.yaml) (measured drag/restitution and the serve envelope used by the proven line). |
-| `hope_training/` | The Isaac Lab training extension (`whole_body_tracking/` with the `HitterPingPong` task and the train/eval/export scripts, including `scripts/prepare_a3_isaac_asset.py`), the complete validated forehand/backhand reference motions (`motions/preprocessed/`), the canonical A3 joint order (`config/joint_order_agibot_a3.yaml`), and the ball-physics fitting tools (`ball_physics_fit/`). |
+| `configs/` | [Generic ball model](configs/ball_physics.yaml), [venue fit](configs/ball_physics_venue.yaml) and [incoming serve envelope](configs/incoming_ball_venue.yaml). For current field profiles see [Planner configuration](hope_ws/src/hope_planner_cpp/README.md). |
+| `hope_training/` | [SuperMimic checkpoints and training](hope_training/supermimic_hope/README.md), [Isaac Lab extension](hope_training/whole_body_tracking/README.md), [reference motions](hope_training/motions/README.md), A3 joint order and [ball fitting tools](hope_training/ball_physics_fit/README.md). |
 | `NatNet2ROS2/` | Independent ROS 2 workspace for the OptiTrack/MotiveBody NatNet 4.5 multicast adapter, named-pose interfaces, acquisition-time mapping, and driver tests. Build and launch it separately from `hope_ws`. |
 | `VRPN2ROS2/` | Independent ROS 2 workspace for the ChingMu/VRPN client, strict server-time/NTP validation, and raw per-tracker `PoseStamped` topics. |
 | `hope_ws/` | ROS 2 workspace: `hope_planner_cpp` (the supported C++ packetizer/Planner runtime), `hope_bringup` (relays, world-frame publisher, calibration tools, time-sync configs, fake publishers), `hope_msgs` (wire messages), and `calibration_receipts/` (venue calibration evidence). The retired Python Planner source is excluded from colcon and retained only for offline comparison. Raw acquisition lives in the two sibling adapter workspaces. Bring-up guides: [BRINGUP_TUTORIAL](hope_ws/BRINGUP_TUTORIAL.md), [SMOKE_TEST](hope_ws/SMOKE_TEST.md), [SHADOW_MODE](hope_ws/SHADOW_MODE.md). |
@@ -328,96 +318,40 @@ matches and the exhibition match (§2(8)).
 
 ## System Architecture
 
-```
-       ┌──────────────────────────────┐   ┌──────────────────────────────┐
-       │ MotiveBody 3.5.0.1 Beta 1    │   │ Chingmu CMTracker / MCServer │
-       │ NatNet 4.5 multicast, 300 Hz │   │ VRPN server                  │
-       │ Ball / P1 / P2               │   │ Ball / P1 / P2               │
-       └──────────────┬───────────────┘   └──────────────┬───────────────┘
-                      │ NatNet                            │ VRPN
-                      ▼                                   ▼
-       ┌──────────────────────────────┐   ┌──────────────────────────────┐
-       │ NatNet2ROS2 (standalone)     │   │ VRPN2ROS2 (standalone)       │
-       │ /optitrack/poses             │   │ /vrpn_mocap/<name>/          │
-       │   (NamedPoseArray)           │   │   pose_id_<N> (PoseStamped)  │
-       └──────────────┬───────────────┘   └──────────────┬───────────────┘
-                      │ optitrack_mct_relay              │ pose_to_posearray
-                      └──────────────────┬────────────────┘
-                                         ▼
-                    ┌─────────────────────────────┐
-                    │ /poses: full rigid-body pose │
-                    │ xyz + quaternion (xyzw)      │
-                    └──────────┬──────────────────┘
-                               │
-                               ▼
-                    ┌─────────────────────────────┐
-                    │  hope_ball_flight_packetizer │
-                    │  + hope_planner_cpp (1–3)   │
-                    │                              │
-                    │  Ball state estimation       │
-                    │  → no-spin trajectory        │
-                    │    prediction                │
-                    │  → racket target planning    │
-                    │    (side, position, velocity,│
-                    │     face normal, timing)     │
-                    └──────────┬──────────────────┘
-                               │ /racket/command (RacketCommand, tooling)
-                               │ /racket/command_flat + /a3/base_pose_flat
-                               │ (schema-tagged Float64MultiArray — hardware wire)
-                               ▼
-                    ┌─────────────────────────────┐
-                    │  a3_pingpong C++ runner      │
-                    │  (Stage 4, --planner mode)   │
-                    │                              │
-                    │  policy.onnx @ 50 Hz         │
-                    │  110-D obs → 31-D action     │
-                    │                              │
-                    │  Receives:                   │
-                    │   • racket command flats     │
-                    │   • mocap base pose flats    │
-                    │   • Joint encoders (iceoryx) │
-                    │                              │
-                    │  Outputs:                    │
-                    │   • Robot joint              │
-                    │     position cmds            │
-                    └──────────┬──────────────────┘
-                               │
-                               ▼
-                    ┌─────────────────────────────┐
-                    │  Agibot A3 humanoid          │
-                    │                              │
-                    │  PD controller               │
-                    │  → joint torques             │
-                    └─────────────────────────────┘
+The managed field path uses a common gravity-up court frame. [Mocap setup](mocap/README.md) covers the stream origin, robot name and side conversion.
+
+```text
+Motive / NatNet                    CMTracker / VRPN
+       ↓                                   ↓
+NatNet2ROS2                           VRPN2ROS2
+       ↓                                   ↓
+optitrack_mct_relay                avatar_pro_vrpn_relay
+       └─────────── court coordinates ─────┘
+                           │
+              ┌────────────┴────────────────┐
+              ↓                             ↓
+  /poses/planner_full                optical pelvis pose
+  ball-state gate + packetizer              │
+              ↓                             │
+  /ball/flight_packet                       │
+              ↓                             │
+  HDU C++ Planner ← session HOME            │
+              ↓                             ↓
+  racket target, timing and side       MDU base input
+              └────────────┬────────────────┘
+                           ↓
+  A3 pelvis IMU + joints → native Runner → joint targets
 ```
 
-During competition the motion-capture stream carries the named rigid bodies `Ball`, `P1`, and
-`P2` (`Ball` is always first in `/poses`; the default VRPN bringup aggregates only the ball); a
-`Table` asset is used for calibration only and appears only in training-data recordings. The ball pose includes position `(x, y, z)` and quaternion orientation
-`(qx, qy, qz, qw)`; pitch/yaw/roll are derived display values. The shipped planner currently
-uses only the ball position, while the full pose is preserved for validation and future
-spin-aware estimation.
+Ball poses carry position and, when available, orientation in ROS quaternion order `xyzw`. The [C++ packetizer and Planner](hope_ws/src/hope_planner_cpp/README.md#incoming-ball-prediction) can use measured or estimated spin, predict table contact and revise a committed target when streaming is enabled. The table is surveyed at setup. The managed bridges and the [standalone ROS examples](hope_ws/README.md) use different launch paths.
 
-> The diagram shows both supported source paths: **Chingmu/VRPN** uses the
-> independent `VRPN2ROS2` client + `pose_to_posearray` (the default
-> `mocap_backend:=vrpn`),
-> while **OptiTrack/Motive uses NatNet** through the independently built
-> `NatNet2ROS2` driver plus the `hope_ws` `optitrack_mct_relay`
-> (`mocap_backend:=optitrack`). Both feed the identical `/poses` contract, so
-> everything below that hop is unchanged. See
-> [docs/OPTITRACK.md](docs/OPTITRACK.md).
-
-The Python reference harness drives the same policy in plain MuJoCo
-(`a3_deploy/a3_deploy_example/scripts/run_pingpong_sim.sh`); the native C++
-runner (sources under `a3_deploy/a3_deploy_example/src/`) drives either the
-shipped MuJoCo/AimRT simulation or, cross-built for the robot's motion unit,
-the real A3 ([docs/RUN_ON_AGIBOT.md](docs/RUN_ON_AGIBOT.md)).
+The [Python harness](a3_deploy/a3_deploy_example/reference/README.md) runs in plain MuJoCo. The [native C++ Runner](a3_deploy/a3_deploy_example/README.md) supports the MuJoCo/AimRT simulation and the A3 motion unit.
 
 ## Key Design Decisions
 
-**Racket tracking is prohibited.** During competition the motion capture system streams the named rigid bodies `Ball`, `P1`, and `P2` — the ball and the two humanoid marker-cluster frames. A calibrated static transform maps each P1/P2 frame to that robot's declared URDF root frame (`pelvis` on Unitree G1; `pelvis_link` on Agibot A3). The table is a calibrated static world origin (a `Table` asset is used during setup only and appears only in training-data recordings). The ball stream contains position `(x, y, z)` and orientation, represented in ROS 2 as a quaternion `(qx, qy, qz, qw)`. Pitch, yaw, and roll are derived views, not fields carried by `geometry_msgs/Pose`. No reflective markers may be placed on the racket, the robot's hand, or the wrist link. Each robot must infer its paddle's 6-DOF pose through forward kinematics from its declared root frame plus joint encoders. This is a deliberate competition constraint that tests autonomous paddle control through the robot's internal body model.
+**Racket tracking is prohibited.** The competition stream represents the ball and the player bodies. The [managed receiver](hope_ws/README.md#managed-field-inputs) maps source names to the player frames. The table defines the static world origin. A `Table` asset is used for setup or training-data capture. No reflective markers may be placed on the racket, the robot's hand or the wrist link. Each robot infers the paddle's 6-DOF pose through forward kinematics from its root frame and joint encoders.
 
-**Implementation scope.** The preserved reference documents include robot-specific integration examples; the code currently shipped in this repository implements the Agibot A3 (31 actuated DOF) path end to end: Isaac Lab training of one unified forehand/backhand policy on the 110-D `hitter_pure` contract (the `HitterPingPong` task, gym id `HOPE-HitterPingPong-AgibotA3-v0` — the recipe validated on real hardware), Isaac evaluation, MuJoCo sim-to-sim and closed-loop evaluation with a real ball plant, and the native C++ deploy runner — alongside Agibot's own deploy example and MuJoCo/AimRT simulation reference.
+**Implementation scope.** The A3 has 31 actuated joints. The shipped receive bundles use ten 110-value `hitter_pure` frames per inference. The [native Runner](a3_deploy/a3_deploy_example/README.md) handles field deployment. SuperMimic uses PyTorch and MuJoCo-Warp. The separate Isaac Lab task is `HOPE-HitterPingPong-AgibotA3-v0`.
 
 **Training stack.** The WBC training code builds on open-source [BeyondMimic](https://github.com/HybridRobotics/whole_body_tracking) (MIT license), from which the `hope_training/whole_body_tracking/` extension derives, plus [GMR](https://github.com/YanjieZe/GMR) (MIT license) for SMPL-X to robot retargeting and [GVHMR](https://github.com/zju3dv/GVHMR) for monocular video-to-SMPL-X extraction. This repository also publishes the complete validated forehand/backhand reference motions; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the per-asset documentation for applicable terms.
 
@@ -427,7 +361,7 @@ The table below reports current repository implementation coverage.
 
 | Robot | DOF | Status |
 |-------|-----|--------|
-| Agibot Expedition A3 | 31 actuated | Shipped end-to-end path: Isaac Lab training (deploy-grade `hitter_pure` rally line), ONNX export with fail-closed metadata, Isaac/MuJoCo evaluation gates, native C++ deploy runner — exercised on real A3 hardware — plus the Agibot vendor deploy example. |
+| Agibot Expedition A3 | 31 actuated | SuperMimic and Isaac Lab training, ONNX export, MuJoCo evaluation, native C++ deployment and the separate AgiBot vendor example. |
 | Unitree G1 | 29 | Discussed in the preserved reference design documents (`HOPE_*_Reference_Setup.md`) only; no shipped code path. |
 
 ## Coordinate Frame Convention
@@ -440,22 +374,21 @@ All contracts share a common world frame (ROS 2 REP 103):
 - **Z**: Up
 - **Table surface height**: 0.76 m above floor
 
-The motion-capture system must stream Z-up poses to match this convention (in
-OptiTrack Motive: **Up Axis → Z**). See [docs/interfaces/frames.md](docs/interfaces/frames.md)
-and [mocap/README.md](mocap/README.md).
+A Z-up source may use the HOPE corner or the table centre. The [managed bridge](hope_ws/README.md#managed-field-inputs) converts it to the above frame. The selector adjusts yaw and translation only. Verify physical vertical and table level independently. See [frame definitions](docs/interfaces/frames.md) and [mocap setup](mocap/README.md).
 
 ## Prerequisites
 
 Each piece has its own dependencies — install only what the step you are on needs:
 
-- **Training / export**: the pinned NVIDIA `grasping` Distrobox documented in
+- **SuperMimic training** uses [MuJoCo-Warp and PyTorch](hope_training/supermimic_hope/README.md).
+- **Isaac Lab training and export** use the pinned NVIDIA `grasping` Distrobox documented in
   [`docs/DISTROBOX_SETUP.md`](docs/DISTROBOX_SETUP.md); the checked working
   stack is Isaac Sim 5.1.0, Isaac Lab 0.54.2, PyTorch 2.7.0+cu128 and
   `rsl_rl` 3.1.2
 - **MuJoCo evaluation / reference runner**: `mujoco`, `onnxruntime`, `numpy` (no GPU needed)
 - **Planner workspace**: the Ubuntu 24.04/ROS 2 Jazzy `hope` Distrobox from the
   same setup guide (`rclpy`, `numpy`, `pyyaml`, C++ build dependencies)
-- **Real arena**: OptiTrack Motive streams **NatNet** through the independently built/launched `NatNet2ROS2` workspace and the HOPE-side `optitrack_mct_relay` (`mocap_backend:=optitrack`; set Motive **Up Axis = Z** and see [docs/OPTITRACK.md](docs/OPTITRACK.md)). Chingmu CMTracker/MCServer streams **VRPN** through the independent `VRPN2ROS2` workspace and HOPE-side `pose_to_posearray` (`mocap_backend:=vrpn`). In either case configure the named 6-DOF competition rigid bodies `Ball`, `P1`, and `P2`; `Table` is calibration-only and is not streamed during competition.
+- **Real arena** uses a Z-up [Motive/NatNet](NatNet2ROS2/README.md) or [CMTracker/VRPN](VRPN2ROS2/README.md) stream and [HOPE relays](hope_ws/README.md#managed-field-inputs). The managed receiver supports the robot name `UCB_A3`. See the [field setup checklist](docs/operations/field_setup_checklist.md) for commissioning.
 
 ## Related Repositories
 

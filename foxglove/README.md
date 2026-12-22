@@ -6,49 +6,32 @@ qualification, or observer updates do not add motion gates. Existing vendor and
 Runner protections remain in force. See the
 [operational scope and validation limits](../docs/operations/foxglove_lifecycle.md#elink-startup-checks-and-runtime-diagnostics).
 
-For computer/robot setup and daily acceptance, use the [field checklist](../docs/operations/field_setup_checklist.md). For direct installation, use the committed
-[field Console installer](extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe).
-Node.js is needed
-only to rebuild the extension, not to install this package.
+For computer and robot setup, use the [field checklist](../docs/operations/field_setup_checklist.md). Install the [field.49 Console](extensions/hope-a3-console/hopeopen.hope-a3-console-2.2.0-beta.10.field.49.foxe) and import the [three-view layout](layouts/field_three_view.json) or [Live 3D layout](layouts/console_3d.json). Live 3D combines the shoulder view and strike comparison with a compact ball-state strip. Only rebuilding the extension requires Node.js.
+
+Install the matching Laptop helpers and packetizer, HDU services and bridge, and MDU model slots. Use the [Console guide](extensions/hope-a3-console/README.md) to confirm robot-side choices. Updating the panel alone leaves the remote software unchanged.
 
 The Ubuntu/macOS operator computer runs the C++ ball-state classifier after
 P1/P2 conversion and forwards only opponent flights to A3. The field Console reads
 its state and forecast advisories from the local HTTP endpoint at
-`127.0.0.1:8768`; state labels stay off A3's DDS graph. Explicit local Ready and
-Serve buttons initialize their respective states; Stand/Stop holds both ball
-channels closed until another local Ready/Serve. Runner/serve/lifecycle feedback
+`127.0.0.1:8768`. State labels stay off A3's DDS graph. Receive sends the local Ready intent. Serve arms the local serve state. Stand or Stop closes both ball channels until the next Ready or Serve. Runner, serve and lifecycle feedback
 and robot acknowledgements do not change the local classifier or gate. The
 existing robot button requests remain independent. Pelvis/base publishing retains
 its immediate, independent path. Desktop uses a one-time private pairing file;
 only the exact Foxglove web origin or a paired Desktop client can send local
 button intents. A held ego serve requires a fresh ballistic launch, with or
-without explicit Ready. Observation loss preserves the state while pausing
-forwarding and clearing old fits/retries. A fresh incoming arc can qualify even
-when its pre-net history was not observed; missing history is not fabricated.
+without explicit Ready. A short observation gap pauses forwarding and clears old fits and retries. The classifier expires an active shot 1.5 s after the later of its start and its last bounce. A fresh incoming arc can qualify with no observed pre-net history.
 
-Install the matching laptop packetizer and Console together. The
-[state deployment guide](../docs/operations/laptop_ball_states.md) defines
-observed-event rules, advisory forecasts, the measured low-speed exception,
-clock recovery and Ubuntu/Mac verification. No A3-side update is required.
+The [state deployment guide](../docs/operations/laptop_ball_states.md) covers pairing, observed events and clock recovery. The [seven prediction switches](../hope_ws/src/hope_planner_cpp/README.md#incoming-ball-prediction) include spin estimates, post-bounce correction and an immediate option to treat a fast first bounce on the far half as a new serve.
 
-Normal play verifies P1/P2 from raw mocap positions at START and locks the side
-until STOP. A 1 s loss of the live base stream requests controlled PD_STAND
-recovery in native Runner. A marked 20 ms last-pose hold cannot renew real input
-freshness or shorten mode admission to 20 ms. Separate challenge echoes expire
-after 2 s for the Console and 1 s for the operator relay in normal play.
-Offline Kernel/Pure Serve and Teleop remain exempt. Install
-the matching Laptop relays, HDU modules and rebuilt MDU Runner with the panel;
-see [deployment safety](../docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
+## Field operation
 
-The setup checklist covers FT48 137000 and FT89 159000 receive-only with PPQ004. Read the selected bundle from the HDU and MDU catalogs. [Managed lifecycle](../docs/operations/foxglove_lifecycle.md)
+- **Mocap** — Confirm the source, [world frame and player](extensions/hope-a3-console/README.md#mocap-setup). The managed receiver supports the HOPE corner and HITTER table centre. Motive accepts `UCB_A3` at either end. The default live ModelDef check assumes a pelvis-aligned body. See [P1/P2 12-sticker assets](../agibot/mocap_sticker_shell_v3/motive_asset/README.md).
+- **Policy** — The [field catalog](../a3_deploy/a3_deploy_example/models/README.md) includes FT48, FT89, FT128 and FT166 for PPQ004 receiving. Only the supplied FT166 slot exposes [Setup → Body tilt → Pelvis IMU](extensions/hope-a3-console/README.md#body-tilt). Mocap is the default. Change the setting while stopped for the next START.
+- **Serve test** — [Mocap system → None](extensions/hope-a3-console/README.md#serve-test) selects a compatible serve model when installed. Stop the test before reconnecting mocap.
+- **STOP and recordings** — [Recording transfers](extensions/hope-a3-console/README.md#recording) can continue after STOP. Check progress and the collected files separately.
 
-The v3 shell uses side-specific 12-sticker Motive files and live
-asset matching. Console 1.8.13 replaces Venue Calibration with live asset status;
-see [the P1/P2 import/setup procedure](extensions/hope-a3-console/README.md).
-The V2/V3 capture descriptions below apply only to legacy calibration mode.
+**Loss of the Console or operator relay does not trigger a heartbeat stop in this native Runner entry point.** Normal mocap play uses a 20 ms hold threshold and a 750 ms rescue limit. See [Runner recovery](../a3_deploy/a3_deploy_example/README.md#base-pose-freshness-and-operator-links).
 
-Current Runner/serve behavior, v12 assets, PR status and validation limits:
-[Runner, Xbox and serving](../docs/operations/runtime_xbox.md).
 # HOPE A3 Foxglove Operator Interface
 
 New robot / replaced board / fresh BSP: begin with
@@ -83,22 +66,15 @@ The fleet endpoint exposes one audited action:
 assert E-stop. In the integrated Runner deployment the E-stop requests the vendor
 software latch and independently requests native Runner PASSIVE, but cannot
 release either latch. All other Runner actions use the separate attended
-control endpoint documented in `foxglove/README.md`. Motive/NatNet conversion,
-v3 17-sticker calibration, the calibration JSON, and
-HOPE base-pose reconstruction all stay on the external computer. The A3 never
-connects to or probes the Motive host and never stores, reads, or receives the
-JSON; it consumes the computer's `/a3/base_pose_flat` output.
+control endpoint documented below. The operator computer converts NatNet
+or VRPN poses and publishes `/a3/base_pose_flat`. The A3 requires no connection
+to the mocap host. In default live mode the receiver uses the supplied pelvis
+origin and axes. Runner establishes shared HOME on policy entry.
 
-Use the current pelvis-aligned **P1** asset and retained station set in the
-[v3 setup procedure](../agibot/README.md#v3-sticker-p1-to-pelvis-calibration).
-Its intended identity correction still requires fresh live verification;
-old receipts must not be reused. See [calibration receipts](../calibration/README.md).
-
-On the attended `8766` console, `/hope/calibrate` and
-`/hope/refresh_x_hit` are deliberately separate. Calibration atomically
-replaces the Laptop JSON with the fixed `P1 -> pelvis_link` result plus a
-stationary `world -> pelvis_link` audit snapshot, then waits for the matching
-live base receipt. Refresh x_hit touches only the Planner request/status files.
+The following V2/V3 calibration instructions apply to legacy installations.
+In that workflow the computer writes the measured `P1 → pelvis_link`
+extrinsic and a stationary audit snapshot. See [calibration receipts](../calibration/README.md).
+The current field Console has no Venue Calibration card or manual x_hit refresh.
 
 This document is site-neutral. The operator must provide and verify both
 distinct Wi-Fi addresses whenever the robot, Laptop, or venue changes:
@@ -177,7 +153,8 @@ A3 unit                                          External computer
   Runner observer + command proxy ◄──► native Runner request/state
   attended control bridge ─────────────── ws://<robot-ip>:8766 ──► A3 Console
 
-Motive ── NatNet ──► adapter ── v3 17-sticker calibration ──► calibration/ucb_robot_to_pelvis.json
+Motive / VRPN ──► operator computer ──► canonical poses + /a3/base_pose_flat
+                                     └─► optional measured calibration (legacy)
 ```
 
 ## Folder contents
@@ -925,9 +902,9 @@ validity bit because ROS topics retain the last pose a subscriber received.
 The default freshness limit is 0.5 seconds and is configurable as
 `tf_stale_after_s`.
 
-During the managed session the authoritative root pose is
-`/a3/mocap/pelvis_pose`, composed on the Laptop from the approved marker
-calibration. The monitor validates its `world` frame and timestamp, republishes
+The operator computer publishes `/a3/mocap/pelvis_pose` from the selected
+localization source. A measured marker correction is specific to legacy calibration mode.
+The monitor validates the `world` frame and timestamp, republishes
 it as `/hope/pelvis/pose`, and broadcasts `world -> pelvis_link`. Existing live
 vendor TF remains the fallback when the authoritative mocap pose is absent.
 
@@ -1080,9 +1057,9 @@ Foxglove.
   port-forward it, and do not leave an untrusted Foxglove client connected.
 - **Mocap network:** Motive access, NatNet reception, and mocap diagnostics are
   computer-side responsibilities. The A3 monitor has no mocap host parameter
-  or network probe. It requests one computer-side calibration after settled
-  PD_STAND and consumes the resulting `/a3/base_pose_flat`, not marker samples
-  or JSON. Do not route the Motive network through A3.
+  or network probe. The A3 consumes `/a3/base_pose_flat`. Only the legacy
+  measured-calibration workflow needs a computer-side calibration receipt.
+  Do not route the Motive network through A3.
 - **Battery:** the BMS topic is protobuf-wrapped
   (`ros2_plugin_proto/msg/RosMsgWrapper`). The ELink decoder exposes
   bounded battery diagnostics in the lifecycle ELink status; the dedicated

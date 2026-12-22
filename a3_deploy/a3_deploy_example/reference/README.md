@@ -8,9 +8,7 @@ model-specific constants are loaded from the published policy directory.
 
 ## Install & run
 
-Use the isolated host-Python environment from the parent
-[quickstart](../README.md#quickstart-mujoco-sim-python-harness). Do not install
-these packages into `grasping`, `hope`, or the host system Python:
+The [parent directory](../README.md) covers native deployment. This harness uses the [FT48 configuration](../config/hope_pingpong_runtime.yaml) by default. Use an isolated Python environment for its dependencies.
 
 ```bash
 cd "$HOME/workspace/HOPE/a3_deploy/a3_deploy_example"
@@ -58,10 +56,7 @@ Flags: `--backend {mujoco,aimrt}`, `--onnx`, `--model-xml`, `--view`, `--realtim
 | `[106:109]` | `racket_target_vel_w` | 3 |
 | `[109:110]` | `time_to_strike` | 1 |
 
-No observation normalization; no swing-side slot (deploy infers forehand/backhand
-outside the policy). In this sim harness the base target is the fixed station
-captured at spawn, so `base_target_delta_xy` is the in-place recentring feedback;
-on hardware the delta is 0 on mocap dropout.
+The Python harness uses a fixed station captured at spawn. The actor wrapper stacks ten frames for the current FT exports. Forehand/backhand selection remains outside the observation. This harness does not exercise the native [IMU tilt switch or optical hold policy](../README.md#pelvis-imu-tilt).
 
 ## Per-tick control loop (`runner.py`)
 
@@ -114,8 +109,7 @@ typesupport overlay is needed** — a sourced ROS 2 environment is enough:
 python -m a3_deploy_onnx_ref_pingpong --planner --view --realtime
 ```
 
-Wire schemas (`parse_flat_racket_command` accepts either; `valid == 0` packets are
-skipped; extra transport/audit fields are ignored):
+The Python parser accepts schemas 1 and 2 and skips invalid commands. Use the [native Runner](../README.md#receive-policy-contract) for the field profiles that send schema 4 with session HOME.
 
 - **schema 1** (>= 11 doubles): `[0]=1`, `[1]=valid`, `[2]=swing_sign` (+1 FH / -1 BH),
   `[3..5]=pos_w`, `[6..8]=vel_w`, `[9]=time_to_strike`, `[10]=strike_time`;

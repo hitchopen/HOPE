@@ -20,6 +20,8 @@ body's current NatNet ModelDef without binding to a file SHA-256, marker count
 or reference layout. A fresh calibration JSON is not required by that mode.
 The marker monitor derives its expected count from the current definition.
 
+In [managed field setup](../../hope_ws/README.md#managed-field-inputs), a robot can stream as `UCB_A3` at either end. The selected table end and the physical sticker pattern are separate checks. Verify the pattern against the imported asset and preserve its pelvis pivot and axes. The [optional IMU setting](../../foxglove/extensions/hope-a3-console/README.md#body-tilt) still uses optical position and yaw.
+
 For **ChingMu / CMTracker over VRPN**, use [P1.json](vrpn_asset/P1.json) or
 [P2.json](vrpn_asset/P2.json) with the corresponding installation below.
 Both preserve nominal `pelvis_link` and ROS axes; neither uses Motive's Y-up

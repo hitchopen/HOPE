@@ -1,13 +1,10 @@
 # Public A3 runtime assets
 
-The supported public package uses the FT48-137000 receive policy at
-`../../models/foxglove_policies/model137000/ft48_137000/policy/` (relative to this directory). Its ONNX and
-`params/deploy.yaml` are published together and remain unchanged.
+The public package builder defaults to FT48 137000. See the [model catalog](../../models/README.md) for all four receive-only bundles. Use the FT166 field launcher to expose its optional pelvis IMU setting.
 
-This directory supplies the runtime assets required by the shared Runner:
+The shared Runner also supports separate motion and locomotion workflows.
 
-- `serve/motions/`: six published SDK-order playback CSVs, including the default
-  `a3p_op3_serve025_photo_right30_advance20_v12.csv`.
+- [Serve motions](serve/motions/) contains eight SDK-order CSVs. The [builder](../../scripts/build_a3_deploy_pkg.sh) stages the v23 model14600 timeline, v22 and v23-12600 with their recipes. The selected model determines whether a serve is available.
 - `teleop_humanlike/`: `humanlike.yaml`, actor and velocity encoder used by the
   native Xbox locomotion adapter; use the example builder’s `--teleop-policy-dir` to stage these assets.
 - `motions/pp_serve_v1_fixed.csv` and its manifest: retained public legacy clip.
@@ -18,13 +15,9 @@ omits the HumanLike assets. The older generic A3 configs refer to additional
 vendor models/RKNN/reference datasets; those are not dependencies of this public
 ping-pong package and are not the default public workflow.
 
-## Current attended serving assets
+## Serving references
 
-- `serve/motions/a3p_op3_serve025_smooth_center_v14.csv`: current
-  Kernel-mode serve; smooth right-arm spline with a centered simulated return.
-  All 468 frames play before the return to Stand. Non-right-arm fields and
-  release timing are preserved. v12 remains a historical reference; v13 was
-  rejected after hardware jitter feedback.
+- [Smooth centre v14](serve/motions/a3p_op3_serve025_smooth_center_v14.csv) is an earlier Kernel-mode serve. Its 468 frames play before the return to Stand. v12 remains a historical reference. v13 was rejected after hardware jitter feedback.
 - [0807 robot model with OP3 gripper](robots/A3PingPong-with-gripper/README.md)
   and its relative mesh files.
 - Timing and validation limits are in

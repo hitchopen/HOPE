@@ -5,20 +5,13 @@ Laptop ROS commands in this document run inside the Ubuntu 24.04/ROS 2 Jazzy
 [`docs/DISTROBOX_SETUP.md`](../docs/DISTROBOX_SETUP.md); do not build these
 workspaces with host or Conda Python.
 
-HOPE drives its planner from an external motion-capture system that streams rigid-body
-poses into ROS 2. During competition the arena streams the named rigid bodies `Ball`,
-`P1`, and `P2` (`Ball` is first in `/poses`; the default VRPN bringup aggregates only it). A
-`Table` asset is used for setup/calibration only and appears only in training-data
-recordings — it is not streamed during competition. This document defines the generic
-frame and topic contract
-the rest of the stack expects. It is deliberately vendor-neutral — any optical
-motion-capture rig that can publish the topics below will work. Configure your own rig's
-network address in the launch files (see `hope_ws/`).
+Use the [managed field receiver](../hope_ws/README.md#managed-field-inputs) for A3 play. It normalizes NatNet or VRPN robot and ball poses before the Laptop packetizer estimates the incoming flight. The standalone examples below test the raw adapters. A `Table` asset is for setup or training-data capture only.
+
+In **Setup**, select the mocap system, source frame and player, then confirm while stopped. A managed Motive body named `UCB_A3` can play at either end. The driver maps it to the selected `UCB_P1` or `UCB_P2`, with an exact canonical name taking precedence. The VRPN relay accepts the same tracker name and determines the physical end from the live pose. Match the pants profile to the installed marker pattern.
 
 ## Coordinate frame
 
-A single right-handed world frame is shared by mocap, planner, training, and the ball
-physics model:
+The Planner receives right-handed, table-relative coordinates after the receiver converts the source frame and normalizes the player's end.
 
 | Axis | Direction | Range over the table |
 |------|-----------|----------------------|
@@ -34,36 +27,30 @@ Units are SI: metres and seconds. Cross-sensor calibration requires acquisition
 timestamps expressed in one shared ROS clock epoch; matching numeric fields
 that actually represent receipt time is not sufficient.
 
-These dimensions and landmarks are not duplicated by hand anywhere: the single source
-of truth is
-`hope_training/whole_body_tracking/source/whole_body_tracking/whole_body_tracking/tasks/table_tennis/geometry.py`,
-which derives everything from [`configs/ball_physics.yaml`](../configs/ball_physics.yaml)
-so the simulator, planner, and evaluator share one world.
+For **World frame**, select **HOPE** for the venue corner or **Table centre** for the HITTER origin. Both require a Z-up source. Centre mode applies a yaw and translation before end conversion. For Motive, check that the selected robot is behind its end line before the P2 rotation. See [frame conversion and direction checks](../docs/interfaces/frames.md#selectable-source-frame-world_frame).
 
-The competition stream contains vendor-defined **6-DOF rigid bodies** (`Ball`, plus `P1`/`P2`
-where used). Conceptually, the ball
+Verify the physical table and world vertical separately. The policy's floor frame differs by a single 0.76 m offset. Do not add this offset to the mocap stream.
+
+The ball is a **6-DOF rigid body**. Its
 pose may be inspected as `(x, y, z, pitch, yaw, roll)`, but the ROS 2 wire contract uses
 `geometry_msgs/Pose`: position `(x, y, z)` plus quaternion orientation
 `(qx, qy, qz, qw)`. Euler angles are derived using an explicitly documented axis and rotation
 order; never write pitch/yaw/roll values directly into `Pose.orientation`.
 
-The current no-spin planner consumes only the ball position, so preserving orientation does
-not change its input behavior. The orientation remains available for validation and future
-spin-aware estimation. The robot's control-facing root orientation (yaw) is taken from the
-robot IMU, not from mocap — this is why the policy observation includes an IMU-derived
-`base_forward_xy` term (see [POLICY_INTERFACE.md](../docs/POLICY_INTERFACE.md)). Treat a
-mocap root-yaw estimate as advisory unless a robot integration contract says otherwise.
+Preserve the ball quaternion and exposure times. The [C++ packetizer and Planner](../hope_ws/src/hope_planner_cpp/README.md#incoming-ball-prediction) can use orientation history for angular velocity and offer additional flight and bounce spin estimates.
+
+The A3 field policies use mocap position and heading. By default they also use optical roll and pitch. The [FT166 Pelvis IMU option](../foxglove/extensions/hope-a3-console/README.md#body-tilt) changes only policy tilt. It cannot correct a tilted table frame, ball trajectory or pelvis position.
 
 ## Topics
 
 | Topic | Type | Rate (typical) | Meaning |
 |-------|------|----------------|---------|
-| `/poses` | `geometry_msgs/PoseArray` | 200 Hz adapter default | Full tracked pose(s) in the world frame. `Ball` is always first; `P1` and `P2` marker-cluster poses may follow when available. The planner reads `Ball` at `ball_pose_index` and currently consumes only its position. |
-| `/tf` (optional) | `tf2_msgs/TFMessage` | 200 Hz OptiTrack relay output | Named transforms for `world → Ball` (and `world → P1`, `world → P2` when available). The HOPE OptiTrack relay publishes these from the filtered named-pose array; the raw NatNet adapter does not publish duplicate TF. The shipped Chingmu/VRPN path does **not** publish TF, so add a `tf2_ros` broadcaster if that deployment needs named transforms. |
-| `<robot_root_pose>` | `geometry_msgs/PoseStamped` | source-dependent (optional) | Full declared robot-root pose in the world frame (`pelvis` on Unitree G1; `pelvis_link` on Agibot A3), obtained after applying the marker-to-root calibration and used for fixed-station recentring. Topic name is deployment-specific. |
+| `/poses` | `geometry_msgs/PoseArray` | Relay-dependent | Ball at index 0 when present. Standalone VRPN aggregation can carry just the ball. |
+| `/poses/planner_full` | `geometry_msgs/PoseArray` | Full accepted ball stream | Source-stamped data for the managed Laptop packetizer, independent of the preview rate. |
+| `/tf` | `tf2_msgs/TFMessage` | Relay-dependent | The managed NatNet and VRPN relays can broadcast named transforms. |
+| `/a3/base_pose_flat` | `std_msgs/Float64MultiArray` | Independent of ball visibility | [A3 base relay](../hope_ws/src/hope_bringup/scripts/hope_base_pose_flat_relay) output for the robot. |
 
-The planner consumes every incoming mocap sample for its estimator but runs its
-(more expensive) trajectory solve at **at most 50 Hz**. For OptiTrack, HOPE
+The HDU Planner solves accepted flight packets. For OptiTrack, HOPE
 configures `topics.header_time: camera_utc`. The driver uses NatNet echo clock
 synchronization to map Motive's `CameraMidExposureTimestamp` QPC tick into the
 adapter's monotonic clock, then subtracts that measured age from
@@ -81,14 +68,7 @@ or distinguish its offset from one-way transport delay. The proprietary
 server's camera-exposure timestamp semantics still require vendor documentation
 or a hardware-trigger comparison.
 
-Both raw adapters receive and validate every source report before reducing ROS
-traffic. NatNet2ROS2 publishes only `/optitrack/poses`, capped at 200 Hz and
-strictly filtered to the available exact-name rigid bodies `Ball`, `P1`, and
-`P2` in that order. A valid selected frame with none of those bodies is an
-empty-array heartbeat, allowing operators to distinguish competition-body
-tracking loss from NatNet/adapter transport loss. It publishes no marker point
-cloud, raw TF, Table, skeleton, or arbitrary Motive asset. VRPN2ROS2 independently caps each pose, velocity,
-and acceleration topic per sensor at 200 Hz. Configure
+The standalone NatNet2ROS2 profile caps `/optitrack/poses` at 200 Hz. Its default filter keeps the available `Ball`, `P1` and `P2` entries in that order. An empty array distinguishes a live frame with no selected bodies from transport loss. The managed bridge uses its own body filters and marker settings. Standalone VRPN2ROS2 caps each pose, velocity and acceleration topic per sensor at 200 Hz. Configure
 `output_rate_hz:=<Hz>` on either launch command, or use `0.0` for every accepted
 source report. Downsampling preserves the selected source header timestamp; it
 is not a timestamp resampler. The production C++ packetizer retains a
@@ -98,7 +78,7 @@ the packetizer's minimum sample/span requirements.
 
 ## Bringing up mocap
 
-HOPE ships two source-specific paths that converge at the identical planner interface:
+The following examples describe standalone adapters. Use the [managed launches](../hope_ws/README.md#managed-field-inputs) for the A3 field workflow.
 
 | Venue system | Vendor transport | Raw ROS 2 message | HOPE adapter | Timestamp trust model |
 |---|---|---|---|---|
@@ -116,7 +96,7 @@ hardware-trigger measurement.
 
 Use the `optitrack` backend for Motive. Enable NatNet, set **Up Axis = Z**, use the
 competition **multicast** profile and select the adapter's explicit wired `interface_ip`,
-and stream rigid bodies named exactly `Ball`, `P1`, and `P2`. NatNet uses the Motive command
+and match the standalone filter names `Ball`, `P1` and `P2`. NatNet uses the Motive command
 port (normally UDP 1510); the driver obtains the data-port and unicast/multicast details from
 the server response. Motive's legacy VRPN stream on port 3883 is **not used** by this backend.
 
@@ -129,7 +109,7 @@ Motive NatNet → NatNet2ROS2 workspace (namespace /optitrack)
 `NamedPoseArray` carries one header plus entries of the form `{name, Pose}`. The relay maps
 the case-sensitive Motive asset names into the HOPE topics, preserves the position and
 quaternion, and only publishes `/poses` on a frame that contains `Ball`; it never repeats a
-stale ball pose during an occlusion. NatNet2ROS2 admits only `Ball`, `P1`, and `P2`, in that
+stale ball pose during an occlusion. The standalone default admits `Ball`, `P1` and `P2`, in that
 order when available; absent bodies are silently omitted, and a frame with none is an empty
 array heartbeat. The raw topic is intentionally
 namespaced because its message type differs from the HOPE `/poses` `PoseArray` contract.
@@ -167,17 +147,16 @@ covers the required independent source and timestamp/excitation checks.
 No checked-in real-robot node produces the required
 `/a3/calibration/pelvis_pose`. Never supply `/a3/mocap/pelvis_pose` or any
 other P1-derived result as that input: the calibration would be circular.
-Use the v3 marker-CAD procedure above for the production receipt, and never
-stack two corrections or competing TF publishers.
+The all-17 marker-CAD procedure applies only to that legacy installation. Avoid stacking corrections or running competing TF publishers.
 
-Build and launch the raw adapter independently, then launch the HOPE relay and
-planner:
+For a standalone test, start the raw adapter in one terminal and the HOPE relay and planner in another.
 
 ```bash
 source NatNet2ROS2/install/setup.bash
 ros2 launch motion_capture_tracking natnet2ros2.launch.py \
-  hostname:=<MOTIVE_PC_IP> interface_ip:=<ADAPTER_WIRED_IP>
+  hostname:="<MOTIVE_PC_IP>" interface_ip:="<ADAPTER_WIRED_IP>"
 
+# Separate terminal
 source NatNet2ROS2/install/setup.bash
 source hope_ws/install/setup.bash
 ros2 launch hope_bringup hope_bringup.launch.py mocap_backend:=optitrack
@@ -191,8 +170,7 @@ in [`docs/OPTITRACK.md`](../docs/OPTITRACK.md).
 
 ### Chingmu / CMTracker: VRPN
 
-CMTracker/MCServer serves the named rigid bodies as VRPN trackers directly. Configure it to
-stream Z-up so no software frame conversion is needed. The independent ROS 2 client
+Configure CMTracker/MCServer for Z-up and verify the source origin and units. Managed sessions use the Avatar Pro relay to apply the source transform and normalize the end. For a standalone ball test the independent ROS 2 client
 ([`VRPN2ROS2`](../VRPN2ROS2/README.md), MIT licensed) publishes one `PoseStamped` topic per
 tracker (with `multi_sensor: true`), and `hope_bringup/pose_to_posearray` copies the complete
 pose—including its quaternion and source header—into `/poses`.
@@ -244,7 +222,7 @@ cd VRPN2ROS2
 colcon build --symlink-install
 source install/setup.bash
 ros2 launch vrpn_mocap client.launch.yaml \
-  server:=<CHINGMU_SERVER_IP> port:=3883
+  server:="<CHINGMU_SERVER_IP>" port:=3883
 
 # Separate terminal
 source VRPN2ROS2/install/setup.bash

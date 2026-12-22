@@ -1,9 +1,6 @@
 # a3_deploy / a3_deploy_example
 
-> The [field setup checklist](../../docs/operations/field_setup_checklist.md) covers the computer, HDU, MDU and FT48/FT89 receive-only packages. The October [model17400 staging example](../../docs/operations/deploy_and_gate3.md#model17400-pr87-runtime-alignment) is retained below.
-> For the shared real-ball coefficients, see [ball physics](../../docs/operations/ball_physics_calibration.md).
-> Runner mode transitions and terminal serve recovery: [control contract](../../docs/operations/foxglove_runner_control_contract.md).
-> Staging a package does not activate the robot.
+Use the [field checklist](../../docs/operations/field_setup_checklist.md) and [receive model catalog](models/README.md) to install the operator computer, HDU and MDU. The default is FT48. FT166 adds a field launcher with selectable body tilt. Match the [PPQ004 ball configuration](../../docs/operations/ball_physics_calibration.md) and model across endpoints. Staging a package does not activate the robot. See the [control contract](../../docs/operations/foxglove_runner_control_contract.md) for transitions and terminal serve recovery.
 
 **`a3_deploy/` is a revised fork of the official AgiBot A3 deploy code.** This
 directory documents the public HOPE deploy contract and ships **two runners with
@@ -48,15 +45,15 @@ passing unit tests does not replace the hardware deployment checks above.
   multi-GB, vendor-gated). The vendor's own deploy example remains under
   `../../agibot/code_deployment/` with its build flow.
 
-## The public contract (what any runner must satisfy)
+## Receive policy contract
 
 | Piece | Spec |
 | --- | --- |
-| Observation | **110-D `hitter_pure`**, single layout, no normalization (raw). See `reference/.../observation.py` and `../../docs/POLICY_INTERFACE.md`. |
-| Action | **31-D** `raw_action` → `q_des = default_q + raw_action * action_scale`, clamped to the official A3 joint limits. The two head columns (idx 3, 4) are passive: the runtime holds the neck at nominal. |
-| ONNX | Use the exact model17400 policy/deploy pair, checked by native `--inspect-policy` during staging. The loader validates exported metadata and maps training/SDK joint order. |
-| Joint order | 31-DOF Agibot A3, fixed. See `reference/.../joint_order.py`. |
-| Command wire | `/racket/command_flat` (`std_msgs/Float64MultiArray`, schema 1 or 2: valid, swing_sign, position, velocity, timing, flight/revision identity) plus `/a3/base_pose_flat` for mocap base pose. Rich `hope_msgs/RacketCommand` remains for tooling. See `../../docs/PLANNER_INTERFACE.md`. |
+| Observation | Each `hitter_pure` frame has 110 values. The four [field exports](models/README.md) take ten frames in chronological order, 1,100 values in total. |
+| Action | 31 outputs. Apply the export's default pose, scales and target limits. The head stays at nominal. In policy order the passive head indices are 11 and 16, in backend order they are 3 and 4 (zero-based). |
+| ONNX | Pair `policy/exported/policy.onnx` with its own `policy/params/deploy.yaml`. Check the manifest and use native `--inspect-policy` when staging. |
+| Joint order | The [joint map](src/a3/a3_deploy_onnx_ref/include/a3_pingpong/pp_joint_map.hpp) translates between actor and SDK orders. |
+| Command wire | The bundled native Planner profiles select schema 4 (20 doubles, world frame and HOME epoch) on `/racket/command_flat`. The Python reference parser accepts legacy schemas 1 and 2. See the [C++ Planner](../../hope_ws/src/hope_planner_cpp/README.md). |
 | Lifecycle | `ready -> swing -> follow-through -> recovery -> ready`, one swing per flight, no state reset between balls. |
 | Rate | 50 Hz. |
 
@@ -66,10 +63,34 @@ The 110-D observation, in order:
 `base_forward_xy(2)`, `base_target_delta_xy(2)`, `racket_target_rel_base(3)`,
 `racket_target_vel_w(3)`, `time_to_strike(1)`.
 
-There is no swing-side observation — the side travels on the wire as
-`swing_sign` and is consumed by the runner's engage logic, never by the actor.
+The actor receives no separate swing-side feature. The Planner sends `swing_sign` on the wire. In shared-HOME streaming with final station control, an explicit revision on the locked side can pass the nearest-station check even if the other station is closer. The Runner still checks flight identity, timing, reach and velocity. See [incoming ball prediction](../../hope_ws/src/hope_planner_cpp/README.md#incoming-ball-prediction).
+
+## Pelvis IMU tilt
+
+For normal `--planner` play, [the Runner](src/a3/a3_deploy_onnx_ref/include/a3_pingpong/pp_policy.hpp) uses the authoritative external base when selected by the ONNX contract. Use [Setup → Body tilt](../../foxglove/extensions/hope-a3-console/README.md#body-tilt) with the FT166 launcher while stopped.
+
+| Policy input | Mocap (default) | Pelvis IMU |
+| --- | --- | --- |
+| Body angular rate, `[0:3]` | Pelvis gyro | Pelvis gyro |
+| Projected gravity, `[96:99]` | Applied optical orientation | Normalized pelvis IMU orientation when accepted |
+| Forward XY, `[99:101]` | Applied optical heading | Same heading |
+| HOME and target offsets | Optical position | Optical position |
+
+The [FT166 launcher](models/foxglove_policies/model196000/ft166_196000/run_a3_pingpong.sh) initializes `HOPE_BASE_TILT_FROM_IMU=0`, then sets it to 1 only if its adjacent `base_tilt_from_imu` file contains `1`. Exporting the variable in the parent shell alone cannot override this launcher. The binary reads it at initialization. The native package builder's generated launcher lacks this file check.
+
+In IMU mode the Runner removes IMU yaw and composes the remaining tilt with the applied mocap yaw. It checks quaternion norm greater than 0.5. If that check fails the optical attitude remains in use. The activation message appears only on first use. The pre-command fall and tilt checks in [a3_pingpong_main.cpp](src/a3/a3_deploy_onnx_ref/src/a3_deploy/a3_pingpong_main.cpp) call `observe_imu`, which still prefers fresh authoritative mocap. Policy gravity and guard gravity can therefore differ.
+
+Use the external-base path when validating the option. `--oracle-pelvis` bypasses it. [FT166 training](../../hope_training/supermimic_hope/README.md#tilt-in-training-and-deployment) models optical delays and holds for gravity. Verify IMU mounting and compare logged gravity, heading and position before using the option in play.
+
+### Does the pelvis IMU maintain absolute yaw?
+
+[AgiBot's A3 sensor guide](https://open.agibot.com/docs/en/aimdk/a3/v3_2/dev_guide/07-06-sensor_data) lists the pelvis IMU but does not specify a magnetometer or a magnetic heading correction. The [HOPE subscriber](src/a3/a3_deploy_onnx_ref/src/a3_io/subscribers/pelvis_imu_sub.cpp) reads orientation, angular velocity and linear acceleration. This interface alone cannot establish whether the hardware uses a compass internally.
+
+A quaternion can report yaw relative to a startup frame. Gravity constrains tilt and leaves rotation around vertical undetermined. See [ROS IMU conventions](https://reps.openrobotics.org/rep-0145/). Even a north-referenced heading would need alignment to the table. Use the calibrated mocap frame for table-relative yaw in both modes.
 
 ## Model17400 receive-only reference bundle
+
+This historical example requires a separately supplied model17400 export. For current field packages use the [catalog](models/README.md).
 
 Build a complete target-matched Runner distribution, then stage the model17400
 export without editing its metadata or deploy parameters:
@@ -104,25 +125,13 @@ Set `--pd-stand-blend-sec S` to change this duration (finite and positive).
 This setting is independent of `--motion-blend-sec` and
 `--policy-entry-blend-sec`; the policy entry duration remains unchanged.
 
-Normal `--planner` play stops after 100 ms without a fresh base pose, measured
-on the MDU monotonic clock. RALLY uses the existing PD_STAND blend; SERVE requests
-the existing abort/validated stand recovery. Fresh data does not restart play.
-Manual Stand, emergency PASSIVE and offline `--kernel-mode` / `--serve-only`
-operation remain available.
+## Base pose freshness and operator links
 
-After 20 ms, normal-play model inputs explicitly hold the last applied pelvis
-pose, without further gyro propagation or fake sensor/velocity updates. Original
-timestamps and sequence remain unchanged; the hold ends at the rescue deadline.
-HELD is separate from loss: mode entry and normal serve completion remain
-available while the real sample is within its observation/rescue deadline.
-New-flight commits still wait for a real, non-held pose. Qualify the hold's
-effect on strike timing with replay and attended hardware tests.
-The managed launch also enables `--operator-watchdog`: the Console heartbeat
-expires after 1 s; the operator-computer relay expires after 100 ms. Either
-requests controlled recovery. These are trigger times, not physical stand
-transition durations. Offline
-Kernel/Pure Serve and Teleop are not covered by this operator-link watchdog.
-See [deployment checks](../../docs/operations/foxglove_lifecycle.md#player-assignment-and-mocap-loss).
+The [MDU base input](src/a3/a3_deploy_onnx_ref/include/a3_pingpong/pp_planner_input.hpp) uses a **100 ms** source-age limit for timestamped pose admission. In normal `--planner` play, receipt age above **20 ms** marks a pose held. Reuse preserves the optical pose without refreshing its timestamp. With IMU tilt enabled, roll and pitch can still update during that hold.
+
+The [command loop](src/a3/a3_deploy_onnx_ref/src/a3_deploy/a3_pingpong_main.cpp) uses a **750 ms** rescue limit for the last admitted optical update. When the required pose is unavailable, [Runner control](src/a3/a3_deploy_onnx_ref/include/a3_pingpong/pp_runner_control.hpp) changes MOTION to PD_STAND or requests serve recovery in SERVE. The timeout measures input age. The physical transition takes additional time. The mocap requirement excludes `--kernel-mode` and `--serve-only`.
+
+**Operator disconnects.** The current native entry point does not call `RequireOperatorHeartbeat` or `ObserveOperatorHeartbeat`. Do not assume closing the Console or losing its relay independently triggers recovery. Verify the installed build and follow the [hardware qualification procedure](../../docs/operations/robot_runtime_policy.md#required-live-validation-before-deployment).
 
 ## Building the C++ runner
 
@@ -149,12 +158,8 @@ AimRT MuJoCo sim) over the vendor body-drive interface — operational guidance 
 
 ## Configuration
 
-- The staged deployment's `policy/params/deploy.yaml` and `policy/exported/policy.onnx`
-  are the verified model17400 pair; never substitute parameters from another export.
-- The generated `model17400.json` configures the HDU Planner from the same native
-  inspection. Install the generated catalog entries on HDU and MDU together.
-- Include the matching `config/a3_aimrt_config.pingpong_ros2body.yaml` for Runner
-  state, HOME and mocap-safety telemetry over ROS 2.
+- Keep the matched policy, deploy YAML, launcher and `planner/model<id>.json` from the [selected bundle](models/README.md). Verify both board catalogs.
+- Use the AimRT configuration selected by the installed launcher for the target transport. Check the actual Runner and Planner identities at startup.
 
 ## Running on real hardware
 

@@ -170,11 +170,9 @@ current 12-marker P1/P2 installations. Use the new
 for those. Optional `motive_asset` now checks the selected 12-marker pattern;
 `stickers_v3` measured receipts have not been extended to these subsets.
 
-This is the optional measured-calibration workflow. Default `motive_live`
-localization uses the current named ModelDef without a file/hash/layout pin
-or saved calibration JSON. The supplied asset is already `UCB_P1`; use
-`UCB_P2` for table side P2. Enable `localization_source:=calibration` and
-`start_calibration:=true` only when following the measured procedure below.
+Default `motive_live` localization uses the current ModelDef without a file, layout pin or saved calibration JSON. The [managed bridge](../hope_ws/README.md#managed-field-inputs) accepts `UCB_A3` at either end and maps it to the selected `UCB_P1` or `UCB_P2`. The [FT166 tilt option](../foxglove/extensions/hope-a3-console/README.md#body-tilt) still requires an aligned pelvis origin and heading.
+
+Enable `localization_source:=calibration` and `start_calibration:=true` only when following the optional measured procedure below.
 See the [current shell/runtime notes](mocap_sticker_shell_v3/README.md).
 
 

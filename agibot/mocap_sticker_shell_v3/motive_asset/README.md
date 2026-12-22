@@ -11,6 +11,8 @@ printable hashes are recorded separately from the unchanged optical asset hashes
 | P1.motive | UCB_P1 | 9 | S19, S20, S11, S12, S22, S21, S13, S14, S04, S05, S16, S18 |
 | P2.motive | UCB_P2 | 10 | S04, S05, S06, S07, S08, S11, S12, S15, S17, S18, S20, S22 |
 
+The table lists names stored in the files. The [managed NatNet bridge](../../../hope_ws/README.md#managed-field-inputs) also accepts a live body named `UCB_A3` and aliases it to the selected end. An exact canonical name takes precedence. Verify the streamed ID and marker pattern, especially if several bodies are present. The alias changes routing only. Pinned mode still checks the selected side's geometry.
+
 Both use **nominal CAD optical centres**, including 0.20 mm sticker/adhesive
 thickness. Unlike the historical mixed measured/nominal asset, all points in
 this pair come from the canonical sticker table, matching ChingMu exactly
